@@ -5,6 +5,7 @@ import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
+import com.icewolf.maidrestaurant.business.util.LogThrottle;
 import com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
@@ -81,8 +82,9 @@ public final class PlayerOrderBellBridge {
      *
      * <p>原来每 tick 调 {@code MaidUtils.getLoadedMaids(level)}（即 {@code getAllEntities()} 全量快照），
      * 只为在几百个实体里找身上带 {@link #TAG_MACHINE} 的那一两个侍者。改成注册表后每 tick 只查表里的
-     * uuid；另每 5 秒按当前维度兜底重扫一次，覆盖「服务端重启 / 维度重载后静态表为空、但女仆身上
-     * 还带着任务标记」的情况。
+     * uuid；只有「本维度一条登记都没有」时（服务端重启 / 维度重载）才每 5 秒兜底重扫一次。
+     * 重扫走 {@code level.getAllEntities()} 的维度快照，不做 AABB 空间查询：覆盖整个维度已加载实体，
+     * 没有「只扫出生点附近」的范围限制，也不会触发 Sable 拒绝无限 AABB 查询（PR #3）那类问题。
      */
     private static final Map<UUID, ResourceKey<Level>> ACTIVE = new LinkedHashMap<UUID, ResourceKey<Level>>();
     private static final Map<ResourceKey<Level>, Long> LAST_RESCAN = new HashMap<ResourceKey<Level>, Long>();
@@ -245,12 +247,22 @@ public final class PlayerOrderBellBridge {
         try {
             BusinessManager manager = MaidRestaurantBusiness.getManager();
             ResourceKey<Level> dim = level.dimension();
-            // 兜底重扫：静态表为空（刚启动 / 维度重载）或女仆被外部塞了标记时补回注册表
-            long now = level.getGameTime();
-            Long last = LAST_RESCAN.get(dim);
-            if (last == null || now - last.longValue() >= RESCAN_INTERVAL) {
-                LAST_RESCAN.put(dim, Long.valueOf(now));
-                rescanActive(level);
+            // 兜底重扫只在「本维度没有任何登记」时做：正常召唤由 summon() 直接写入注册表，
+            // 不需要周期性把整个维度的实体过一遍；重启/维度重载后表为空时才会走到这里。
+            if (!hasActiveIn(dim)) {
+                long now = level.getGameTime();
+                Long last = LAST_RESCAN.get(dim);
+                if (last == null || now - last.longValue() >= RESCAN_INTERVAL) {
+                    LAST_RESCAN.put(dim, Long.valueOf(now));
+                    try {
+                        rescanActive(level);
+                    } catch (Throwable t) {
+                        // 兜底扫描失败不能拖垮每 tick 的推进，也不能让堆栈每 tick 刷一次屏
+                        if (LogThrottle.allow("bell_rescan:" + dim.location(), now, 1200L)) {
+                            MaidRestaurantBusiness.LOGGER.warn("[点单铃] 维度 {} 兜底重扫失败", dim.location(), t);
+                        }
+                    }
+                }
             }
             // 快照迭代：process 收尾会走 clearState → ACTIVE.remove，直接迭代会 CME
             for (Map.Entry<UUID, ResourceKey<Level>> entry : new ArrayList<>(ACTIVE.entrySet())) {
@@ -286,6 +298,16 @@ public final class PlayerOrderBellBridge {
         ACTIVE.entrySet().removeIf(entry -> dim.equals(entry.getValue())
                 && !(level.getEntity(entry.getKey()) instanceof EntityMaid maid
                      && maid.getPersistentData().contains(TAG_MACHINE)));
+    }
+
+    /** 本维度是否已有登记（有就不再做兜底全量扫描）。 */
+    private static boolean hasActiveIn(ResourceKey<Level> dim) {
+        for (ResourceKey<Level> key : ACTIVE.values()) {
+            if (dim.equals(key)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 服务端启动时清空注册表：新服务端的 uuid 集合与旧存档无关。 */

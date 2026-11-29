@@ -49,7 +49,7 @@ public class RestaurantOrderScreen extends Screen {
 
     private int timeTier = 0;
     private int tipTier = 0;
-    private boolean dineIn = false; // false=外带外卖袋，true=堂食餐盘
+    private boolean dineIn = true; // 默认堂食（餐盘上桌）；false=外带外卖袋
 
     private int px;
     private int py;

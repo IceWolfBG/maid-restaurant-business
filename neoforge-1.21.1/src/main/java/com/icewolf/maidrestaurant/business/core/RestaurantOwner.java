@@ -2,6 +2,7 @@ package com.icewolf.maidrestaurant.business.core;
 
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
+import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.util.LogThrottle;
 import com.mastermarisa.maid_restaurant.data.restaurant.RestaurantKey;
 import com.mastermarisa.maid_restaurant.item.ChefLicenseItem;
@@ -352,7 +353,7 @@ public final class RestaurantOwner {
             if (detail.equals(previous)) {
                 return;
             }
-            if (LogThrottle.allow("restaurant_scope:" + key, now)) {
+            if (PerformanceConfig.debugPerformance && LogThrottle.allow("restaurant_scope:" + key, now)) {
                 MaidRestaurantBusiness.LOGGER.debug("[餐厅归属] 拒绝派单 maid={} machine={} 原因={}",
                         maid.getName().getString(), machinePos, detail);
             }

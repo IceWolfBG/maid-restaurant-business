@@ -1822,7 +1822,9 @@ public final class CookingDispatcher {
             if (reason.equals(REJECT_DETAIL.put(posKey, reason))) {
                 return;
             }
-            MaidRestaurantBusiness.LOGGER.debug("[烹饪派发] 来源 {} 跳过：{}", pos, reason);
+            if (PerformanceConfig.debugPerformance) {
+                MaidRestaurantBusiness.LOGGER.debug("[烹饪派发] 来源 {} 跳过：{}", pos, reason);
+            }
         } catch (Throwable ignored) {
         }
     }
