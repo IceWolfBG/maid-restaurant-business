@@ -431,7 +431,7 @@ public class MaidUtils {
                 boolean isMaidCooking = false;
                 try {
                     // 0.5.x：用本体目标记忆判断是否处于投料烹饪相位
-                    isMaidCooking = com.mastermarisa.maid_restaurant.uitls.MemoryUtil.isTarget(maid,
+                    isMaidCooking = com.mastermarisa.maid_restaurant.utils.MemoryUtil.isTarget(maid,
                             com.mastermarisa.maid_restaurant.maid.behavior.TargetType.EXECUTE_COOK_STEP);
                 } catch (Throwable t) {}
                 if (maid.isPassenger()) {
@@ -602,7 +602,7 @@ public class MaidUtils {
         } catch (Throwable t) {}
         // 4. 本体目标记忆：投料烹饪相位
         try {
-            if (com.mastermarisa.maid_restaurant.uitls.MemoryUtil.isTarget(maid,
+            if (com.mastermarisa.maid_restaurant.utils.MemoryUtil.isTarget(maid,
                     com.mastermarisa.maid_restaurant.maid.behavior.TargetType.EXECUTE_COOK_STEP)) return true;
         } catch (Throwable t) {}
         // 5. 骑乘 / 坐在厨凳上

@@ -50,15 +50,6 @@ public final class OtcStorages {
         }
     }
 
-    private static ItemStack icon(String id) {
-        try {
-            var item = BuiltInRegistries.ITEM.get(ResourceLocation.tryParse(id));
-            return item == null ? ItemStack.EMPTY : new ItemStack(item);
-        } catch (Throwable t) {
-            return ItemStack.EMPTY;
-        }
-    }
-
     // ==================== 操作台 ====================
 
     /** 只读写 1–12 号成品槽，0 号订单槽永不触碰。 */
@@ -69,11 +60,6 @@ public final class OtcStorages {
         @Override
         public ResourceLocation getID() {
             return ID;
-        }
-
-        @Override
-        public ItemStack getIcon() {
-            return icon("ordertocook:countertop");
         }
 
         /** 1 高于 CommonStorage(5)：同一坐标同时是普通容器时优先走操作台语义。 */
@@ -180,11 +166,6 @@ public final class OtcStorages {
         @Override
         public ResourceLocation getID() {
             return ID;
-        }
-
-        @Override
-        public ItemStack getIcon() {
-            return icon("ordertocook:refrigerator");
         }
 
         @Override

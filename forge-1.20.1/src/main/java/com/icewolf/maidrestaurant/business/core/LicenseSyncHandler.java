@@ -3,36 +3,42 @@ package com.icewolf.maidrestaurant.business.core;
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.mastermarisa.maid_restaurant.data.restaurant.RestaurantKey;
+import com.mastermarisa.maid_restaurant.data.restaurant.RestaurantRegistry;
 import com.mastermarisa.maid_restaurant.item.ChefLicenseItem;
 import com.mastermarisa.maid_restaurant.item.WaiterLicenseItem;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
-import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 
 /**
- * 店名同步助手（重置方案 D4）。
+ * 店名同步助手（重置方案 D4，已适配女仆餐厅 0.5.3）。
  *
  * <p><b>触发</b>：手持厨师 / 侍者执照，Shift + 右键打单机。
  *
- * <p><b>行为</b>：读打单机的 {@code restaurantName}，写进手里的执照：
- * {@code RestaurantKey.set(执照, new RestaurantKey(当前玩家 UUID, 店名), 老板名)}。
- * 这样把执照交给女仆戴上后，执照店名就与打单机一致，归属白名单
- * （{@link RestaurantOwner#canServe}）自然放行，不用再手动改执照。
+ * <p><b>0.5.3 变更</b>：本体把执照店名收进了 {@code RestaurantRegistry}（SavedData）——
+ * 执照上的 {@link RestaurantKey#uuid()} 必须是注册表里真实存在的餐厅 UUID，
+ * 且 {@code ChefLicenseItem / WaiterLicenseItem} 上的 {@code getRestaurantKey / setRestaurantKey}
+ * 已被删除，只能走 {@link RestaurantKey#get(ItemStack)} / {@link RestaurantKey#set}。
+ * 所以这里不能再用「玩家 UUID 当餐厅 UUID」，必须先
+ * {@link RestaurantRegistry#findOrCreate} 拿到（或创建）正式条目，再写执照；
+ * 这样与本体 GUI 里选中同名餐厅的效果完全一致，玩家在 GUI 里也能看到这条。
  *
  * <p><b>闸门</b>（对应方案 §2.3）：
  * <ol>
  *   <li>打单机未命名（空串）→ 不写执照，ActionBar 提示；</li>
  *   <li>owner 不匹配（D5 仅自营）：打单机登记的店主名非空、且与当前玩家不一致 → 拒绝并提示；</li>
+ *   <li>注册表拒绝（空名 / 超长 / 重名 / 超过每玩家 16 家）→ 直接转成本体的失败提示；</li>
  *   <li>店名<b>原字符串复制</b>，不做 trim / 全角空格折叠（与 {@link RestaurantOwner#normalize} 的派单口径不同，
- *       这里忠实保留玩家看到的店名）。</li>
+ *       这里忠实保留玩家看到的店名；注册表内部只 trim 首尾）。</li>
  * </ol>
  *
  * <p>优先级 {@link EventPriority#HIGHEST}：抢在 OTC 打单机自身的右键处理（打开 GUI / 改名）之前，
@@ -81,20 +87,31 @@ public final class LicenseSyncHandler {
             return;
         }
 
-        // ③ 写执照：owner = 当前玩家 UUID，name = 打单机原始店名，老板名 = 当前玩家名
+        // ③ 在注册表里找到（或新建）同名餐厅，再写执照
         try {
-            RestaurantKey key = new RestaurantKey(player.getUUID(), shopName);
-            if (held.getItem() instanceof ChefLicenseItem) {
-                ChefLicenseItem.setRestaurantKey(held, key, playerName);
-            } else {
-                WaiterLicenseItem.setRestaurantKey(held, key, playerName);
+            MinecraftServer server = level.getServer();
+            if (server == null) {
+                actionBar(player, "message.business.license.failed", ChatFormatting.RED);
+                return;
             }
+            RestaurantRegistry registry = RestaurantRegistry.get(server);
+            RestaurantRegistry.Result result = registry.findOrCreate(player.getUUID(), shopName);
+            if (!result.isSuccess() || result.entry() == null) {
+                // 直接用本体的本地化失败原因（空名 / 超长 / 重名 / 数量上限）
+                player.displayClientMessage(RestaurantRegistry.failMessage(result.fail()), true);
+                event.setCanceled(true);
+                event.setCancellationResult(InteractionResult.SUCCESS);
+                return;
+            }
+            RestaurantRegistry.Entry entry = result.entry();
+            RestaurantKey.set(held, entry.asKey(), player.getUUID(), playerName);
             // 让本轮派单立刻按新店名判定归属（缓存的旧店名会导致同步后仍拒绝）
             RestaurantOwner.invalidateMachineName(level, pos);
+            RestaurantOwner.invalidateLicenses();
             actionBar(player, "message.business.license.synced", ChatFormatting.GOLD, shopName);
-            MaidRestaurantBusiness.LOGGER.info("[店名同步] 玩家 {} 把打单机 {} 的店名 {} 写入{}执照",
+            MaidRestaurantBusiness.LOGGER.info("[店名同步] 玩家 {} 把打单机 {} 的店名 {} 写入{}执照（餐厅 {}）",
                     playerName, pos, shopName,
-                    held.getItem() instanceof ChefLicenseItem ? "厨师" : "侍者");
+                    held.getItem() instanceof ChefLicenseItem ? "厨师" : "侍者", entry.uuid());
         } catch (Throwable t) {
             MaidRestaurantBusiness.LOGGER.warn("[店名同步] 写执照失败 pos={}", pos, t);
             actionBar(player, "message.business.license.failed", ChatFormatting.RED);

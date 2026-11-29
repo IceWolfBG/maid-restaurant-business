@@ -51,7 +51,7 @@ config="maid_restaurant_business.mixins.json"
 [[dependencies.maid_restaurant_business]]
     modId="maid_restaurant"
     mandatory=true
-    versionRange="(0.5.0,)"
+    versionRange="[0.5.3,)"
     ordering="AFTER"
     side="BOTH"
 

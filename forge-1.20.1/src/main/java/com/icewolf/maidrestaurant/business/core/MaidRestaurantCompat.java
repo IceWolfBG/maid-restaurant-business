@@ -7,12 +7,13 @@ import com.mastermarisa.maid_restaurant.core.request.RequestPool;
 import com.mastermarisa.maid_restaurant.core.request.ServingRequestBus;
 import com.mastermarisa.maid_restaurant.data.restaurant.RestaurantKey;
 import com.mastermarisa.maid_restaurant.maid.behavior.TargetType;
-import com.mastermarisa.maid_restaurant.uitls.BlockUsageUtil;
-import com.mastermarisa.maid_restaurant.uitls.MemoryUtil;
+import com.mastermarisa.maid_restaurant.utils.BlockUsageUtil;
+import com.mastermarisa.maid_restaurant.utils.MemoryUtil;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 
@@ -73,7 +74,7 @@ public final class MaidRestaurantCompat {
     }
 
     private static void releaseAll(RequestBus<?> bus, EntityMaid maid) {
-        for (RestaurantKey key : poolKeys(bus)) {
+        for (UUID key : poolKeys(bus)) {
             try {
                 bus.release(key, maid);
             } catch (Throwable ignored) {
@@ -82,7 +83,7 @@ public final class MaidRestaurantCompat {
     }
 
     private static boolean hasClaimed(RequestBus<?> bus, EntityMaid maid) {
-        for (RestaurantKey key : poolKeys(bus)) {
+        for (UUID key : poolKeys(bus)) {
             try {
                 if (bus.getClaimed(key, maid) != null) return true;
             } catch (Throwable ignored) {
@@ -93,8 +94,8 @@ public final class MaidRestaurantCompat {
 
     /** {@code RequestBus.pools} 是 protected，无公开的 key 枚举入口，只能反射读取一次。 */
     @SuppressWarnings("unchecked")
-    private static List<RestaurantKey> poolKeys(RequestBus<?> bus) {
-        List<RestaurantKey> keys = new ArrayList<RestaurantKey>();
+    private static List<UUID> poolKeys(RequestBus<?> bus) {
+        List<UUID> keys = new ArrayList<UUID>();
         try {
             Field f = poolsField;
             if (f == null) {
@@ -105,7 +106,7 @@ public final class MaidRestaurantCompat {
             Object value = f.get(bus);
             if (value instanceof Map<?, ?> map) {
                 for (Object k : new ArrayList<Object>(map.keySet())) {
-                    if (k instanceof RestaurantKey rk) keys.add(rk);
+                    if (k instanceof UUID uuid) keys.add(uuid);
                 }
             }
         } catch (Throwable ignored) {

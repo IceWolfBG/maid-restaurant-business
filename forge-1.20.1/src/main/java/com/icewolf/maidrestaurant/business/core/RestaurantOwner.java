@@ -59,6 +59,8 @@ public final class RestaurantOwner {
     private static final long MACHINE_NAME_CACHE_TICKS = 20L;
 
     private static final long REJECT_LOG_INTERVAL = 200L;
+    /** 上一次拒绝原因：同一「女仆@打单机」只有原因变化时才再记一条，避免周期性刷屏。 */
+    private static final Map<String, String> LAST_REJECT_DETAIL = new ConcurrentHashMap<String, String>();
 
     private RestaurantOwner() {
     }
@@ -112,10 +114,10 @@ public final class RestaurantOwner {
                 boolean isChef = false;
                 try {
                     if (stack.getItem() instanceof ChefLicenseItem) {
-                        key = ChefLicenseItem.getRestaurantKey(stack);
+                        key = RestaurantKey.get(stack);
                         isChef = true;
                     } else if (stack.getItem() instanceof WaiterLicenseItem) {
-                        key = WaiterLicenseItem.getRestaurantKey(stack);
+                        key = RestaurantKey.get(stack);
                     }
                 } catch (Throwable ignored) {
                     continue;
@@ -204,6 +206,14 @@ public final class RestaurantOwner {
             return;
         }
         MACHINE_NAME_CACHE.remove(level.dimension().location() + "@" + machinePos.asLong());
+    }
+
+    /**
+     * 写执照后清女仆执照缓存：缓存只有 40tick，但玩家「同步完马上看派单」时会更跟手。
+     * 写执照是极低频操作，直接全清最省事。
+     */
+    public static void invalidateLicenses() {
+        LICENSE_CACHE.clear();
     }
 
     private static MachineName machineNameSnapshot(Level level, BlockPos machinePos) {
@@ -337,6 +347,11 @@ public final class RestaurantOwner {
                 return;
             }
             LAST_REJECT_LOG.put(key, now);
+            // 只有「原因变了」才再记一条：女仆没装执照时这条判定每轮都会跑，按时间打就是刷屏。
+            String previous = LAST_REJECT_DETAIL.put(key, detail);
+            if (detail.equals(previous)) {
+                return;
+            }
             if (LogThrottle.allow("restaurant_scope:" + key, now)) {
                 MaidRestaurantBusiness.LOGGER.debug("[餐厅归属] 拒绝派单 maid={} machine={} 原因={}",
                         maid.getName().getString(), machinePos, detail);
@@ -348,6 +363,7 @@ public final class RestaurantOwner {
     /** 服务器切换存档时清运行期缓存。 */
     public static void clearRuntimeState() {
         LAST_REJECT_LOG.clear();
+        LAST_REJECT_DETAIL.clear();
         MACHINE_FIELDS.clear();
         LICENSE_CACHE.clear();
         MACHINE_NAME_CACHE.clear();

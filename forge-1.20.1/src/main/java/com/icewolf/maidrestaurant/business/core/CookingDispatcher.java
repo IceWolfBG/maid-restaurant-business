@@ -7,17 +7,18 @@ import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
+import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
+import com.icewolf.maidrestaurant.business.util.LogThrottle;
 import com.mastermarisa.maid_restaurant.core.plan.MaidSupplySource;
 import com.mastermarisa.maid_restaurant.core.plan.SupplyTarget;
 import com.mastermarisa.maid_restaurant.core.request.CookingRequest;
 import com.mastermarisa.maid_restaurant.core.request.CookingRequestBus;
 import com.mastermarisa.maid_restaurant.core.request.RequestPool;
-import com.mastermarisa.maid_restaurant.core.tree.ExecutionNode;
 import com.mastermarisa.maid_restaurant.core.tree.Progress;
 import com.mastermarisa.maid_restaurant.core.tree.RecipeNode;
 import com.mastermarisa.maid_restaurant.core.world.MaidWorldView;
 import com.mastermarisa.maid_restaurant.data.restaurant.RestaurantKey;
-import com.mastermarisa.maid_restaurant.uitls.ChatBubbleUtil;
+import com.mastermarisa.maid_restaurant.utils.ChatBubbleUtil;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -117,6 +118,8 @@ public final class CookingDispatcher {
     /** 失败冷却：来源坐标|菜品 id → 冷却到期 tick（没配方/物品未注册时写入）。 */
     private static final Map<String, Long> BLOCKED_UNTIL = new HashMap<String, Long>();
     private static final Map<String, Long> REJECT_LOG = new HashMap<String, Long>();
+    /** 上一次跳过原因：只有原因变化才记一条，避免「没执照」这类稳定状态每 60 秒刷一次。 */
+    private static final Map<String, String> REJECT_DETAIL = new HashMap<String, String>();
     /**
      * 「缺料/缺厨具」气泡冷却：厨师 uuid|菜品 id → 到期 tick。
      *
@@ -170,7 +173,7 @@ public final class CookingDispatcher {
     /**
      * 一条材料需求（哪种材料、要几份）。
      *
-     * <p>把 {@code RecipeNode}（我们新建的计划）与 {@code ExecutionNode}（池里在途请求的树）
+     * <p>把 {@code RecipeNode}（0.5.3 起池内 root 也是它）
      * 归一化成同一个形状，分配逻辑就只需要写一份。
      */
     private static final class Demand {
@@ -250,7 +253,9 @@ public final class CookingDispatcher {
                     // ② 挂单夹（玩家挂的预约单）：走预烹饪闸门，成品直接进冰箱
                     pass.publishForClips(machine);
                 } catch (Throwable t) {
-                    MaidRestaurantBusiness.LOGGER.warn("[烹饪派发] 打单机 {} 处理异常", machine, t);
+                    if (LogThrottle.allow("dispatch_machine:" + machine.asLong(), level.getGameTime(), 400L)) {
+                        MaidRestaurantBusiness.LOGGER.warn("[烹饪派发] 打单机 {} 处理异常", machine, t);
+                    }
                 }
             }
             pass.syncServingZones();
@@ -341,7 +346,7 @@ public final class CookingDispatcher {
             RestaurantKey key = keyOf(machine);
             if (b != null && key != null) {
                 try {
-                    RequestPool<CookingRequest> pool = b.pool(key);
+                    RequestPool<CookingRequest> pool = b.pool(key.uuid());
                     if (pool != null) {
                         for (Object raw : pool.getEntries()) {
                             RequestPool.Entry entry = (RequestPool.Entry) raw;
@@ -387,7 +392,7 @@ public final class CookingDispatcher {
             // 池里不归我们记账的在途请求：能认出 owner 就按他的库存分配落桶
             if (canPrune) {
                 try {
-                    RequestPool<CookingRequest> pool = b.pool(key);
+                    RequestPool<CookingRequest> pool = b.pool(key.uuid());
                     if (pool != null) {
                         for (Object raw : pool.getEntries()) {
                             RequestPool.Entry entry = (RequestPool.Entry) raw;
@@ -626,28 +631,6 @@ public final class CookingDispatcher {
             return out;
         }
 
-        /** 同上，用于池里别人的 {@link ExecutionNode} 请求树。 */
-        private static List<Demand> demandsOf(ExecutionNode root) {
-            List<Demand> out = new ArrayList<Demand>();
-            if (root == null) {
-                return out;
-            }
-            try {
-                List<ExecutionNode> children = root.getChildren();
-                if (children == null) {
-                    return out;
-                }
-                for (ExecutionNode child : children) {
-                    if (child == null) {
-                        continue;
-                    }
-                    out.add(new Demand(child.getIngredient(), child.getCount()));
-                }
-            } catch (Throwable ignored) {
-            }
-            return out;
-        }
-
         /** 按 uuid 找本轮盘点里的这位厨师（找不到就返回 null）。 */
         private static KitchenStock.CookStock stockOf(UUID id, List<KitchenStock.CookStock> stocks) {
             if (id == null || stocks == null) {
@@ -681,7 +664,7 @@ public final class CookingDispatcher {
          * {@code Entry.owner}，绑定瞬间 {@code owner} 就非 null，于是「已认领」恒为真 →
          * 玩家把成品放进台里，请求也撤不掉（0.3.0 的 bug 1）。
          *
-         * <p>本体的真实开工信号是 {@code ExecutionNode.getProgress()}：
+         * <p>本体的真实开工信号是 {@code RecipeNode.getProgress()}：
          * {@code MaidApproachWorkBlockTask.onReached} 在女仆站到工作方块旁时把节点改成
          * {@link Progress#EXECUTING}（随后才投料）。所以「{@code progress != PENDING}」= 已下锅、
          * 不能撤（否则锅里半成品没人收）；{@code PENDING} = 只是排队/刚预绑，随时可撤。
@@ -696,7 +679,7 @@ public final class CookingDispatcher {
                 return false;
             }
             try {
-                RequestPool<CookingRequest> pool = b.pool(key);
+                RequestPool<CookingRequest> pool = b.pool(key.uuid());
                 if (pool == null) {
                     return false;
                 }
@@ -764,7 +747,7 @@ public final class CookingDispatcher {
                 return out;
             }
             try {
-                RequestPool<CookingRequest> pool = b.pool(key);
+                RequestPool<CookingRequest> pool = b.pool(key.uuid());
                 if (pool == null) {
                     return out;
                 }
@@ -1093,7 +1076,9 @@ public final class CookingDispatcher {
                         }
                     }
                 } catch (Throwable t) {
-                    MaidRestaurantBusiness.LOGGER.warn("[烹饪派发] 挂单夹 {} 处理异常", clipPos, t);
+                    if (LogThrottle.allow("dispatch_clip:" + clipPos.asLong(), level.getGameTime(), 400L)) {
+                        MaidRestaurantBusiness.LOGGER.warn("[烹饪派发] 挂单夹 {} 处理异常", clipPos, t);
+                    }
                 }
             }
             if (published > 0) {
@@ -1366,7 +1351,7 @@ public final class CookingDispatcher {
                 if (b == null || key == null) {
                     return false;
                 }
-                RequestPool<CookingRequest> pool = b.pool(key);
+                RequestPool<CookingRequest> pool = b.pool(key.uuid());
                 if (pool == null) {
                     return false;
                 }
@@ -1453,7 +1438,7 @@ public final class CookingDispatcher {
             UUID owner = (dish.cook != null && dish.bind) ? dish.cook.getUUID() : null;
             try {
                 CookingRequest request = new CookingRequest(dish.plan.node);
-                b.enqueue(key, request);
+                b.enqueue(key.uuid(), request);
                 boolean bound = owner != null && bindOwner(machine, request.id, owner);
                 ledger.put(new CookingLedger.Rec(request.id, dim, machine.asLong(), source.asLong(),
                         landing == null ? 0L : landing.asLong(), dish.itemId, reqCount, now, expiry, owner));
@@ -1464,14 +1449,20 @@ public final class CookingDispatcher {
                 if (view != null) {
                     view.put(request.id, owner);
                 }
-                String mode = dish.plan.fromStock
-                        ? "储存区直取(不开火)"
-                        : "开火" + dish.plan.craftTimes + "次×产出" + dish.plan.resultCount
-                          + "=总" + dish.plan.totalOutput + "份(多" + dish.plan.waste + ")";
-                MaidRestaurantBusiness.LOGGER.debug("[烹饪派发] 来源={} 店={} 补做 {}x{}（缺{}）厨师={} 绑定={} 请求={} 落点={} {} 材料={} 树={}",
-                        source, key.name(), dish.itemId, reqCount, dish.missing,
-                        dish.cook == null ? "-" : dish.cook.getName().getString(), bound, request.id, landing,
-                        mode, materialBrief(dish, outstanding), CookingTreeBuilder.describe(dish.plan.node));
+                // 派单明细（材料账面 + 配方树）只在 performance.toml 的 debugPerformance 打开时才打：
+                // 正常游玩时它是一单一条但会一直滚，排查时才需要。
+                if (PerformanceConfig.debugPerformance) {
+                    String mode = dish.plan.fromStock
+                            ? "储存区直取(不开火)"
+                            : "开火" + dish.plan.craftTimes + "次×产出" + dish.plan.resultCount
+                              + "=总" + dish.plan.totalOutput + "份(多" + dish.plan.waste + ")";
+                    MaidRestaurantBusiness.LOGGER.debug("[烹饪派发] 来源={} 店={} 补做 {}x{}（缺{}）厨师={} 绑定={} 请求={} 落点={} {} 材料={}",
+                            source, key.name(), dish.itemId, reqCount, dish.missing,
+                            dish.cook == null ? "-" : dish.cook.getName().getString(), bound, request.id, landing,
+                            mode, materialBrief(dish, outstanding));
+                    MaidRestaurantBusiness.LOGGER.debug("[烹饪派发] 树 {} = {}",
+                            dish.itemId, CookingTreeBuilder.describe(dish.plan.node));
+                }
                 return request.id;
             } catch (Throwable t) {
                 MaidRestaurantBusiness.LOGGER.warn("[烹饪派发] 入池失败 菜品={}", dish.itemId, t);
@@ -1518,7 +1509,7 @@ public final class CookingDispatcher {
                 return false;
             }
             try {
-                return b.cancel(key, requestId);
+                return b.cancel(key.uuid(), requestId);
             } catch (Throwable t) {
                 return false;
             }
@@ -1827,7 +1818,11 @@ public final class CookingDispatcher {
                 return;
             }
             REJECT_LOG.put(key, now);
-            MaidRestaurantBusiness.LOGGER.info("[烹饪派发] 来源 {} 跳过：{}", pos, reason);
+            String posKey = level.dimension().location() + "@" + pos.asLong();
+            if (reason.equals(REJECT_DETAIL.put(posKey, reason))) {
+                return;
+            }
+            MaidRestaurantBusiness.LOGGER.debug("[烹饪派发] 来源 {} 跳过：{}", pos, reason);
         } catch (Throwable ignored) {
         }
     }
@@ -1846,9 +1841,9 @@ public final class CookingDispatcher {
         int pooled;
         try {
             CookingRequestBus bus = CookingRequestBus.getInstance(level);
-            RequestPool<CookingRequest> pool = bus.pool(key);
+            RequestPool<CookingRequest> pool = bus.pool(key.uuid());
             pooled = pool == null ? 0 : pool.getEntries().size();
-            bus.clear(key);
+            bus.clear(key.uuid());
         } catch (Throwable t) {
             return "清空请求池失败：" + t;
         }
@@ -2079,6 +2074,7 @@ public final class CookingDispatcher {
         LAST_PASS.clear();
         KEY_CACHE.clear();
         REJECT_LOG.clear();
+        REJECT_DETAIL.clear();
         BLOCKED_UNTIL.clear();
         COMPLAIN_UNTIL.clear();
         COMMITTED.clear();

@@ -155,7 +155,7 @@ public final class PipelineDiagnostics {
         }
         try {
             CookingRequestBus bus = CookingRequestBus.getInstance(level);
-            RequestPool<CookingRequest> pool = bus.pool(key);
+            RequestPool<CookingRequest> pool = bus.pool(key.uuid());
             if (pool == null) {
                 return;
             }
@@ -200,7 +200,7 @@ public final class PipelineDiagnostics {
         }
         try {
             CookingRequestBus bus = CookingRequestBus.getInstance(level);
-            RequestPool<CookingRequest> pool = bus.pool(key);
+            RequestPool<CookingRequest> pool = bus.pool(key.uuid());
             if (pool == null) {
                 return 0;
             }

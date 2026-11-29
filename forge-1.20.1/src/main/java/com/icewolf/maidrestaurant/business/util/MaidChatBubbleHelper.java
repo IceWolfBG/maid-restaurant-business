@@ -408,11 +408,11 @@ public class MaidChatBubbleHelper {
      */
     private static void showBubble(EntityMaid maid, String type, String[] messages, int duration) {
         if (maid == null) {
-            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.warn("[气泡] maid为null，跳过显示 type={}", type);
+            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.debug("[气泡] maid为null，跳过显示 type={}", type);
             return;
         }
         if (maid.level().isClientSide) {
-            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.warn("[气泡] 客户端侧，跳过显示 maid={} type={}", maid.getName().getString(), type);
+            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.debug("[气泡] 客户端侧，跳过显示 maid={} type={}", maid.getName().getString(), type);
             return;
         }
         
@@ -475,11 +475,11 @@ public class MaidChatBubbleHelper {
      */
     private static void forceShowBubble(EntityMaid maid, String type, String[] messages, int duration) {
         if (maid == null) {
-            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.warn("[气泡] maid为null，跳过显示 type={}", type);
+            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.debug("[气泡] maid为null，跳过显示 type={}", type);
             return;
         }
         if (maid.level().isClientSide) {
-            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.warn("[气泡] 客户端侧，跳过显示 maid={} type={}", maid.getName().getString(), type);
+            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.debug("[气泡] 客户端侧，跳过显示 maid={} type={}", maid.getName().getString(), type);
             return;
         }
         
