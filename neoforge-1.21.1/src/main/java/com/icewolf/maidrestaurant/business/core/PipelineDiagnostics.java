@@ -100,6 +100,7 @@ public final class PipelineDiagnostics {
         sb.append("  归属: ").append(scope.key == null ? "❌ " + nz(scope.reason) : "✅ " + scope.key.name())
           .append(" 代表主厨=").append(scope.cookName == null ? "(无)" : scope.cookName).append('\n');
         sb.append("  烹饪请求池: ").append(countRequests(level, scope.key)).append(" 条\n");
+        appendRequests(sb, level, scope.key);
 
         OrderBridge.NearbyStations stations = OrderBridge.scanStationsAround(level, machine);
         sb.append("  附近: 操作台=").append(stations.counters.size())
@@ -139,6 +140,58 @@ public final class PipelineDiagnostics {
             }
             sb.append('\n');
         }
+    }
+
+    /**
+     * 池里每条请求的明细：菜品×份数 / 本体进度 / 认领者。
+     *
+     * <p>玩家报「派了好几条但做不出来」时，看这段就能分清是
+     * <b>没人认领</b>（认领=(未认领)）、<b>认领了但没开工</b>（进度=PENDING）、
+     * 还是<b>已经在锅里</b>（COOKING/HOLDING_DISH）——分别对应「绑定/候选筛选」「找不到空闲厨具」「正常烹饪」。
+     */
+    private static void appendRequests(StringBuilder sb, ServerLevel level, RestaurantKey key) {
+        if (key == null) {
+            return;
+        }
+        try {
+            CookingRequestBus bus = CookingRequestBus.getInstance(level);
+            RequestPool<CookingRequest> pool = bus.pool(key);
+            if (pool == null) {
+                return;
+            }
+            for (Object raw : pool.getEntries()) {
+                RequestPool.Entry entry = (RequestPool.Entry) raw;
+                Object request = entry.getRequest();
+                if (!(request instanceof CookingRequest cooking) || cooking.root == null) {
+                    continue;
+                }
+                String item = "?";
+                try {
+                    if (cooking.root.getIngredient() != null && !cooking.root.getIngredient().isEmpty()) {
+                        item = cooking.root.getIngredient().getItems()[0].getHoverName().getString();
+                    }
+                } catch (Throwable ignored) {
+                }
+                UUID owner = entry.getOwner();
+                sb.append("    · ").append(item).append('×').append(cooking.root.getCount())
+                  .append(" 进度=").append(cooking.root.getProgress())
+                  .append(" 认领=").append(owner == null ? "(未认领)" : nameOf(level, owner))
+                  .append('\n');
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String nameOf(ServerLevel level, UUID id) {
+        try {
+            var entity = level.getEntity(id);
+            if (entity != null) {
+                return entity.getName().getString();
+            }
+        } catch (Throwable ignored) {
+        }
+        String s = id.toString();
+        return s.length() > 8 ? s.substring(0, 8) : s;
     }
 
     private static int countRequests(ServerLevel level, RestaurantKey key) {

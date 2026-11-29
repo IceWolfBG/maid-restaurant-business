@@ -407,6 +407,13 @@ public final class CookingTreeBuilder {
         }
     }
 
+    /** 这份计划会消耗的材料（物品 → 份数）。直取成品时为空（不消耗材料）。 */
+    public static Map<Item, Integer> materials(RecipeNode node) {
+        Map<Item, Integer> out = new java.util.HashMap<Item, Integer>();
+        reserveTree(out, node);
+        return out;
+    }
+
     /** 把「这份计划会消耗的材料」记进这位厨师的预约表（直接输入 = 根节点的子节点）。 */
     public static void reserveTree(Map<Item, Integer> reserved, RecipeNode node) {
         if (reserved == null || node == null) {
