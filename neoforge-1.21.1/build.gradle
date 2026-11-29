@@ -76,6 +76,7 @@ dependencies {
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
+    options.compilerArgs << '-Xmaxerrs' << '2000'
 }
 
 // Replace gradle.properties placeholders in neoforge.mods.toml / pack.mcmeta; version is managed solely by gradle.properties

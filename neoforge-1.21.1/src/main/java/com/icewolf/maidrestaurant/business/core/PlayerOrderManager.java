@@ -64,6 +64,14 @@ public final class PlayerOrderManager {
     public static final String BUYER_NAME = "BuyerName";
     public static final String PLAYER_DELIVERY_POS = "PlayerDeliveryPos";
     public static final String UNPACKED = "PlayerUnpacked";
+    // ===== 堂食餐盘标记 =====
+    public static final String DINEIN_ORDER = "DineInOrder";
+    public static final String DINEIN_AT_POINT = "DineInAtPoint";
+    /** 开盖标记：第一次右键只揭盖+结算，之后才按批取食（区别于 DINEIN_STEP，开盖时 step 仍为 0）。 */
+    public static final String DINEIN_OPENED = "DineInOpened";
+    public static final String DINEIN_SETTLED = "DineInSettled";
+    public static final String DINEIN_STEP = "DineInStep";
+    public static final String DINEIN_VARIANT = "DineInVariant";
 
     public static final int MAX_KINDS = 6;
     public static final int MAX_PER_KIND = 6;
@@ -95,7 +103,11 @@ public final class PlayerOrderManager {
      * 最终 = round(基础 × 时限系数) + round(基础 × 小费比例)，最高组合 ≈ 2.3 倍。
      */
     public static int computeTotalPrice(CompoundTag foodList, int machineLevel, int timeTier, int tipTier) {
-        int base = computeBasePrice(foodList, machineLevel);
+        return computeTotalPrice(foodList, machineLevel, timeTier, tipTier, false);
+    }
+
+    public static int computeTotalPrice(CompoundTag foodList, int machineLevel, int timeTier, int tipTier, boolean dineIn) {
+        int base = computeBasePrice(foodList, machineLevel, dineIn);
         if (base <= 0) return 0;
         timeTier = clampTimeTier(timeTier);
         tipTier = clampTipTier(tipTier);
@@ -106,7 +118,11 @@ public final class PlayerOrderManager {
 
     /** 按小费档位计算小费金额（基于基础餐费，四舍五入）；用于结算收款消息展示。 */
     public static int computeTipAmount(CompoundTag foodList, int machineLevel, int tipTier) {
-        int base = computeBasePrice(foodList, machineLevel);
+        return computeTipAmount(foodList, machineLevel, tipTier, false);
+    }
+
+    public static int computeTipAmount(CompoundTag foodList, int machineLevel, int tipTier, boolean dineIn) {
+        int base = computeBasePrice(foodList, machineLevel, dineIn);
         if (base <= 0) return 0;
         tipTier = clampTipTier(tipTier);
         return (base * TIP_TIER_RATE[tipTier] + 50) / 100;
@@ -195,6 +211,14 @@ public final class PlayerOrderManager {
         return below.isFaceSturdy(level, pos.below(), Direction.UP);
     }
 
+    /**
+     * 玩家手持餐盘右键放置的合法位置：清空可替换、且下方有支撑面（与送餐点口径一致）。
+     * 公开给 {@code DineInPlateHandler} 用，避免玩家把餐盘贴墙/悬空乱放。
+     */
+    public static boolean isValidDineInPlacePos(ServerLevel level, BlockPos pos) {
+        return level != null && pos != null && isValidServePos(level, pos);
+    }
+
     public static boolean canOpenOrderMenu(ItemStack menu) {
         CompoundTag t = ItemStackUtils.getTag(menu);
         return t != null && t.contains(M_MACHINE) && t.contains(M_FOODS) && t.contains(M_DELIVERY_POS);
@@ -203,6 +227,11 @@ public final class PlayerOrderManager {
     // ===== 3. 提交下单（GUI 网络包 → 服务端） =====
     public static void submitOrder(ServerLevel level, ServerPlayer buyer, ItemStack menuStack,
                                    LinkedHashMap<String, Integer> selection, int timeTier, int tipTier) {
+        submitOrder(level, buyer, menuStack, selection, timeTier, tipTier, false);
+    }
+
+    public static void submitOrder(ServerLevel level, ServerPlayer buyer, ItemStack menuStack,
+                                   LinkedHashMap<String, Integer> selection, int timeTier, int tipTier, boolean dineIn) {
         timeTier = clampTimeTier(timeTier);
         tipTier = clampTipTier(tipTier);
         CompoundTag tag = ItemStackUtils.getTag(menuStack);
@@ -251,8 +280,8 @@ public final class PlayerOrderManager {
                 level.getBlockEntity(machine) instanceof OrderMachineBlockEntity m ? m : null;
         int machineLevel = mbe != null ? mbe.snapshotStats().level() : 0;
 
-        int price = computeTotalPrice(foodList, machineLevel, timeTier, tipTier);
-        int tipAmount = computeTipAmount(foodList, machineLevel, tipTier);
+        int price = computeTotalPrice(foodList, machineLevel, timeTier, tipTier, dineIn);
+        int tipAmount = computeTipAmount(foodList, machineLevel, tipTier, dineIn);
         if (price <= 0) {
             fail(buyer, "message.business.order.price_fail");
             return;
@@ -266,7 +295,7 @@ public final class PlayerOrderManager {
         }
 
         // 扣款后冻结于托管台账，买家拆包确认收货时才给店铺到账
-        ItemStack order = createPlayerOrder(level, machine, mbe, foodList, buyer, dp, price, timeTier);
+        ItemStack order = createPlayerOrder(level, machine, mbe, foodList, buyer, dp, price, timeTier, dineIn);
         CompoundTag onbt = ItemStackUtils.getTag(order);
         if (onbt != null) {
             PlayerOrderEscrow.get(level.getServer()).createOrder(
@@ -286,10 +315,14 @@ public final class PlayerOrderManager {
     }
 
     private static int computeBasePrice(CompoundTag foodList, int machineLevel) {
+        return computeBasePrice(foodList, machineLevel, false);
+    }
+
+    private static int computeBasePrice(CompoundTag foodList, int machineLevel, boolean dineIn) {
         CompoundTag tmp = new CompoundTag();
         tmp.put(ModConstants.NBT_FOOD_LIST, foodList);
         tmp.putInt(ModConstants.NBT_TYPE, 0);
-        tmp.putBoolean(ModConstants.NBT_DELIVERY, true);
+        tmp.putBoolean(ModConstants.NBT_DELIVERY, !dineIn);
         tmp.putBoolean(ModConstants.NBT_URGENT, false);
         tmp.putBoolean(ModConstants.NBT_IS_LONG_DISTANCE, false);
         return OrderGenerator.recalcPrestigeFromNbt(tmp, machineLevel);
@@ -319,14 +352,16 @@ public final class PlayerOrderManager {
     }
 
     private static ItemStack createPlayerOrder(ServerLevel level, BlockPos machine, OrderMachineBlockEntity mbe,
-                                               CompoundTag foodList, ServerPlayer buyer, CompoundTag dp, int price, int timeTier) {
+                                               CompoundTag foodList, ServerPlayer buyer, CompoundTag dp, int price, int timeTier,
+                                               boolean dineIn) {
         ItemStack order = new ItemStack(OtcCompat.ORDER());
         CompoundTag nbt = new CompoundTag();
         nbt.put(ModConstants.NBT_FOOD_LIST, foodList);
         String orderId = cn.breezeth.ordertocook.core.OtcRuntimeIdState.get(level).allocateOrderId();
         nbt.putString(ModConstants.NBT_ORDER_ID, orderId);
         nbt.putInt(ModConstants.NBT_TYPE, 0);
-        nbt.putBoolean(ModConstants.NBT_DELIVERY, true);
+        nbt.putBoolean(ModConstants.NBT_DELIVERY, !dineIn);
+        if (dineIn) nbt.putBoolean(DINEIN_ORDER, true);
         nbt.putBoolean(ModConstants.NBT_URGENT, false);
         nbt.putBoolean(ModConstants.NBT_IS_LONG_DISTANCE, false);
         nbt.putLong(ModConstants.NBT_EXPIRY_TICK, level.getGameTime() + TIME_TIER_TICKS[timeTier]);
@@ -390,8 +425,13 @@ public final class PlayerOrderManager {
     public static boolean placePackageAt(ServerLevel level, ItemStack pkg, BlockPos pos) {
         if (pkg.isEmpty()) return false;
 
+        // 堂食订单必须落成展示方块才能开盖取食，即使取餐点是容器也不塞箱子（放不下由调用方掉落）
+        CompoundTag pkgTag = ItemStackUtils.getTag(pkg);
+        boolean dineIn = pkgTag != null && (pkgTag.getBoolean(DINEIN_ORDER)
+                || (pkgTag.contains(ModConstants.NBT_DELIVERY) && !pkgTag.getBoolean(ModConstants.NBT_DELIVERY)));
+
         BlockEntity be = level.getBlockEntity(pos);
-        if (be != null) {
+        if (!dineIn && be != null) {
             IItemHandler handler = OrderBridge.getItemHandler(be);
             if (handler != null) {
                 ItemStack rem = ItemHandlerHelper.insertItemStacked(handler, pkg.copy(), false);
@@ -404,8 +444,7 @@ public final class PlayerOrderManager {
 
         if (!level.getBlockState(pos).canBeReplaced()) return false;
 
-        // 判定是外卖袋还是餐盘：优先用我们自己的 NBT 标记，回退按注册名判定（不依赖 instanceof OTC 类型）
-        boolean isBag = isPlayerPackageOrBag(pkg);
+        boolean isBag = !dineIn && isPlayerPackageOrBag(pkg);
 
         Block block = getOtcBlock(pkg, isBag ? "takeout_bag" : "food_plate_display");
         if (block == null || block == Blocks.AIR) {
@@ -423,11 +462,34 @@ public final class PlayerOrderManager {
         // 写入堆叠：用反射调用 setBagStack/setPlateStack（与 getTakeoutBagStack/clearTakeoutBag 一致），
         // 避免 instanceof TakeoutBagBlockEntity（跨类加载器下类型判断不可靠）
         BlockEntity placed = level.getBlockEntity(pos);
-        if (placed != null && setStackOnBlockEntityReflective(placed, pkg.copy())) {
-            pkg.shrink(1);
-            return true;
+        if (placed != null) {
+            ItemStack toPlace = pkg.copy();
+            if (!isBag) {
+                // 堂食餐盘落位打送达标记
+                CompoundTag pt = ItemStackUtils.getOrCreateTag(toPlace);
+                pt.putBoolean(DINEIN_AT_POINT, true);
+                pt.putBoolean(PLAYER_PACKAGE, true);
+                ItemStackUtils.setTag(toPlace, pt);
+            }
+            if (setStackOnBlockEntityReflective(placed, toPlace)) {
+                // 堂食餐盘落位 = 已装盘送达：托管推进到「已打包」，否则开盖会被 canUnpack
+                // 当成未打包订单拒绝（表现为「订单已超时或已处理」）。
+                if (!isBag) markPlatePacked(level, toPlace);
+                pkg.shrink(1);
+                return true;
+            }
         }
         return false;
+    }
+
+    /** 堂食餐盘已生成（装盘或送达）：把托管从订单期推进到已打包，供开盖结算校验放行。 */
+    private static void markPlatePacked(ServerLevel level, ItemStack plate) {
+        if (level.getServer() == null || plate == null) return;
+        CompoundTag t = ItemStackUtils.getTag(plate);
+        if (t == null) return;
+        String oid = t.getString(ModConstants.NBT_ORDER_ID);
+        if (oid.isEmpty()) return;
+        PlayerOrderEscrow.get(level.getServer()).markPacked(oid);
     }
 
     /** 跨 loader 安全：从全局注册表按注册名取 OTC 方块（namespace 与物品保持一致，默认 ordertocook）。 */
@@ -451,7 +513,7 @@ public final class PlayerOrderManager {
     }
 
     /** 跨 loader 安全：用反射把堆叠写入 OTC 方块实体（setBagStack / setPlateStack / 兼容别名）。 */
-    private static boolean setStackOnBlockEntityReflective(BlockEntity be, ItemStack stack) {
+    public static boolean setStackOnBlockEntityReflective(BlockEntity be, ItemStack stack) {
         if (be == null) return false;
         try {
             for (java.lang.reflect.Method m : be.getClass().getMethods()) {
@@ -517,13 +579,165 @@ public final class PlayerOrderManager {
         pkg.shrink(1);
     }
 
-    /** 送达失败（送餐点被占 / 容器满 / 找不到送餐点）：半退结算，失效包裹掉落到世界。 */
+    // ===== 堂食餐盘：结算与给食物 =====
+
+    public static boolean settleDineIn(Level level, Player player, ItemStack plate) {
+        CompoundTag nbt = ItemStackUtils.getTag(plate);
+        if (nbt == null) return false;
+        if (!nbt.hasUUID(BUYER_UUID) || !player.getUUID().equals(nbt.getUUID(BUYER_UUID))) return false;
+        if (nbt.getBoolean(DINEIN_SETTLED)) return true;
+        MinecraftServer server = level.getServer();
+        String orderId = nbt.getString(ModConstants.NBT_ORDER_ID);
+        if (server == null || orderId.isEmpty()) {
+            nbt.putBoolean(DINEIN_SETTLED, true);
+            ItemStackUtils.setTag(plate, nbt);
+            return true;
+        }
+        PlayerOrderEscrow escrow = PlayerOrderEscrow.get(server);
+        // 兜底：餐盘实物已经摆在取餐点，说明确实装好盘了。若装盘/送达环节漏了 markPacked，
+        // 这里补推一次，避免开盖被 canUnpack 当成「未打包订单」直接拒绝。
+        // 已超时退款被移出台账的订单不受影响：markPacked 找不到条目，仍会走下面的拒绝分支。
+        escrow.markPacked(orderId);
+        if (!escrow.canUnpack(orderId, server.overworld().getGameTime())) {
+            MaidRestaurantBusiness.LOGGER.warn("[堂食] 开盖被拒 orderId={} 托管={}", orderId,
+                    escrow.describe(orderId, server.overworld().getGameTime()));
+            player.displayClientMessage(
+                    Component.translatable("message.business.order.package_invalid").withStyle(ChatFormatting.RED), false);
+            return false;
+        }
+        PlayerOrderEscrow.Entry e = escrow.settle(orderId);
+        if (e != null) {
+            ServerLevel shopLevel = levelByDim(server, e.machineDim);
+            if (shopLevel == null) shopLevel = server.overworld();
+            creditShop(shopLevel, BlockPos.of(e.machinePos), e.amount, e.tipAmount);
+        }
+        nbt.putBoolean(DINEIN_SETTLED, true);
+        ItemStackUtils.setTag(plate, nbt);
+        return true;
+    }
+
+    public static String[] dineInBatchKeys(CompoundTag foodList, int step) {
+        java.util.List<String> keys = new java.util.ArrayList<>(foodList.getAllKeys());
+        java.util.Collections.sort(keys);
+        if (keys.isEmpty()) return new String[0];
+        int k = keys.size();
+        int b = Math.min(k, 3);
+        int base = k / b;
+        int rem = k % b;
+        if (step < 1 || step > b) return new String[0];
+        int size = base + (step - 1 < rem ? 1 : 0);
+        int start = 0;
+        for (int i = 0; i < step - 1; i++) {
+            start += base + (i < rem ? 1 : 0);
+        }
+        int end = Math.min(k, start + size);
+        return keys.subList(start, end).toArray(new String[0]);
+    }
+
+    public static int dineInBatchCount(CompoundTag foodList) {
+        int k = foodList != null ? foodList.getAllKeys().size() : 0;
+        return k == 0 ? 0 : Math.min(k, 3);
+    }
+
+    public static void giveDineInFoods(Level level, Player player, CompoundTag foodList, String[] keys) {
+        if (keys.length == 0) return;
+        for (String key : keys) {
+            var rl = ResourceLocation.tryParse(key);
+            if (rl == null || !BuiltInRegistries.ITEM.containsKey(rl)) continue;
+            ItemStack give = new ItemStack(BuiltInRegistries.ITEM.get(rl), Math.max(1, foodList.getInt(key)));
+            ItemStack rem = ItemHandlerHelper.insertItemStacked(new InvWrapper(player.getInventory()), give, false);
+            if (!rem.isEmpty()) Block.popResource(level, player.blockPosition(), rem);
+        }
+        level.playSound(null, player.blockPosition(), SoundEvents.ITEM_PICKUP, SoundSource.PLAYERS, 0.4f, 1.2f);
+    }
+
+    public static void unpackDineInPlate(Level level, Player player, ItemStack plate) {
+        CompoundTag nbt = ItemStackUtils.getTag(plate);
+        if (nbt == null) return;
+        if (nbt.getBoolean(UNPACKED)) return;
+        CompoundTag foodList = nbt.getCompound(ModConstants.NBT_FOOD_LIST);
+        giveDineInFoods(level, player, foodList, foodList.getAllKeys().toArray(new String[0]));
+
+        ResourceLocation dirtyId = ResourceLocation.fromNamespaceAndPath("ordertocook", "dirty_plate");
+        if (BuiltInRegistries.ITEM.containsKey(dirtyId)) {
+            ItemStack rem = ItemHandlerHelper.insertItemStacked(
+                    new InvWrapper(player.getInventory()), new ItemStack(BuiltInRegistries.ITEM.get(dirtyId)), false);
+            if (!rem.isEmpty()) Block.popResource(level, player.blockPosition(), rem);
+        }
+
+        nbt.putBoolean(UNPACKED, true);
+        ItemStackUtils.setTag(plate, nbt);
+        plate.shrink(1);
+
+        MinecraftServer server = level.getServer();
+        String orderId = nbt.getString(ModConstants.NBT_ORDER_ID);
+        if (server != null && !orderId.isEmpty() && !nbt.getBoolean(DINEIN_SETTLED)) {
+            PlayerOrderEscrow.Entry e = PlayerOrderEscrow.get(server).settle(orderId);
+            if (e != null) {
+                ServerLevel shopLevel = levelByDim(server, e.machineDim);
+                if (shopLevel == null) shopLevel = server.overworld();
+                creditShop(shopLevel, BlockPos.of(e.machinePos), e.amount, e.tipAmount);
+            }
+            nbt.putBoolean(DINEIN_SETTLED, true);
+        }
+    }
+
+    /** 该堆叠是否为堂食餐盘物品（按注册名判定，跨 loader 安全）。 */
+    public static boolean isDineInPlateItem(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        ResourceLocation rl = BuiltInRegistries.ITEM.getKey(stack.getItem());
+        return rl != null && "ordertocook".equals(rl.getNamespace()) && rl.getPath().contains("food_plate");
+    }
+
+    /**
+     * 送餐点是否被上一单尚未取走、且仍有效的玩家包裹挡住。
+     * 此时新包裹只是没地方放，既没超时也没消失，不能按送达失败作废托管。
+     * 只读方块实体里的堆叠（反射 getBagStack/getPlateStack），跨 loader 安全，不改任何状态。
+     */
+    public static boolean isBlockedByUncollectedPackage(ServerLevel level, BlockPos pos) {
+        ItemStack stored = readStoredPackageReflective(level.getBlockEntity(pos));
+        if (stored.isEmpty()) return false;
+        CompoundTag tag = ItemStackUtils.getTag(stored);
+        if (tag == null || !tag.getBoolean(PLAYER_PACKAGE) || tag.getBoolean(UNPACKED)) return false;
+        MinecraftServer server = level.getServer();
+        if (server == null) return true; // 托管状态无法确认时保守地不算失败
+        String orderId = tag.getString(ModConstants.NBT_ORDER_ID);
+        return orderId.isEmpty() || PlayerOrderEscrow.get(server).canUnpack(orderId, server.overworld().getGameTime());
+    }
+
+    public static ItemStack readStoredPackageReflective(BlockEntity be) {
+        if (be == null) return ItemStack.EMPTY;
+        try {
+            for (java.lang.reflect.Method m : be.getClass().getMethods()) {
+                String n = m.getName();
+                if (!n.equals("getBagStack") && !n.equals("getPlateStack")
+                        && !n.equals("getTakeoutStack") && !n.equals("getItemStack")) continue;
+                if (m.getParameterCount() == 0 && ItemStack.class.isAssignableFrom(m.getReturnType())) {
+                    Object v = m.invoke(be);
+                    return v instanceof ItemStack s ? s : ItemStack.EMPTY;
+                }
+            }
+        } catch (Throwable t) {
+            // 读取失败按「未被占用」处理，保持原有失败语义
+        }
+        return ItemStack.EMPTY;
+    }
+
+    /** 送达失败（容器满 / 找不到送餐点等）：半退结算，失效包裹掉落到世界。 */
     public static void handleDeliveryFailure(ServerLevel level, ItemStack pkg, Entity dropAt) {
+        handleDeliveryFailure(level, pkg, dropAt, true);
+    }
+
+    /**
+     * @param invalidate 是否作废托管。被上一单未取走的包裹挡位时传 false：
+     *                   包裹仍是原来那一个、没超时也没消失，玩家拾起后可正常拆包结算。
+     */
+    public static void handleDeliveryFailure(ServerLevel level, ItemStack pkg, Entity dropAt, boolean invalidate) {
         if (pkg == null || pkg.isEmpty()) return;
         CompoundTag t = ItemStackUtils.getTag(pkg);
         MinecraftServer server = level.getServer();
         String orderId = t != null ? t.getString(ModConstants.NBT_ORDER_ID) : "";
-        if (server != null && !orderId.isEmpty()) {
+        if (invalidate && server != null && !orderId.isEmpty()) {
             PlayerOrderEscrow.get(server).reportDeliveryFailure(server, orderId);
         }
         Block.popResource(level, dropAt.blockPosition(), pkg);

@@ -33,7 +33,12 @@ import net.neoforged.neoforge.items.IItemHandler;
 public class PackagingBridge {
     private static final int STATE_GO_TO_COUNTER = 0;
     private static final int STATE_PACK = 1;
-    private static final Map<BlockPos, PackTask> packTasks = new HashMap<BlockPos, PackTask>();
+    // 键 = 维度@操作台坐标：任务表是全局的，tick 时只处理本维度的键
+    private static final Map<String, PackTask> packTasks = new HashMap<String, PackTask>();
+
+    private static String taskKey(ServerLevel level, BlockPos pos) {
+        return level.dimension().location() + "@" + pos.asLong();
+    }
 
     /** 服务器启动时清空装盘流程任务（见 {@link RuntimeState}）。 */
     public static void clearRuntimeState() {
@@ -54,7 +59,7 @@ public class PackagingBridge {
             updateCounterToMachineMap(level, manager);
         }
 
-        for (Map.Entry<BlockPos, BlockPos> entry : manager.getCounterToMachine().entrySet()) {
+        for (Map.Entry<BlockPos, BlockPos> entry : manager.getCounterToMachine(level).entrySet()) {
             BlockPos counterPos = entry.getKey();
             BlockPos machinePos = entry.getValue();
             boolean deliveryUnlocked = ProgressionManager.isDeliveryUnlocked(level, machinePos);
@@ -90,11 +95,11 @@ public class PackagingBridge {
                     BlockPos counterPos = checkPos.immutable();
                     validCounters.add(counterPos);
                     // 更新映射（操作台 -> 打单机）
-                    manager.getCounterToMachine().put(counterPos, machinePos);
+                    manager.getCounterToMachine(level).put(counterPos, machinePos);
                 }
             }
             // 清理不在范围内的操作台
-            Iterator<BlockPos> it = manager.getCounterToMachine().keySet().iterator();
+            Iterator<BlockPos> it = manager.getCounterToMachine(level).keySet().iterator();
             while (it.hasNext()) {
                 BlockPos counterPos = it.next();
                 if (!validCounters.contains(counterPos)) {
@@ -107,11 +112,13 @@ public class PackagingBridge {
     }
 
     private static void tickPackTasks(ServerLevel level, BusinessManager manager) {
-        Iterator<Map.Entry<BlockPos, PackTask>> it = packTasks.entrySet().iterator();
+        String prefix = level.dimension().location() + "@";
+        Iterator<Map.Entry<String, PackTask>> it = packTasks.entrySet().iterator();
         while (it.hasNext()) {
-            Map.Entry<BlockPos, PackTask> entry = it.next();
-            BlockPos counterPos = entry.getKey();
+            Map.Entry<String, PackTask> entry = it.next();
+            if (!entry.getKey().startsWith(prefix)) continue;
             PackTask task = entry.getValue();
+            BlockPos counterPos = task.counterPos;
             EntityMaid maid = (EntityMaid)task.maidRef.get();
             if (maid == null || !(level.getBlockEntity(counterPos) instanceof TakeoutBoxBlockEntity)) {
                 // TaskManager：任务失败
@@ -161,11 +168,11 @@ public class PackagingBridge {
     }
 
     private static void checkAndStart(ServerLevel level, BlockPos counterPos, BusinessManager manager) {
-        if (packTasks.containsKey(counterPos)) {
+        if (packTasks.containsKey(taskKey(level, counterPos))) {
             return;
         }
         // 排班表配置检查：如果附近有排班表且关闭了自动打包，则不执行
-        BlockPos machinePos = manager.getCounterToMachine().get(counterPos);
+        BlockPos machinePos = manager.getCounterToMachine(level).get(counterPos);
         if (machinePos != null && !MaidUtils.isScheduleBoardEnabled(level, machinePos, MaidUtils.SCHED_AUTO_PACKAGING)) {
 
             return;
@@ -203,7 +210,7 @@ public class PackagingBridge {
         }
         // 打单机员工人数限制检查
         if (machinePos == null) {
-            machinePos = manager.getCounterToMachine().get(counterPos);
+            machinePos = manager.getCounterToMachine(level).get(counterPos);
         }
         if (machinePos != null && !MaidUtils.canAcceptWorker(level, machinePos)) {
 
@@ -229,7 +236,7 @@ public class PackagingBridge {
         // TaskManager集成：创建打包任务并分配给女仆
         String taskId = TaskManager.getInstance().createTask(TaskManager.TYPE_PACKAGING, counterPos, machinePos);
         if (taskId != null) {
-            packTasks.put(counterPos, new PackTask(maid, machinePos, manager.getTickCounter()));
+            packTasks.put(taskKey(level, counterPos), new PackTask(counterPos, maid, machinePos, manager.getTickCounter()));
             TaskManager.getInstance().assignTask(maid.getUUID(), TaskManager.TYPE_PACKAGING, level);
         }
     }
@@ -256,7 +263,7 @@ public class PackagingBridge {
             return false;
         }
         // 打包前捕获玩家包裹信息（此时订单仍在槽0；外卖袋在部分 OTC 版本下不会自动带上这些自定义 NBT，
-        // 需在打包后显式补回，确保女仆配送能识别）。与 TakeoutBoxBlockEntityMixin 互为兜底。
+        // 自定义字段需在打包后显式补回，确保女仆配送能识别）。
         CompoundTag playerPkg = capturePlayerPackage(nbt);
         // 确保订单NBT中有machineId，用于餐厅统计（解决"不知名餐厅"问题）
         ensureMachineIdInOrder(level, counterPos, nbt, manager);
@@ -271,11 +278,50 @@ public class PackagingBridge {
             MaidRestaurantBusiness.LOGGER.warn("打包失败: PackagingCompat.execute返回false, pos={}", counterPos);
             return false;
         }
-        // 玩家包裹兜底补标：部分 OTC 版本（Fabric 版经信雅互联强制在 Forge 运行）打包时不会把订单上的自定义 NBT
-        // 过到外卖袋，导致 TakeoutBoxBlockEntityMixin 未能写入 PLAYER_PACKAGE 等字段，女仆无法识别配送。
-        // 这里在打包完成后显式把玩家包裹信息补写进外卖袋（对已被 Mixin 标过的袋子幂等跳过）。
+        // 玩家包裹补标：OTC（尤其 Fabric 版经 Connector 运行）打包时不会把订单上的自定义 NBT
+        // 过到外卖袋，PLAYER_PACKAGE 等字段会缺失，女仆无法识别配送。这里在打包完成后统一补写。
         stampPlayerBagIfNeeded(level, counterPos, playerPkg);
+        // 堂食餐盘：Fabric/Connector 下 tryPlateOrder 可能不复制订单自定义 NBT，显式补写；
+        // 同时把托管从「订单期」推进到「已打包」（playerPkg 为空也要推进，故不看 playerPkg）。
+        if (!isDelivery) {
+            stampPlayerPlateIfNeeded(level, counterPos, playerPkg);
+        }
         return true;
+    }
+
+    /** 堂食装盘后补写玩家 NBT（跨 loader 反射，Neo 需 setTag 回写）。 */
+    private static void stampPlayerPlateIfNeeded(ServerLevel level, BlockPos counterPos, CompoundTag playerPkg) {
+        BlockEntity aboveBe = level.getBlockEntity(counterPos.above());
+        if (aboveBe == null) return;
+        ItemStack plate = PlayerOrderManager.readStoredPackageReflective(aboveBe);
+        if (plate.isEmpty() || !PlayerOrderManager.isDineInPlateItem(plate)) return;
+        CompoundTag plateNbt = com.icewolf.maidrestaurant.business.util.ItemStackUtils.getTag(plate);
+        // 托管状态推进必须无条件执行：餐盘装好了却没标「已打包」，开盖时 canUnpack 会当成
+        // 未打包订单直接拒绝（表现为「订单已超时或已处理」）。OTC 已复制整份订单 NBT 时，
+        // 下面的补写会幂等跳过，但 markPacked 不能跟着一起跳过。
+        String oid = plateNbt != null
+                ? plateNbt.getString(cn.breezeth.ordertocook.core.ModConstants.NBT_ORDER_ID) : "";
+        if (oid.isEmpty() && playerPkg != null) {
+            oid = playerPkg.getString(cn.breezeth.ordertocook.core.ModConstants.NBT_ORDER_ID);
+        }
+        if (!oid.isEmpty()) {
+            try {
+                PlayerOrderEscrow.get(level.getServer()).markPacked(oid);
+            } catch (Throwable ignored) {}
+        }
+        if (plateNbt != null && plateNbt.getBoolean(PlayerOrderManager.PLAYER_PACKAGE)
+                && plateNbt.getBoolean(PlayerOrderManager.DINEIN_ORDER)) {
+            return; // NBT 已完整，无需补写
+        }
+        if (playerPkg == null) return; // 没有可补写的信息（非玩家订单）
+        CompoundTag merged = plateNbt != null ? plateNbt.copy() : new CompoundTag();
+        for (String key : playerPkg.getAllKeys()) {
+            merged.put(key, playerPkg.get(key));
+        }
+        merged.putBoolean(PlayerOrderManager.DINEIN_ORDER, true);
+        merged.putBoolean(PlayerOrderManager.PLAYER_PACKAGE, true);
+        com.icewolf.maidrestaurant.business.util.ItemStackUtils.setTag(plate, merged);
+        PlayerOrderManager.setStackOnBlockEntityReflective(aboveBe, plate);
     }
 
     /** 打包前从订单 NBT 捕获玩家包裹信息（仅玩家订单非空）。 */
@@ -316,7 +362,7 @@ public class PackagingBridge {
         return pkg;
     }
 
-    /** 打包完成后，把玩家包裹信息补写进生成的外卖袋（若 Mixin 已标过则跳过）。 */
+    /** 打包完成后，把玩家包裹信息补写进生成的外卖袋（已标过的袋子幂等跳过）。 */
     private static void stampPlayerBagIfNeeded(ServerLevel level, BlockPos counterPos, CompoundTag playerPkg) {
         if (playerPkg == null) return;
         BlockEntity aboveBe = level.getBlockEntity(counterPos.above());
@@ -325,7 +371,7 @@ public class PackagingBridge {
         if (bag.isEmpty() || !(bag.getItem() instanceof TakeoutBagItem)) return;
         CompoundTag bagNbt = com.icewolf.maidrestaurant.business.util.ItemStackUtils.getTag(bag);
         if (bagNbt != null && bagNbt.getBoolean(PlayerOrderManager.PLAYER_PACKAGE)) {
-            return; // 已被 Mixin 标过，避免重复写入
+            return; // 已标过，避免重复写入
         }
         CompoundTag merged = bagNbt != null ? bagNbt.copy() : new CompoundTag();
         for (String key : playerPkg.getAllKeys()) {
@@ -333,7 +379,7 @@ public class PackagingBridge {
         }
         com.icewolf.maidrestaurant.business.util.ItemStackUtils.setTag(bag, merged);
         bagBe.setBagStack(bag);
-        // 通知托管：订单已进入已打包状态（与 Mixin 行为对齐）
+        // 通知托管：订单已进入已打包状态
         try {
             String oid = playerPkg.getString(ModConstants.NBT_ORDER_ID);
             if (!oid.isEmpty()) {
@@ -353,7 +399,7 @@ public class PackagingBridge {
                 return;
             }
             // 从manager获取对应的订单机位置
-            BlockPos machinePos = manager.getCounterToMachine().get(counterPos);
+            BlockPos machinePos = manager.getCounterToMachine(level).get(counterPos);
             if (machinePos == null) {
                 MaidRestaurantBusiness.LOGGER.warn("打包: 操作台 {} 没有对应的订单机，无法设置machineId", counterPos);
                 return;
@@ -413,9 +459,11 @@ public class PackagingBridge {
     private static class PackTask {
         int state = 0;
         long lastChange = 0L;
+        final BlockPos counterPos;
         final WeakReference<EntityMaid> maidRef;
 
-        PackTask(EntityMaid maid, BlockPos machinePos, long currentTick) {
+        PackTask(BlockPos counterPos, EntityMaid maid, BlockPos machinePos, long currentTick) {
+            this.counterPos = counterPos;
             this.maidRef = new WeakReference<EntityMaid>(maid);
             MaidUtils.setOccupied(maid, true);
             MaidUtils.startTask(maid, machinePos, "packaging", currentTick);
@@ -429,10 +477,10 @@ public class PackagingBridge {
             EntityMaid maid = (EntityMaid)this.maidRef.get();
             if (maid != null) {
                 try {
-                    // 调用TaskSafetyUtils彻底重置女仆状态
-                    TaskSafetyUtils.resetMaidState(maid);
+                    // 调用 MaidUtils.resetMaidState 彻底重置女仆状态
+                    MaidUtils.resetMaidState(maid);
                 } catch (Throwable t) {
-                    MaidRestaurantBusiness.LOGGER.warn("打包任务清理时TaskSafetyUtils.resetMaidState失败", t);
+                    MaidRestaurantBusiness.LOGGER.warn("打包任务清理时MaidUtils.resetMaidState 失败", t);
                     // 回退：手动清理
                     try {
                         maid.getNavigation().stop();

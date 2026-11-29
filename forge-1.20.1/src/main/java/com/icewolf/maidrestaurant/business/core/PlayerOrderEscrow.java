@@ -58,6 +58,14 @@ public class PlayerOrderEscrow extends SavedData {
         return e != null && e.state == STATE_PACKED && nowGameTime < e.expiryTick;
     }
 
+    /** 诊断用：描述某单托管状态（缺失 / 状态 / 是否过期），只读，不改变任何记录。 */
+    public String describe(String orderId, long nowGameTime) {
+        Entry e = entries.get(orderId);
+        if (e == null) return "missing";
+        return "state=" + e.state + ",expired=" + (nowGameTime >= e.expiryTick)
+                + ",expiry=" + e.expiryTick + ",now=" + nowGameTime;
+    }
+
     /** 拆包确认收货：移除并返回条目（用于全额给店）；已结算 / 不存在返回 null。 */
     public Entry settle(String orderId) {
         Entry e = entries.remove(orderId);

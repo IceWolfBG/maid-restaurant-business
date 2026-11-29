@@ -41,3 +41,6 @@ art/
 build_log*.txt
 build_both_*.txt
 /build_both_fix.ps1
+
+# 0.3.0 移除的旧 Mixin 源码备份（仅本地留档，不参与编译、不入库）
+_legacy_mixins/

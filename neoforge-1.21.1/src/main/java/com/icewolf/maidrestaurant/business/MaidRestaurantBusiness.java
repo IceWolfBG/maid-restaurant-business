@@ -1,14 +1,16 @@
 package com.icewolf.maidrestaurant.business;
 
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
-import com.icewolf.maidrestaurant.business.config.BatchCookingConfig;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.config.TaskSafetyConfig;
 import com.icewolf.maidrestaurant.business.core.ActivationCache;
 import com.icewolf.maidrestaurant.business.core.BusinessManager;
+import com.icewolf.maidrestaurant.business.core.MaidUtils;
 import com.icewolf.maidrestaurant.business.core.RuntimeState;
+import com.icewolf.maidrestaurant.business.core.OrderBridge;
+import com.icewolf.maidrestaurant.business.core.TaskManager;
 import com.icewolf.maidrestaurant.business.network.ModMessages;
 import com.icewolf.maidrestaurant.business.registry.ModBlockEntities;
 import com.icewolf.maidrestaurant.business.registry.ModBlocks;
@@ -20,7 +22,9 @@ import com.icewolf.maidrestaurant.business.registry.ModSounds;
 import net.minecraft.server.level.ServerLevel;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
+import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
@@ -58,8 +62,9 @@ public class MaidRestaurantBusiness {
         TaskSafetyConfig.register(modEventBus);
         // 注册酒狐速递站外卖配送配置（单独的配置文件）
         modContainer.registerConfig(ModConfig.Type.COMMON, com.icewolf.maidrestaurant.business.config.TakeoutConfig.SPEC, "maid_restaurant_business/takeout.toml");
-        // 多槽厨具（蒸笼/烤箱/烤面包机/搅拌机）单任务批量烹饪配置
-        modContainer.registerConfig(ModConfig.Type.COMMON, BatchCookingConfig.SPEC, "maid_restaurant_business/batch_cooking.toml");
+        // 把 OTC 操作台 / 冰箱接入女仆餐厅 0.5.x 的存储体系：
+        // 厨师才能把菜直接落进出单操作台，也才能从冰箱取食材。
+        com.icewolf.maidrestaurant.business.core.OtcStorages.register();
         modEventBus.addListener(this::registerCapabilities);
     }
 
@@ -88,6 +93,18 @@ public class MaidRestaurantBusiness {
     public void onLevelUnload(LevelEvent.Unload event) {
         if (event.getLevel() instanceof ServerLevel serverLevel) {
             ActivationCache.clearLevel(serverLevel);
+            // 该维度的检索缓存（女仆/操作台/脏盘…）随世界卸载一起丢弃，重载后按新方块位置重建
+            TaskManager.getInstance().clearLevel(serverLevel);
+            // 激活播报账本 / 订单刷新时间 / 局部扫描缓存同样按维度丢弃，
+            // 否则维度重载后账本记着旧状态，会把真正的状态变化当成「没变」吞掉
+            OrderBridge.clearLevel(serverLevel);
+        }
+    }
+
+    @SubscribeEvent
+    public void onEntityLeaveLevel(EntityLeaveLevelEvent event) {
+        if (event.getLevel() instanceof ServerLevel && event.getEntity() instanceof EntityMaid maid) {
+            MaidUtils.onMaidLeaveLevel(maid);
         }
     }
 

@@ -6,7 +6,6 @@ import com.icewolf.maidrestaurant.business.config.AutomationConfig;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper;
-import com.mastermarisa.maid_restaurant.utils.MaidStorages;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -21,7 +20,11 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
+import com.mastermarisa.maid_restaurant.api.IMaidStorage;
+import com.mastermarisa.maid_restaurant.core.storage.StorageRegistry;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.IntegerProperty;
@@ -43,7 +46,7 @@ import net.minecraftforge.registries.ForgeRegistries;
  *    不做持续全局扫描。
  *  - 触发条件：打单机范围内货架总缺额 = 10*货架数 - Σpapers，大于排班表"洗碗阈值"才补。
  *  - 一次只补最近的一个货架、补满到 10（容器里皮革不够就补全部能拿到的）。
- *  - 皮革从厨师取食材的同一套容器（MaidStorages，±24/y±8）取，执行/寻路/动画/占用
+ *  - 皮革从厨师取食材的同一套容器（0.5.x：StorageRegistry / IMaidStorage）取，执行/寻路/动画/占用
  *    全部复用洗碗任务，受排班表"自动洗碗"开关控制，不新增配置项与 GUI。
  */
 public class RestockBridge {
@@ -59,8 +62,12 @@ public class RestockBridge {
 
     // 待检查的激活打单机位置（按维度隔离，速递站结算后打标记，带去抖）
     private static final Map<ResourceLocation, Set<BlockPos>> pendingByDim = new HashMap<>();
-    // 进行中的补货任务，key=货架位置
-    private static final Map<BlockPos, RestockTask> tasks = new HashMap<>();
+    // 进行中的补货任务，key=维度@货架位置（多维度同坐标不能互相顶掉）
+    private static final Map<String, RestockTask> tasks = new HashMap<>();
+
+    private static String taskKey(ServerLevel level, BlockPos pos) {
+        return level.dimension().location() + "@" + pos.asLong();
+    }
 
     /** 服务器启动时清空补货待处理集合与流程任务（见 {@link RuntimeState}）。 */
     public static void clearRuntimeState() {
@@ -97,8 +104,8 @@ public class RestockBridge {
 
     private static void scanAndStart(ServerLevel level, BlockPos machinePos, BusinessManager manager) {
         if (machinePos == null) return;
-        // 打单机必须仍处于激活状态
-        if (!manager.getActivatedMachines().contains(machinePos)) return;
+        // 打单机必须仍处于激活状态（唯一状态源是 ActivationCache，按维度隔离）
+        if (!ActivationCache.isActivated(level, machinePos)) return;
         // 绑定排班表"自动洗碗"开关（没有排班表默认开）
         if (!MaidUtils.isScheduleBoardEnabled(level, machinePos, MaidUtils.SCHED_AUTO_WASH)) return;
 
@@ -139,7 +146,7 @@ public class RestockBridge {
         }
 
         // 该货架已有进行中的补货任务，不重复派
-        if (tasks.containsKey(targetShelf)) return;
+        if (tasks.containsKey(taskKey(level, targetShelf))) return;
 
         int need = MAX_SHELF_PAPERS - targetPapers; // 只补最近这一个货架到满
 
@@ -149,8 +156,8 @@ public class RestockBridge {
         for (EntityMaid candidate : TaskManager.getInstance().getCachedMaidsForMachine(level, machinePos)) {
             if (candidate == null || !candidate.isAlive()) continue;
             if (!MaidUtils.TASK_WAITER.equals(MaidUtils.getTaskUid(candidate))) continue;
-            if (MaidUtils.getWorkerCountForMachine(machinePos) > 0
-                    && !MaidUtils.isMaidBoundToMachine(candidate.getUUID(), machinePos)) continue;
+            // 店名闸门：不同餐厅的侍者不补本店货架
+            if (!RestaurantOwner.canServe(level, candidate, machinePos)) continue;
             if (TaskManager.getInstance().hasMaidTask(candidate.getUUID())) continue;
             if (MaidUtils.isOccupied(candidate)) continue;
             candidates.add(candidate);
@@ -186,7 +193,7 @@ public class RestockBridge {
         // ⑤ 建任务（状态机会先用她背包皮革，不足再去她可达范围内的容器取）
         String taskId = TaskManager.getInstance().createTask(TaskManager.TYPE_RESTOCK, targetShelf, machinePos);
         if (taskId != null) {
-            tasks.put(targetShelf, new RestockTask(targetShelf, machinePos, maid, need, maidLeatherContainers));
+            tasks.put(taskKey(level, targetShelf), new RestockTask(targetShelf, machinePos, maid, need, maidLeatherContainers));
             TaskManager.getInstance().assignTask(maid.getUUID(), TaskManager.TYPE_RESTOCK, level);
         }
         try {
@@ -195,9 +202,11 @@ public class RestockBridge {
     }
 
     /**
-     * 扫描某侍者"可达范围"内的皮革容器——逐格复刻本体 MaidGetFromStorageTask 取物搜索：
-     * 中心=居家工作中心/非居家脚下（BehaviorUtils.getSearchPos），水平=getRestrictRadius，垂直=2；
-     * 容器识别用 MaidStorages.tryGetHandler（与执行期同一个，含厨房站 RefinedStorageItemHandler）。
+     * 扫描某侍者"可达范围"内的皮革容器。
+     *
+     * <p>0.5.x 起容器识别与厨师取料同源：走 {@link StorageRegistry#tryGetAt(Level, BlockPos)}，
+     * 因此普通箱子 / 精致存储 / AE2 / RS / 水果篮 / 桌面等注册过的存储都能被认出，
+     * 不再由营业中自行判断 IItemHandler（旧 MaidStorages 已删除）。
      * 返回该侍者真正走得到、且里面有皮革的容器，按到目标货架距离由近到远排序。
      */
     private static List<BlockPos> findReachableLeatherContainers(ServerLevel level, EntityMaid maid,
@@ -207,10 +216,11 @@ public class RestockBridge {
             BlockPos center = maid.isHomeModeEnable() ? maid.getRestrictCenter() : maid.blockPosition().below();
             int h = (int) maid.getRestrictRadius();
             if (h < 0) h = 0;
+            Ingredient leather = leatherIngredient();
             for (BlockPos pos : BlockPos.betweenClosed(center.offset(-h, -2, -h), center.offset(h, 2, h))) {
-                IItemHandler inv = MaidStorages.tryGetHandler((Level) level, pos);
-                if (inv == null) continue;
-                if (MaidUtils.countItem(inv, LEATHER_ID) > 0) {
+                IMaidStorage storage = storageAt(level, pos);
+                if (storage == null) continue;
+                if (countLeather(storage, level, pos, leather) > 0) {
                     result.add(pos.immutable());
                 }
             }
@@ -224,9 +234,9 @@ public class RestockBridge {
     // ==================== 任务状态机 ====================
 
     private static void tickTasks(ServerLevel level) {
-        Iterator<Map.Entry<BlockPos, RestockTask>> it = tasks.entrySet().iterator();
+        Iterator<Map.Entry<String, RestockTask>> it = tasks.entrySet().iterator();
         while (it.hasNext()) {
-            Map.Entry<BlockPos, RestockTask> entry = it.next();
+            Map.Entry<String, RestockTask> entry = it.next();
             RestockTask task = entry.getValue();
             if (!task.dim.equals(level.dimension().location())) continue; // 只推进本维度的任务
             EntityMaid maid = task.maidRef.get();
@@ -271,9 +281,9 @@ public class RestockBridge {
                         break;
                     }
                     BlockPos container = task.containerQueue.get(0);
-                    IItemHandler inv = MaidStorages.tryGetHandler((Level) level, container);
-                    int containerLeatherNow = inv == null ? 0 : MaidUtils.countItem(inv, LEATHER_ID);
-                    if (inv == null || containerLeatherNow <= 0) {
+                    IMaidStorage storage = storageAt(level, container);
+                    Ingredient leather = leatherIngredient();
+                    if (storage == null || countLeather(storage, level, container, leather) <= 0) {
                         task.containerQueue.remove(0);
                         task.swungAtContainer = false; // 换下一个容器，重置摆臂标记
                         break;
@@ -283,14 +293,14 @@ public class RestockBridge {
                         // 所需皮革，takeItem 内部按槽位取至上限。原本每 10tick 只拿 1 个，补满 10 个会被
                         // 10tick 调度放大成 10×10tick≈5 秒，女仆会在容器前呆站约 5 秒。
                         int remaining = task.need - held;
-                        int taken = MaidUtils.takeItem(inv, maidInv, LEATHER_ID, remaining);
+                        int taken = takeLeatherFromStorage(level, container, storage, maidInv, remaining, leather);
                         if (taken > 0 && !task.swungAtContainer) {
                             task.swungAtContainer = true; // 与本体一致：本容器取物只摆一次手
                             try { maid.swing(net.minecraft.world.InteractionHand.OFF_HAND); } catch (Throwable t) {}
                         }
                         task.lastChange = now;
                         // 当前容器拿空 / 背包拿不动：弹出队首，下一拍去队列里下一个容器
-                        if (taken <= 0 || MaidUtils.countItem(inv, LEATHER_ID) <= 0) {
+                        if (taken <= 0 || countLeather(storage, level, container, leather) <= 0) {
                             task.containerQueue.remove(0);
                             task.swungAtContainer = false;
                         }
@@ -364,6 +374,64 @@ public class RestockBridge {
                 }
             }
         }
+    }
+
+    // ==================== 存储兼容（0.5.x StorageRegistry） ====================
+
+    private static Ingredient leatherIngredient() {
+        return Ingredient.of(Items.LEATHER);
+    }
+
+    /** 该位置是否为本体认可的女仆餐厅存储；不认可返回 null（异常同样返回 null）。 */
+    private static IMaidStorage storageAt(Level level, BlockPos pos) {
+        try {
+            return StorageRegistry.tryGetAt(level, pos);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static int countLeather(IMaidStorage storage, Level level, BlockPos pos, Ingredient leather) {
+        try {
+            return storage.count(level, pos, leather);
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /**
+     * 从本体存储中取出最多 {@code want} 个皮革并放入女仆背包。
+     *
+     * <p>不等价于旧 {@code MaidUtils.takeItem}：{@link IMaidStorage#extract} 已经真从容器扣除，
+     * 因此背包放不下的部分必须原路插回；仍插不回就就地掉落，绝不让物品凭空消失。
+     */
+    private static int takeLeatherFromStorage(Level level, BlockPos pos, IMaidStorage storage,
+                                              IItemHandler maidInv, int want, Ingredient leather) {
+        if (storage == null || maidInv == null || want <= 0) return 0;
+        java.util.List<ItemStack> extracted;
+        try {
+            extracted = storage.extract(level, pos, leather, want, false);
+        } catch (Throwable t) {
+            MaidRestaurantBusiness.LOGGER.warn("[补货] 从存储抽取皮革失败 pos={}", pos, t);
+            return 0;
+        }
+        if (extracted == null || extracted.isEmpty()) return 0;
+        int moved = 0;
+        for (ItemStack stack : extracted) {
+            if (stack == null || stack.isEmpty()) continue;
+            ItemStack remainder = net.minecraftforge.items.ItemHandlerHelper.insertItemStacked(maidInv, stack, false);
+            moved += stack.getCount() - remainder.getCount();
+            if (remainder.isEmpty()) continue;
+            try {
+                ItemStack left = storage.insert(level, pos, remainder, false);
+                if (!left.isEmpty()) {
+                    net.minecraft.world.Containers.dropItemStack(level, pos.getX() + 0.5, pos.getY() + 1.0, pos.getZ() + 0.5, left);
+                }
+            } catch (Throwable t) {
+                net.minecraft.world.Containers.dropItemStack(level, pos.getX() + 0.5, pos.getY() + 1.0, pos.getZ() + 0.5, remainder);
+            }
+        }
+        return moved;
     }
 
     // ==================== 工具方法 ====================
@@ -470,7 +538,7 @@ public class RestockBridge {
             EntityMaid maid = this.maidRef.get();
             if (maid != null) {
                 try {
-                    TaskSafetyUtils.resetMaidState(maid);
+                    MaidUtils.resetMaidState(maid);
                 } catch (Throwable t) {
                     MaidRestaurantBusiness.LOGGER.warn("[补货] 清理时resetMaidState失败", t);
                     try {

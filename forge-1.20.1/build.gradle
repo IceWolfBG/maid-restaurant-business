@@ -55,8 +55,6 @@ dependencies {
     compileOnly files('libs/maid_restaurant.jar')
     compileOnly files('libs/ordertocook.jar')
     compileOnly files('libs/kaleidoscopecookery.jar')
-    compileOnly files('libs/maid_restaurant_storage.jar')
-    compileOnly files('libs/maid_restaurant_fix.jar')
     compileOnly files('libs/geckolib.jar')
     compileOnly files('libs/jade.jar')
 }
@@ -86,12 +84,12 @@ tasks.named('jar', Jar) {
             'Specification-Version'   : '1',
             'Implementation-Title'    : project.name,
             'Implementation-Version'  : project.jar.archiveVersion,
-            'Implementation-Vendor'   : mod_authors,
-            'MixinConfigs'            : "${mod_id}.mixins.json"
+            'Implementation-Vendor'   : mod_authors
         ])
     }
 }
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
+    options.compilerArgs += ['-Xmaxerrs', '2000']
 }

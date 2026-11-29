@@ -1,0 +1,1764 @@
+package com.icewolf.maidrestaurant.business.core;
+
+import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
+import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
+import cn.breezeth.ordertocook.item.OrderItem;
+import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
+import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
+import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
+import com.icewolf.maidrestaurant.business.config.AutomationConfig;
+import com.mastermarisa.maid_restaurant.core.request.CookingRequest;
+import com.mastermarisa.maid_restaurant.core.request.CookingRequestBus;
+import com.mastermarisa.maid_restaurant.core.request.RequestPool;
+import com.mastermarisa.maid_restaurant.core.tree.Progress;
+import com.mastermarisa.maid_restaurant.data.restaurant.RestaurantKey;
+import com.mastermarisa.maid_restaurant.uitls.ChatBubbleUtil;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.NonNullList;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraftforge.registries.ForgeRegistries;
+
+/**
+ * OTC 订单 → 女仆餐厅 0.5.x 烹饪请求的派发器。
+ *
+ * <p><b>活源只有两处</b>：{@code 操作台槽 0 的顾客订单} 与 {@code 挂单夹上的预约单}。
+ * 打单机内部的订单不直接下厨——它先由 {@link OrderFetchBridge} 搬进操作台，主厨只认操作台上的单。
+ *
+ * <p><b>落点（D12）</b>：操作台订单 → 这张操作台自身（OTC 打包时就从这里取）；挂单夹 → 24 格内最近的冰箱。
+ * 落点通过 {@link OtcStorages#applyServingZone} 临时顶掉主厨的备餐区，请求结束（宽限
+ * {@link #SERVING_ZONE_GRACE} tick）后原样还原，不会改掉玩家自己划的备餐区。
+ *
+ * <p><b>派发规则</b>：
+ * <ol>
+ *   <li><b>按台统计</b>：缺口 = 订单需求 − 本台槽 1..12 的成品 − 共享冰箱池（多张单按台顺序依次扣减）
+ *       − 已派未完成的份数。不再用「打单机为中心的全局成品总数」，避免多张单共用同一个数字
+ *       （两台台各缺 1 份时谁都判成“够了”）。</li>
+ *   <li><b>成品直取优先</b>：这位厨师的<b>执照储存区 + 随身</b>里已经有这道菜的成品时，派一条
+ *       「叶子根节点」请求，交给本体 {@code NodePlanner} 解析成 {@code Resolution.Fetch}
+ *       （{@code MaidGatherMaterialTask} 取货 → {@code MaidStoreDishTask} 落台/冰箱）。
+ *       这条路径<b>不开火、不需要工作区、也不需要厨具</b>——本体自己点菜就是这个顺序
+ *       （{@code resolve} 先 {@code fetch} 再找配方）。这也是「储存区有熟猪排、但没划工作区也能出单」的唯一正确解法。
+ *       直取计数必须排除已经作为「已有成品」算过缺口的容器（本台 + 24 格内冰箱），否则会出现
+ *       「冰箱取 → 放回冰箱」的无限空转。</li>
+ *   <li><b>能做的先派</b>：同一张单的多道菜先按「直取 &gt; 能做 &gt; 有厨具 &gt; 开火次数少」排序再入池。
+ *       本体 {@code RequestPool.claim} 是 FIFO，入池顺序就是主厨认领顺序——先派做不了的菜会把主厨卡死，
+ *       后面的菜永远轮不到。做不了的菜每台每轮最多留 <b>1 条</b>「提示用」请求，让本体弹缺料/缺厨具气泡。</li>
+ *   <li><b>按成品撤销</b>：某道菜的成品已经够了（玩家手动补齐、或上一单剩的），把<b>还没下锅</b>
+ *       （未被主厨认领）的请求撤掉；<b>已下锅的保留</b>，让主厨把手上的那份做完，多的成品留在台/冰箱给下一单。</li>
+ *   <li><b>账本落盘</b>：{@link CookingLedger} 随存档保存「请求 id → 来源/菜品/份数」。退出重进后池里的请求还在、
+ *       账本也还在，不会把同一张单再派一遍（这是上一版任务量翻倍的根因）。</li>
+ * </ol>
+ *
+ * <p>开关：{@code automation.toml -> autoPreCooking}（挂单夹线）与排班表「自动烹饪」（操作台线），
+ * 两者都还受打单机等级解锁约束。
+ */
+public final class CookingDispatcher {
+
+    /** 每台打单机单轮最多发几条请求（一张单最多 6 道菜，两张台并行也不至于被截断）。 */
+    private static final int MAX_REQUESTS_PER_MACHINE = 12;
+
+    /** 某来源某道菜「确定做不出来」（没配方/物品未注册）后多久不再重算（避免每 10 tick 全店扫一遍配方）。 */
+    private static final long COOK_FAIL_COOLDOWN = 200L;
+
+    /** RestaurantKey 解析结果缓存时长（执照不会频繁换；玩家换执照 2 秒内生效）。 */
+    private static final long KEY_CACHE_TICKS = 40L;
+
+    /** 一条未下锅的请求最多挂多久（无人认领则撤回并冷却），避免空烧食材。 */
+    private static final long ENTRY_TIMEOUT = 6000L;
+
+    /** 超时撤回后，同一来源同一道菜多久内不再重试。 */
+    private static final long RETRY_COOLDOWN = 6000L;
+
+    /** 请求结束后，备餐区再保持多久才还原（避免两道请求之间的空档反复重建）。 */
+    private static final long SERVING_ZONE_GRACE = 80L;
+
+    /** 同一张单内多道菜的入池顺序：直取 &gt; 能做 &gt; 有厨具 &gt; 开火次数少 &gt; 缺口大。 */
+    private static final Comparator<Dish> DISH_ORDER = (a, b) -> {
+        if (a.plan.fromStock != b.plan.fromStock) {
+            // 储存区已有成品：不用开火、不用工作方块，让本体先搬这一条
+            return a.plan.fromStock ? -1 : 1;
+        }
+        if (a.plan.canCraft != b.plan.canCraft) {
+            return a.plan.canCraft ? -1 : 1;
+        }
+        if (a.plan.hasTool != b.plan.hasTool) {
+            return a.plan.hasTool ? -1 : 1;
+        }
+        if (a.plan.craftTimes != b.plan.craftTimes) {
+            return Integer.compare(a.plan.craftTimes, b.plan.craftTimes);
+        }
+        return Integer.compare(b.missing, a.missing);
+    };
+
+    private static final Map<String, Long> LAST_PASS = new HashMap<String, Long>();
+    /** 维度@打单机坐标 → 归属解析结果（坐标在两个维度会重复，键必须带维度）。 */
+    private static final Map<String, Scope> KEY_CACHE = new HashMap<String, Scope>();
+    /** 失败冷却：来源坐标|菜品 id → 冷却到期 tick（没配方/物品未注册时写入）。 */
+    private static final Map<String, Long> BLOCKED_UNTIL = new HashMap<String, Long>();
+    private static final Map<String, Long> REJECT_LOG = new HashMap<String, Long>();
+    /**
+     * 「缺料/缺厨具」气泡冷却：厨师 uuid|菜品 id → 到期 tick。
+     *
+     * <p>现在做不了的菜<b>不再派单</b>，缺什么必须由我们主动喊出来，否则玩家完全看不到原因。
+     * 文案直接复用本体的语言键（{@code message.maid_restaurant.missing_item} /
+     * {@code no_free_block}）与 {@code ChatBubbleUtil}，气泡样式与本体会话里报缺料时一致。
+     */
+    private static final Map<String, Long> COMPLAIN_UNTIL = new HashMap<String, Long>();
+    /** 同一位厨师对同一道菜的报缺间隔（10 秒），避免刷屏。 */
+    private static final long COMPLAIN_COOLDOWN = 200L;
+
+    /** 诊断：派发主循环被真正执行的次数（≥1 才说明链路在跑）。 */
+    private static volatile long RUNS = 0L;
+    /** 诊断：各维度最后一次真正执行的 gameTime。 */
+    private static final Map<String, Long> LAST_RUN_TICK = new HashMap<String, Long>();
+    /** 诊断：每台打单机最近一次的判定结论（为什么发/为什么不发）。 */
+    private static final Map<Long, String> VERDICT = new HashMap<Long, String>();
+    /** 缓存 OTC 打单机的 active 字段（它决定 OTC 本身会不会生成顾客订单）。 */
+    private static java.lang.reflect.Field ACTIVE_FIELD;
+    private static boolean ACTIVE_FIELD_RESOLVED;
+    /** 缓存 OTC 打单机的无参私有方法（refreshOrders / syncToClients），value 为 null 表示解析失败。 */
+    private static final Map<String, java.lang.reflect.Method> MACHINE_METHODS = new HashMap<String, java.lang.reflect.Method>();
+    /** 本体请求池条目上的私有 owner 字段（用于「定向派给某位厨师」）；null = 解析失败，退回 FIFO。 */
+    private static java.lang.reflect.Field ENTRY_OWNER_FIELD;
+    private static boolean ENTRY_OWNER_RESOLVED;
+
+    /** 备餐区被我们顶掉过的厨师（用于还原）。 */
+    private static final Set<UUID> ZONE_OWNERS = new HashSet<UUID>();
+
+    private CookingDispatcher() {
+    }
+
+    /**
+     * 每 tick 入口。节奏<b>完全</b>交给 {@code BusinessManager}（10 tick 一轮），这里只做
+     * 「同一 gameTime 去重」，防止被多个入口重复调用时重复派发。
+     *
+     * <p><b>历史坑</b>：这里曾经用 {@code now - last < PASS_INTERVAL} 做第二道节流。它和
+     * BusinessManager 的 10 tick 节流叠加后，只要两个时钟（tickCounter / level.getGameTime）
+     * 存在 1 tick 偏差，每一轮都会判定「间隔不足」而永久跳过——表现为
+     * <b>归属、开关、解锁全部正常，请求池永远 0 条，日志一行没有</b>。
+     */
+    public static void tick(ServerLevel level, BusinessManager manager) {
+        if (level == null) {
+            return;
+        }
+        String dim = level.dimension().location().toString();
+        long now = level.getGameTime();
+        Long last = LAST_PASS.get(dim);
+        if (last != null && now <= last) {
+            return;
+        }
+        LAST_PASS.put(dim, now);
+        ++RUNS;
+        LAST_RUN_TICK.put(dim, now);
+        try {
+            Pass pass = new Pass(level);
+            pass.cleanup();
+            pass.buildPendingIndex();
+            for (BlockPos machine : ActivationCache.getActivatedMachines(level)) {
+                try {
+                    // 打单机不营业就不会生成顾客订单，先保活（可用 automation.keepMachineOpen 关掉）
+                    ensureMachineOpen(level, machine);
+
+                    // ① 营业中的顾客订单：只认「操作台槽 0 里的订单」
+                    if (AutomationConfig.autoAccept
+                            && MaidUtils.isScheduleBoardEnabled(level, machine, MaidUtils.SCHED_AUTO_COOKING)
+                            && ProgressionManager.isCookAndPrepUnlocked(level, machine)) {
+                        pass.publishForCounters(machine);
+                    }
+
+                    // ② 挂单夹（玩家挂的预约单）：走预烹饪闸门，成品直接进冰箱
+                    pass.publishForClips(machine);
+                } catch (Throwable t) {
+                    MaidRestaurantBusiness.LOGGER.warn("[烹饪派发] 打单机 {} 处理异常", machine, t);
+                }
+            }
+            pass.syncServingZones();
+        } catch (Throwable t) {
+            MaidRestaurantBusiness.LOGGER.error("[烹饪派发] tick 异常", t);
+        }
+    }
+
+    // ==================== 打单机营业保活 ====================
+
+    /**
+     * OTC 的 {@code active} 是它自己的营业开关：关着时 {@code tick()} 直接 return，
+     * 既不刷新顾客订单也不生成到店顾客。本店已经启用自动化时把它拉回营业状态，
+     * 否则整条链路会「静默停摆」——表现为主厨完全没活干、日志一行没有。
+     */
+    private static void ensureMachineOpen(ServerLevel level, BlockPos machine) {
+        BlockEntity be = level.getBlockEntity(machine);
+        if (!(be instanceof OrderMachineBlockEntity)) {
+            return;
+        }
+        if (isMachineActive(be) || !AutomationConfig.keepMachineOpen) {
+            return;
+        }
+        if (activateMachine(level, machine, be)) {
+            verdict(machine, "打单机原本停业，已代为开启营业（否则不会生成顾客订单）");
+            MaidRestaurantBusiness.LOGGER.info("[烹饪派发] 打单机 {} 处于停业状态，已按 automation.keepMachineOpen 代为开启", machine);
+        }
+    }
+
+    // ==================== 一轮派发的上下文 ====================
+
+    /**
+     * 一轮派发（每 10 tick 一个）的上下文：账本视图、请求池快照缓存、按台已派份数索引。
+     *
+     * <p>池快照按打单机缓存一次，避免「每条账目都去遍历一遍请求池」。
+     */
+    private static final class Pass {
+        final ServerLevel level;
+        final String dim;
+        final CookingLedger ledger;
+        private final Map<Long, RestaurantKey> keys = new HashMap<Long, RestaurantKey>();
+        private final Map<Long, Map<UUID, UUID>> pools = new HashMap<Long, Map<UUID, UUID>>();
+        /** 来源坐标 → 菜品 id → 已派未完成份数。 */
+        private final Map<Long, Map<String, Integer>> pending = new HashMap<Long, Map<String, Integer>>();
+        private CookingRequestBus bus;
+        private boolean busTried;
+        /** 最近一次「这道菜没派出去」的原因，用于诊断输出。 */
+        private String lastSkipReason;
+
+        Pass(ServerLevel level) {
+            this.level = level;
+            this.dim = level.dimension().location().toString();
+            this.ledger = CookingLedger.get(level);
+        }
+
+        CookingRequestBus bus() {
+            if (!busTried) {
+                busTried = true;
+                try {
+                    bus = CookingRequestBus.getInstance(level);
+                } catch (Throwable t) {
+                    bus = null;
+                    MaidRestaurantBusiness.LOGGER.warn("[烹饪派发] 取不到烹饪请求总线", t);
+                }
+            }
+            return bus;
+        }
+
+        RestaurantKey keyOf(BlockPos machine) {
+            Long k = machine.asLong();
+            if (keys.containsKey(k)) {
+                return keys.get(k);
+            }
+            RestaurantKey key = resolveKey(level, machine);
+            keys.put(k, key);
+            return key;
+        }
+
+        /** 本店请求池的快照：requestId → 认领者（未认领为 null）。 */
+        Map<UUID, UUID> poolOf(BlockPos machine) {
+            Long k = machine.asLong();
+            Map<UUID, UUID> view = pools.get(k);
+            if (view != null) {
+                return view;
+            }
+            view = new HashMap<UUID, UUID>();
+            CookingRequestBus b = bus();
+            RestaurantKey key = keyOf(machine);
+            if (b != null && key != null) {
+                try {
+                    RequestPool<CookingRequest> pool = b.pool(key);
+                    if (pool != null) {
+                        for (Object raw : pool.getEntries()) {
+                            RequestPool.Entry entry = (RequestPool.Entry) raw;
+                            view.put(entry.getId(), entry.getOwner());
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            pools.put(k, view);
+            return view;
+        }
+
+        /**
+         * 这条请求<b>是否已经真的开工</b>（能不能撤的判据）。
+         *
+         * <p><b>不能用 owner != null</b>：派发时我们为了「不让做不了的厨师抢走」会<b>预绑定</b>
+         * {@code Entry.owner}，绑定瞬间 {@code owner} 就非 null，于是「已认领」恒为真 →
+         * 玩家把成品放进台里，请求也撤不掉（0.3.0 的 bug 1）。
+         *
+         * <p>本体的真实开工信号是 {@code ExecutionNode.getProgress()}：
+         * {@code MaidApproachWorkBlockTask.onReached} 在女仆站到工作方块旁时把节点改成
+         * {@link Progress#EXECUTING}（随后才投料）。所以「{@code progress != PENDING}」= 已下锅、
+         * 不能撤（否则锅里半成品没人收）；{@code PENDING} = 只是排队/刚预绑，随时可撤。
+         */
+        boolean isExecuting(BlockPos machine, UUID requestId) {
+            if (requestId == null) {
+                return false;
+            }
+            CookingRequestBus b = bus();
+            RestaurantKey key = keyOf(machine);
+            if (b == null || key == null) {
+                return false;
+            }
+            try {
+                RequestPool<CookingRequest> pool = b.pool(key);
+                if (pool == null) {
+                    return false;
+                }
+                for (Object raw : pool.getEntries()) {
+                    RequestPool.Entry entry = (RequestPool.Entry) raw;
+                    if (!requestId.equals(entry.getId())) {
+                        continue;
+                    }
+                    Object payload = entry.getRequest();
+                    if (!(payload instanceof CookingRequest request) || request.root == null) {
+                        return false;
+                    }
+                    return request.root.getProgress() != Progress.PENDING;
+                }
+            } catch (Throwable ignored) {
+            }
+            return false;
+        }
+
+        void buildPendingIndex() {
+            pending.clear();
+            for (CookingLedger.Rec rec : ledger.snapshot()) {
+                if (!rec.dim.equals(dim)) {
+                    continue;
+                }
+                addPending(rec.source, rec.item, rec.count);
+            }
+        }
+
+        private void addPending(long source, String item, int delta) {
+            Map<String, Integer> byItem = pending.get(source);
+            if (byItem == null) {
+                if (delta <= 0) {
+                    return;
+                }
+                byItem = new HashMap<String, Integer>();
+                pending.put(source, byItem);
+            }
+            int next = byItem.getOrDefault(item, 0) + delta;
+            if (next <= 0) {
+                byItem.remove(item);
+                if (byItem.isEmpty()) {
+                    pending.remove(source);
+                }
+            } else {
+                byItem.put(item, next);
+            }
+        }
+
+        int pendingOf(BlockPos source, String item) {
+            Map<String, Integer> byItem = pending.get(source.asLong());
+            return byItem == null ? 0 : byItem.getOrDefault(item, 0);
+        }
+
+        /**
+         * 池里「有请求、账本里没有记录」的条目 = 老版本（账本尚未落盘时）遗留在存档里的请求。
+         * 按菜品汇总成「未知在途量」，算缺口时先扣掉——否则升级后会把同一张单再派一遍（任务翻倍）。
+         * 这些请求不归账本管，所以只扣减、不撤销。
+         */
+        Map<String, Integer> orphanCounts(BlockPos machine) {
+            Map<String, Integer> out = new HashMap<String, Integer>();
+            CookingRequestBus b = bus();
+            RestaurantKey key = keyOf(machine);
+            if (b == null || key == null) {
+                return out;
+            }
+            try {
+                RequestPool<CookingRequest> pool = b.pool(key);
+                if (pool == null) {
+                    return out;
+                }
+                for (Object raw : pool.getEntries()) {
+                    RequestPool.Entry entry = (RequestPool.Entry) raw;
+                    if (ledger.get(entry.getId()) != null) {
+                        continue;
+                    }
+                    Object payload = entry.getRequest();
+                    if (!(payload instanceof CookingRequest request)) {
+                        continue;
+                    }
+                    String item = itemIdOf(request);
+                    if (item == null) {
+                        continue;
+                    }
+                    int count = request.root == null ? 1 : Math.max(1, request.root.getCount());
+                    out.merge(item, count, Integer::sum);
+                }
+            } catch (Throwable ignored) {
+            }
+            return out;
+        }
+
+        // ---------------- 顾客订单：操作台 ----------------
+
+        /**
+         * 处理<b>打单机 24 格内、归属本店的出餐台</b>上的订单（操作台槽 0）。
+         *
+         * <p>一张操作台只会被「离它最近的已激活打单机」处理一次：多台打单机的 24 格往往互相重叠，
+         * 不去重就会对同一张单重复发请求。
+         */
+        void publishForCounters(BlockPos machine) {
+            Scope scope = resolveScope(level, machine);
+            RestaurantKey key = scope.key;
+            if (key == null) {
+                verdict(machine, "无匹配厨师执照：" + scope.reason);
+                rejectOnce(level, machine, "找不到与本机店名一致的厨师执照，无法确定餐厅归属");
+                return;
+            }
+            OrderBridge.NearbyStations stations = OrderBridge.scanStationsAround(level, machine);
+            if (stations.counters.isEmpty()) {
+                verdict(machine, "24 格内没有操作台，顾客订单无处落台");
+                return;
+            }
+            long now = level.getGameTime();
+            StockPool fridge = new StockPool(level, stations.fridges);
+            // 升级遗留的旧请求按「在途」扣减（不重复派发）
+            StockPool orphans = new StockPool(orphanCounts(machine));
+            // 先算后派：按厨师逐个盘点（他自己的工作区厨具 + 他执照上的储存区 + 他自己随身），
+            // 谁真能做这道菜才派给谁。绝不再「先派任务、再让女仆发现做不了」。
+            List<KitchenStock.CookStock> stocks = KitchenStock.cooksOf(level, machine);
+            if (stocks.isEmpty()) {
+                verdict(machine, "没有可派单的主厨（职业/执照/店名任一不匹配）");
+                rejectOnce(level, machine, "没有可用的主厨，订单无法开工");
+                return;
+            }
+            Set<UUID> busy = busyCooks(machine);
+            List<BlockPos> counters = new ArrayList<BlockPos>(stations.counters);
+            counters.sort((a, b) -> Double.compare(a.distSqr(machine), b.distSqr(machine)));
+            // 成品直取要排除的容器：冰箱（已按共享池计过缺口）+ 所有操作台（成品是别张单的，
+            // 直取等于抢单；本台自己的成品也已经算进 local）。随循环累积，越往后越严格。
+            Set<Long> coveredSupplies = new HashSet<Long>();
+            for (BlockPos fridgePos : stations.fridges) {
+                coveredSupplies.add(fridgePos.asLong());
+            }
+            int published = 0;
+            int orders = 0;
+            int cancelled = 0;
+            int unpickable = 0;
+            for (BlockPos counter : counters) {
+                if (published >= MAX_REQUESTS_PER_MACHINE) {
+                    break;
+                }
+                if (!owns(counter, machine)) {
+                    continue;
+                }
+                BlockEntity be = level.getBlockEntity(counter);
+                if (!(be instanceof TakeoutBoxBlockEntity box)) {
+                    continue;
+                }
+                NonNullList<ItemStack> items = box.getItems();
+                if (items == null || items.size() <= OtcStorages.ORDER_SLOT) {
+                    continue;
+                }
+                ItemStack order = items.get(OtcStorages.ORDER_SLOT);
+                if (order.isEmpty() || !(order.getItem() instanceof OrderItem)) {
+                    continue;
+                }
+                CompoundTag nbt = stackTag(order);
+                if (nbt == null || !nbt.contains("FoodList")) {
+                    continue;
+                }
+                ++orders;
+                CompoundTag foodList = nbt.getCompound("FoodList");
+                Map<String, Integer> local = OrderBridge.foodInCounter(level, counter);
+                List<Dish> dishes = new ArrayList<Dish>();
+                for (String id : foodList.getAllKeys()) {
+                    int need = foodList.getInt(id);
+                    if (need <= 0) {
+                        continue;
+                    }
+                    // 按台统计：先本台成品格，再共享冰箱池（多张单按台顺序依次扣减）
+                    int covered = Math.min(need, local.getOrDefault(id, 0));
+                    covered += fridge.take(id, need - covered);
+                    if (covered >= need) {
+                        // 成品已经够了：撤掉还没下锅的请求（已下锅的保留，让主厨做完手上那份）
+                        cancelled += cancelDish(counter, id, "本台+冰箱已有 " + covered + "/" + need + " 份");
+                        continue;
+                    }
+                    int missing = need - covered - pendingOf(counter, id);
+                    if (missing > 0) {
+                        missing -= orphans.take(id, missing);
+                    }
+                    if (missing <= 0) {
+                        continue;
+                    }
+                    String failKey = level.dimension().location() + "@" + counter.asLong() + "|" + id;
+                    Long failUntil = BLOCKED_UNTIL.get(failKey);
+                    if (failUntil != null) {
+                        if (failUntil > now) {
+                            continue;
+                        }
+                        BLOCKED_UNTIL.remove(failKey);
+                    }
+                    Item item = itemById(id);
+                    if (item == null) {
+                        rejectOnce(level, counter, "菜品 " + id + " 不是已注册物品，跳过");
+                        BLOCKED_UNTIL.put(failKey, now + COOK_FAIL_COOLDOWN);
+                        continue;
+                    }
+                    // 选一位「确实能做这道菜」的厨师；没人能做就不派（旧版的先算后派）
+                    // 本台也在排除集里：它自己的成品已经算进 local，直取会取回同一份
+                    coveredSupplies.add(counter.asLong());
+                    Dish chosen = pickDish(counter, id, missing, item, stocks, busy, coveredSupplies);
+                    if (chosen == null) {
+                        ++unpickable;
+                        continue;
+                    }
+                    BLOCKED_UNTIL.remove(failKey);
+                    dishes.add(chosen);
+                    // <b>立刻占住</b>这位厨师：同一张单/后续操作台的其余菜就不能再派给他。
+                    // 反例（0.3.0 的 bug）：先收集全部 dish 再统一入池，收集期间 busy 没变，
+                    // 三道菜全被判给同一位厨师，另一位从头到尾不动。
+                    busy.add(chosen.cook.getUUID());
+                }
+                if (dishes.isEmpty()) {
+                    continue;
+                }
+                dishes.sort(DISH_ORDER);
+                for (Dish dish : dishes) {
+                    if (published >= MAX_REQUESTS_PER_MACHINE) {
+                        break;
+                    }
+                    if (enqueue(machine, key, counter, counter, dish, nbt.getLong("ExpiryTick"), now)) {
+                        ++published;
+                        // 一位厨师同一时刻只挂一条：本轮派出去后，别的菜不再派给他
+                        busy.add(dish.cook.getUUID());
+                    } else {
+                        // 入池失败 → 把占用还回去，下一道菜还能用这位厨师
+                        busy.remove(dish.cook.getUUID());
+                    }
+                }
+            }
+            if (orders == 0) {
+                verdict(machine, "24 格内操作台都没有待做的顾客订单（订单还没搬上台？）");
+            } else if (published > 0) {
+                verdict(machine, "已为操作台订单派发 " + published + " 条请求（定向给能做的厨师），撤销 "
+                        + cancelled + " 条" + (unpickable > 0 ? "，" + unpickable + " 道菜没有厨师能做" : ""));
+            } else if (unpickable > 0) {
+                verdict(machine, unpickable + " 道菜当前没有厨师能做（" + skipReasonText() + "），本轮不派");
+            } else {
+                verdict(machine, "操作台订单已齐备，本轮无缺口（撤销 " + cancelled + " 条）");
+            }
+        }
+
+        // ---------------- 挂单夹：预烹饪 ----------------
+
+        /**
+         * 挂单夹上的预约单：<b>成品不进操作台，直接进冰箱</b>。
+         *
+         * <p>三条硬性前提（缺一不发）：排班表允许「自动预烹饪」且等级已解锁、挂单夹在该打单机 24 格内、
+         * 24 格内至少一台冰箱（否则做好的菜没地方放）。
+         */
+        void publishForClips(BlockPos machine) {
+            if (!AutomationConfig.autoPreCooking) {
+                return;
+            }
+            OrderBridge.NearbyStations stations = OrderBridge.scanStationsAround(level, machine);
+            if (stations.clips.isEmpty()) {
+                return;
+            }
+            if (!MaidUtils.isScheduleBoardEnabled(level, machine, MaidUtils.SCHED_AUTO_PRE_COOKING)) {
+                return;
+            }
+            if (!ProgressionManager.isAutoPreCookingUnlocked(level, machine)) {
+                verdict(machine, "挂单夹预烹饪未解锁（打单机等级不足）");
+                return;
+            }
+            BlockPos fridgePos = stations.nearestFridge(machine);
+            if (fridgePos == null) {
+                verdict(machine, "挂单夹预烹饪需要 24 格内有冰箱，未找到");
+                rejectOnce(level, machine, "24 格内没有冰箱，挂单夹预烹饪跳过");
+                return;
+            }
+            Scope scope = resolveScope(level, machine);
+            RestaurantKey key = scope.key;
+            if (key == null) {
+                return;
+            }
+            long now = level.getGameTime();
+            // 挂单夹是备货线：成品口径 = 冰箱
+            StockPool fridge = new StockPool(level, stations.fridges);
+            StockPool orphans = new StockPool(orphanCounts(machine));
+            // 与操作台同一条铁律：按厨师逐个盘点，谁真能做才派给谁
+            List<KitchenStock.CookStock> stocks = KitchenStock.cooksOf(level, machine);
+            if (stocks.isEmpty()) {
+                verdict(machine, "挂单夹预烹饪没有可派单的主厨");
+                return;
+            }
+            Set<UUID> busy = busyCooks(machine);
+            // 挂单夹是「预烹饪」：成品口径就是冰箱，直取时不能再把冰箱里的数算一遍（否则冰箱→冰箱空转）
+            Set<Long> coveredSupplies = new HashSet<Long>();
+            for (BlockPos coveredFridge : stations.fridges) {
+                coveredSupplies.add(coveredFridge.asLong());
+            }
+            int published = 0;
+            int cancelled = 0;
+            int unpickable = 0;
+            for (BlockPos clipPos : stations.clips) {
+                if (published >= MAX_REQUESTS_PER_MACHINE) {
+                    break;
+                }
+                if (!owns(clipPos, machine)) {
+                    continue;
+                }
+                try {
+                    BlockEntity be = level.getBlockEntity(clipPos);
+                    if (!(be instanceof OrderClipBlockEntity clip)) {
+                        continue;
+                    }
+                    ItemStack order = clip.content();
+                    if (order.isEmpty()) {
+                        continue;
+                    }
+                    CompoundTag nbt = stackTag(order);
+                    if (nbt == null || !nbt.contains("FoodList")) {
+                        continue;
+                    }
+                    CompoundTag foodList = nbt.getCompound("FoodList");
+                    List<Dish> dishes = new ArrayList<Dish>();
+                    for (String id : foodList.getAllKeys()) {
+                        int need = foodList.getInt(id);
+                        if (need <= 0) {
+                            continue;
+                        }
+                        int covered = fridge.take(id, need);
+                        if (covered >= need) {
+                            cancelled += cancelDish(clipPos, id, "冰箱已有 " + covered + "/" + need + " 份");
+                            continue;
+                        }
+                        int missing = need - covered - pendingOf(clipPos, id);
+                        if (missing > 0) {
+                            missing -= orphans.take(id, missing);
+                        }
+                        if (missing <= 0) {
+                            continue;
+                        }
+                        String failKey = level.dimension().location() + "@" + clipPos.asLong() + "|" + id;
+                        Long failUntil = BLOCKED_UNTIL.get(failKey);
+                        if (failUntil != null) {
+                            if (failUntil > now) {
+                                continue;
+                            }
+                            BLOCKED_UNTIL.remove(failKey);
+                        }
+                        Item item = itemById(id);
+                        if (item == null) {
+                            rejectOnce(level, clipPos, "菜品 " + id + " 不是已注册物品，跳过");
+                            BLOCKED_UNTIL.put(failKey, now + COOK_FAIL_COOLDOWN);
+                            continue;
+                        }
+                        Dish chosen = pickDish(clipPos, id, missing, item, stocks, busy, coveredSupplies);
+                        if (chosen == null) {
+                            ++unpickable;
+                            continue;
+                        }
+                        BLOCKED_UNTIL.remove(failKey);
+                        dishes.add(chosen);
+                        // 与操作台同一条：立刻占住，避免同一张单的菜全堆给同一位厨师
+                        busy.add(chosen.cook.getUUID());
+                    }
+                    if (dishes.isEmpty()) {
+                        continue;
+                    }
+                    dishes.sort(DISH_ORDER);
+                    for (Dish dish : dishes) {
+                        if (published >= MAX_REQUESTS_PER_MACHINE) {
+                            break;
+                        }
+                        if (enqueue(machine, key, clipPos, fridgePos, dish, nbt.getLong("ExpiryTick"), now)) {
+                            ++published;
+                            busy.add(dish.cook.getUUID());
+                        } else {
+                            busy.remove(dish.cook.getUUID());
+                        }
+                    }
+                } catch (Throwable t) {
+                    MaidRestaurantBusiness.LOGGER.warn("[烹饪派发] 挂单夹 {} 处理异常", clipPos, t);
+                }
+            }
+            if (published > 0) {
+                verdict(machine, "已为挂单夹预烹饪派发 " + published + " 条请求（定向给能做的厨师，落点=冰箱 "
+                        + fridgePos + "）"
+                        + (unpickable > 0 ? "，" + unpickable + " 道菜没有厨师能做" : ""));
+            } else if (cancelled > 0) {
+                verdict(machine, "挂单夹成品已齐，撤销 " + cancelled + " 条未下锅请求");
+            } else if (unpickable > 0) {
+                verdict(machine, "挂单夹有 " + unpickable + " 道菜当前没有厨师能做（" + skipReasonText() + "）");
+            }
+        }
+
+        // ---------------- 选人 / 入池 / 撤销 ----------------
+
+        /**
+         * 选一位「确实能做这道菜」的厨师，并顺带按<b>该厨师自己的库存</b>把配方树规划好。
+         *
+         * <p>这就是旧版 {@code processCounter} 的核心顺序：厨具 → 这位厨师的食材 → 定人 → 才派。
+         * 没人能做就返回 null（本轮不派），而不是先发任务让女仆自己去发现做不了。
+         *
+         * <p><b>空闲优先、其次排队</b>：先找空闲且能做的厨师；都忙时挑一位能做的<b>排队</b>
+         * （请求照样入池，等他做完手上那条就接），而不是把这道菜丢掉——本体自己点菜也是这个行为。
+         *
+         * <p><b>绑定口径</b>（{@link Dish#bind}）：只有「并非全店厨师都能做」时才把请求定向绑给某位厨师。
+         * 全店厨师都能做时不绑 owner，交给本体原生 {@code claim}（谁先闲谁接，排队与撤销都最自然，
+         * 也不会出现「绑给忙的那位，另一位空闲却抢不到」）。
+         *
+         * <p>不派的同时会<b>替本体喊出缺什么</b>：缺厨具用 {@code no_free_block}、缺料用
+         * {@code missing_item}，两个语言键与 {@link ChatBubbleUtil} 都是本体的，玩家看到的气泡和
+         * 本体自己报缺料时完全一致。
+         */
+        Dish pickDish(BlockPos counter, String itemId, int missing, Item item,
+                      List<KitchenStock.CookStock> stocks, Set<UUID> busy,
+                      Set<Long> coveredSupplies) {
+            if (stocks == null || stocks.isEmpty()) {
+                lastSkipReason = "没有可用主厨（执照没绑定/店名不符）";
+                return null;
+            }
+            List<KitchenStock.CookStock> order = new ArrayList<KitchenStock.CookStock>();
+            for (KitchenStock.CookStock cs : stocks) {
+                if (cs != null) {
+                    order.add(cs);
+                }
+            }
+            // 距操作台近的优先（每人最多一条在途，所以不用再比任务数）
+            order.sort((a, b) -> Double.compare(distanceTo(a.id, counter), distanceTo(b.id, counter)));
+            int alive = 0;
+            boolean hasTool = false;
+            /** 有厨师被判「没划工作区」——缺厨具但原因不是「锅不够/被占」，诊断要分开说。 */
+            boolean noWorkZone = false;
+            /** 至少有一位厨师做不了这道菜 → 请求必须定向绑定，否则会被做不了的厨师抢走卡住。 */
+            boolean anyCannot = false;
+            CookingTreeBuilder.Plan report = null;
+            EntityMaid reporter = null;
+            /** {@code report} 这一位是否「没划工作区」——气泡文案与本体一致，但诊断原因要写准。 */
+            boolean reportNoWorkZone = false;
+            /** 既没有成品可搬、也没有任何配方的厨师数（全部如此才喊「无配方」）。 */
+            int noRecipe = 0;
+            EntityMaid noRecipeMaid = null;
+            CookingTreeBuilder.Plan freePlan = null;
+            EntityMaid freeCook = null;
+            CookingTreeBuilder.Plan queuePlan = null;
+            EntityMaid queueCook = null;
+            for (KitchenStock.CookStock cs : order) {
+                Entity entity = level.getEntity(cs.id);
+                if (!(entity instanceof EntityMaid maid) || !maid.isAlive()) {
+                    continue;
+                }
+                ++alive;
+                // 先查这位厨师自己的储存区有没有成品（本体 NodePlanner 的 fetch 优先），没有才找配方开火
+                CookingTreeBuilder.Plan plan = CookingTreeBuilder.plan(level, new ItemStack(item),
+                        missing, cs, maid, coveredSupplies);
+                if (plan == null) {
+                    // 这位厨师既没成品也没配方。不能立刻 return —— 别的厨师储存区可能正好有这道菜的成品
+                    //（本体的 fetch 通路压根不需要配方，OTC 里确实有这种菜）。
+                    // 同时算「做不了」：否则这条请求不绑 owner，会被这位厨师 claim 走，卡在 NO_SUPPLY 上空转。
+                    anyCannot = true;
+                    ++noRecipe;
+                    if (noRecipeMaid == null) {
+                        noRecipeMaid = maid;
+                    }
+                    continue;
+                }
+                if (!plan.canCraft) {
+                    anyCannot = true;
+                    if (plan.hasTool) {
+                        hasTool = true;
+                    } else if (!cs.unknown() && !cs.hasWorkZone) {
+                        // 没划工作区：本体拿到 workZone==null 会直接 return，女仆根本不会去开火
+                        noWorkZone = true;
+                    }
+                    // 留一位「最接近能做」的当报缺对象：有厨具的优先（缺料比缺厨具更值得说）
+                    if (report == null || (!report.hasTool && plan.hasTool)) {
+                        report = plan;
+                        reporter = maid;
+                        reportNoWorkZone = !cs.unknown() && !cs.hasWorkZone;
+                    }
+                    continue;
+                }
+                if (busy.contains(cs.id)) {
+                    // 都忙：留一位排队候选（请求照样入池，这位做完手上那条就接）
+                    if (queuePlan == null) {
+                        queuePlan = plan;
+                        queueCook = maid;
+                    }
+                } else if (freePlan == null) {
+                    freePlan = plan;
+                    freeCook = maid;
+                }
+            }
+            CookingTreeBuilder.Plan chosenPlan = freePlan != null ? freePlan : queuePlan;
+            EntityMaid chosenCook = freePlan != null ? freeCook : queueCook;
+            if (chosenPlan == null) {
+                if (alive <= 0) {
+                    lastSkipReason = "厨师都不在线（区块未加载/未召唤）";
+                } else if (noRecipe >= alive && noRecipeMaid != null) {
+                    // 所有在线的厨师都既没成品也没配方：与是谁无关，喊一声
+                    complainNoRecipe(noRecipeMaid, item, itemId);
+                    return null;
+                } else if (!hasTool) {
+                    lastSkipReason = noWorkZone ? "厨师没划工作区（按缺厨具处理）" : "厨师工作区里没有对应厨具";
+                } else {
+                    lastSkipReason = "厨师储存区材料不够";
+                }
+                complain(reporter, report, itemId, reportNoWorkZone);
+                return null;
+            }
+            // 全店厨师都能做 → 不绑 owner，交给本体原生 claim（谁先闲谁接）
+            boolean bind = anyCannot;
+            if (freePlan != null) {
+                lastSkipReason = chosenPlan.fromStock
+                        ? "派给空闲厨师（储存区已有成品，直取不开火）"
+                        : (bind ? "派给空闲厨师（定向）" : "派给空闲厨师（全店都能做，不绑定）");
+            } else {
+                lastSkipReason = "厨师都在忙：这条排队入池";
+            }
+            return new Dish(itemId, missing, chosenPlan, chosenCook, bind, freePlan == null);
+        }
+
+        /**
+         * 没有任何配方时替厨师喊一声（本体 {@code Resolution.Reason.NO_RECIPE} 只在 GUI tooltip 里体现，
+         * 气泡这里补上，免得「不派单 + 不提示」变成黑箱）。
+         */
+        void complainNoRecipe(EntityMaid maid, Item item, String itemId) {
+            if (maid == null || item == null) {
+                return;
+            }
+            lastSkipReason = "没有可用配方";
+            bubble(maid, itemId, Component.translatable("message.business.cook.no_recipe",
+                    new ItemStack(item).getDisplayName()));
+        }
+
+        /**
+         * 复用本体的「缺料 / 找不到空闲方块」气泡，替厨师喊出这道菜缺什么。
+         *
+         * <p>文案与参数格式完全照本体：
+         * <ul>
+         *   <li>缺厨具 → {@code message.maid_restaurant.no_free_block}，参数 = 厨具图标物品的显示名
+         *       （本体 {@code MaidApproachWorkBlockTask} 在 {@code searchWorkBlock} 返回 null 时同样这么发）；</li>
+         *   <li>缺材料 → {@code message.maid_restaurant.missing_item}，参数 = 该材料的第一个候选物品显示名
+         *       （本体 {@code MaidGatherMaterialTask.complainMissing} 同样取 {@code getItems()[0]}）。</li>
+         * </ul>
+         * 只对「最接近能做的那位厨师」发，同一厨师同一道菜 10 秒内不重复。
+         *
+         * @param noWorkZone 这位厨师压根没划工作区（气泡仍用本体的 {@code no_free_block} 保持格式统一，
+         *                   只有诊断文字区分开，免得玩家以为「锅不够/被占了」）
+         */
+        void complain(EntityMaid maid, CookingTreeBuilder.Plan plan, String itemId, boolean noWorkZone) {
+            if (maid == null || plan == null) {
+                return;
+            }
+            Component text = null;
+            if (!plan.hasTool && plan.capability != null) {
+                ItemStack icon = null;
+                try {
+                    icon = plan.capability.getIcon();
+                } catch (Throwable ignored) {
+                }
+                Component tool = icon == null || icon.isEmpty()
+                        ? Component.literal(plan.capability.getID() == null ? "?" : plan.capability.getID().toString())
+                        : icon.getDisplayName();
+                text = Component.translatable("message.maid_restaurant.no_free_block", tool);
+                lastSkipReason = (noWorkZone ? "缺厨具（没划工作区）：" : "缺厨具：") + tool.getString();
+            } else if (!plan.missing.isEmpty()) {
+                CookingTreeBuilder.Missing first = plan.missing.get(0);
+                lastSkipReason = "缺少 " + first.displayName().getString()
+                        + "（需" + first.need + "/有" + first.have + "）";
+                text = Component.translatable("message.maid_restaurant.missing_item", first.displayName());
+            }
+            if (text == null) {
+                return;
+            }
+            bubble(maid, itemId, text);
+        }
+
+        /** 发一条气泡（同一厨师同一道菜 10 秒内不重复），失败静默降级。 */
+        private void bubble(EntityMaid maid, String itemId, Component text) {
+            if (maid == null || text == null) {
+                return;
+            }
+            String key = maid.getUUID() + "|" + itemId;
+            long now = level.getGameTime();
+            Long until = COMPLAIN_UNTIL.get(key);
+            if (until != null && until > now) {
+                return;
+            }
+            COMPLAIN_UNTIL.put(key, now + COMPLAIN_COOLDOWN);
+            try {
+                ChatBubbleUtil.setTextChatBubble(maid, text);
+            } catch (Throwable t) {
+                // 本体升级改名时静默降级（气泡只是提示，不能因为提示失败影响派发）
+                MaidRestaurantBusiness.LOGGER.debug("[烹饪派发] 报缺气泡发送失败 菜品={}", itemId, t);
+            }
+        }
+
+        private String skipReasonText() {
+            return lastSkipReason == null ? "缺料/缺厨具/厨师都在忙" : lastSkipReason;
+        }
+
+        private double distanceTo(UUID maidId, BlockPos pos) {            Entity entity = level.getEntity(maidId);
+            if (entity == null) {
+                return Double.MAX_VALUE;
+            }
+            return entity.distanceToSqr(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+        }
+
+        /**
+         * 当前「已经有活在手上」的厨师：池里任何已被认领的请求（含女仆自己从池里认领的），
+         * 加上账本里还没结束且记了归属的请求。
+         *
+         * <p>口径与旧版「{@code CookRequestHandler.size() > 0} 就跳过该厨师」一致：
+         * 一位厨师同一时刻只该有一条烹饪任务，多派会互相踩。
+         */
+        Set<UUID> busyCooks(BlockPos machine) {
+            Set<UUID> busy = new HashSet<UUID>();
+            for (UUID owner : poolOf(machine).values()) {
+                if (owner != null) {
+                    busy.add(owner);
+                }
+            }
+            for (CookingLedger.Rec rec : ledger.snapshot()) {
+                if (rec.dim.equals(dim) && rec.machine == machine.asLong() && rec.owner != null) {
+                    busy.add(rec.owner);
+                }
+            }
+            return busy;
+        }
+
+        /**
+         * 把刚入池的请求<b>定向绑定</b>给指定厨师。
+         *
+         * <p>本体 {@code RequestPool} 的 {@code owner} 字段是私有的，且唯一公开的绑定入口
+         * {@code claim(maid)} 只能「认领第一条无主请求」——会误抢别人的。这里直接反射写
+         * {@code Entry.owner}：之后该厨师 {@code claim} 时第一轮就命中自己这条，别的厨师拿不到。
+         *
+         * <p>反射失败（本体升级改名）时降级为「不绑定」，退回 FIFO；因为已保证「一位厨师同一时刻
+         * 只有一条在途」，误领概率很低，诊断里会看到绑定=false。
+         */
+        boolean bindOwner(BlockPos machine, UUID requestId, UUID owner) {
+            try {
+                CookingRequestBus b = bus();
+                RestaurantKey key = keyOf(machine);
+                if (b == null || key == null) {
+                    return false;
+                }
+                RequestPool<CookingRequest> pool = b.pool(key);
+                if (pool == null) {
+                    return false;
+                }
+                for (Object raw : pool.getEntries()) {
+                    if (!(raw instanceof RequestPool.Entry)) {
+                        continue;
+                    }
+                    RequestPool.Entry entry = (RequestPool.Entry) raw;
+                    if (!requestId.equals(entry.getId())) {
+                        continue;
+                    }
+                    if (ENTRY_OWNER_FIELD == null && !ENTRY_OWNER_RESOLVED) {
+                        ENTRY_OWNER_RESOLVED = true;
+                        try {
+                            java.lang.reflect.Field f = entry.getClass().getDeclaredField("owner");
+                            f.setAccessible(true);
+                            ENTRY_OWNER_FIELD = f;
+                        } catch (Throwable t) {
+                            MaidRestaurantBusiness.LOGGER.warn(
+                                    "[烹饪派发] 无法定位请求归属字段（本体可能升级了），退回 FIFO 认领", t);
+                        }
+                    }
+                    if (ENTRY_OWNER_FIELD == null) {
+                        return false;
+                    }
+                    ENTRY_OWNER_FIELD.set(entry, owner);
+                    return true;
+                }
+            } catch (Throwable t) {
+                MaidRestaurantBusiness.LOGGER.warn("[烹饪派发] 绑定请求归属失败 请求={}", requestId, t);
+            }
+            return false;
+        }
+
+        private boolean enqueue(BlockPos machine, RestaurantKey key, BlockPos source, BlockPos landing,
+                                Dish dish, long expiry, long now) {
+            CookingRequestBus b = bus();
+            if (b == null) {
+                return false;
+            }
+            // 账本与在途量记「这一轮实际请求的份数」：有余数时它小于缺口，零头下一轮再派
+            int reqCount = dish.plan.node == null ? dish.missing : Math.max(1, dish.plan.node.getCount());
+            // 只有「不是全店厨师都能做」时才定向绑定；否则 owner=null，交给本体谁先闲谁接
+            UUID owner = (dish.cook != null && dish.bind) ? dish.cook.getUUID() : null;
+            try {
+                CookingRequest request = new CookingRequest(dish.plan.node);
+                b.enqueue(key, request);
+                boolean bound = owner != null && bindOwner(machine, request.id, owner);
+                ledger.put(new CookingLedger.Rec(request.id, dim, machine.asLong(), source.asLong(),
+                        landing == null ? 0L : landing.asLong(), dish.itemId, reqCount, now, expiry, owner));
+                addPending(source.asLong(), dish.itemId, reqCount);
+                // 让本轮后续（特别是备餐区 syncServingZones）立刻看到这条的归属，不必等下一轮
+                Map<UUID, UUID> view = pools.get(machine.asLong());
+                if (view != null && owner != null) {
+                    view.put(request.id, owner);
+                }
+                String mode = dish.plan.fromStock
+                        ? "储存区直取(不开火)"
+                        : "开火" + dish.plan.craftTimes + "次×产出" + dish.plan.resultCount
+                          + "=总" + dish.plan.totalOutput + "份(多" + dish.plan.waste + ")";
+                MaidRestaurantBusiness.LOGGER.debug("[烹饪派发] 来源={} 店={} 补做 {}x{}（缺{}）厨师={} 绑定={} 请求={} 落点={} {} 树={}",
+                        source, key.name(), dish.itemId, reqCount, dish.missing,
+                        dish.cook == null ? "-" : dish.cook.getName().getString(), bound, request.id, landing,
+                        mode, CookingTreeBuilder.describe(dish.plan.node));
+                return true;
+            } catch (Throwable t) {
+                MaidRestaurantBusiness.LOGGER.warn("[烹饪派发] 入池失败 菜品={}", dish.itemId, t);
+                return false;
+            }
+        }
+
+        /**
+         * 撤销「某来源某道菜」的请求，<b>只撤还没下锅的</b>。
+         *
+         * <p>「下锅」的判据是 {@link #isExecuting}（本体把节点标成 {@code EXECUTING}），
+         * <b>不是</b> {@code owner != null}——我们派发时会预绑 owner，用 owner 判会让请求永远撤不掉。
+         *
+         * <p>已下锅的保留：主厨可能正拿着半成品，强行撤掉他手上的请求会让他不知道该怎么办，
+         * 锅里正在烧的成品也没人收；多做出来的成品留在操作台/冰箱里，下一张单会直接算进「已有」。
+         */
+        int cancelDish(BlockPos source, String item, String reason) {
+            long sourceLong = source.asLong();
+            int removed = 0;
+            for (CookingLedger.Rec rec : ledger.snapshot()) {
+                if (!rec.dim.equals(dim) || rec.source != sourceLong || !rec.item.equals(item)) {
+                    continue;
+                }
+                if (isExecuting(BlockPos.of(rec.machine), rec.id)) {
+                    continue;
+                }
+                if (cancelRequest(BlockPos.of(rec.machine), rec.id)) {
+                    ledger.remove(rec.id);
+                    addPending(sourceLong, item, -rec.count);
+                    ++removed;
+                }
+            }
+            if (removed > 0) {
+                MaidRestaurantBusiness.LOGGER.debug("[烹饪派发] 撤销 {} 的 {} 未下锅请求 {} 条（{}）",
+                        source, item, removed, reason);
+            }
+            return removed;
+        }
+
+        private boolean cancelRequest(BlockPos machine, UUID requestId) {
+            CookingRequestBus b = bus();
+            RestaurantKey key = keyOf(machine);
+            if (b == null || key == null) {
+                return false;
+            }
+            try {
+                return b.cancel(key, requestId);
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        // ---------------- 回收 ----------------
+
+        void cleanup() {
+            long now = level.getGameTime();
+            BLOCKED_UNTIL.entrySet().removeIf(e -> e.getValue() == null || e.getValue() <= now);
+            for (CookingLedger.Rec rec : ledger.snapshot()) {
+                if (!rec.dim.equals(dim)) {
+                    continue;
+                }
+                BlockPos machine = BlockPos.of(rec.machine);
+                // 请求已经不在池里（做完 / 被别处撤销）→ 记账自然结束
+                if (!poolOf(machine).containsKey(rec.id)) {
+                    ledger.remove(rec.id);
+                    continue;
+                }
+                BlockPos source = BlockPos.of(rec.source);
+                boolean orderGone = !hasOrderAt(source);
+                boolean expired = rec.expiry > 0 && now > rec.expiry;
+                boolean stale = rec.created > 0 && now - rec.created > ENTRY_TIMEOUT;
+                if (!orderGone && !expired && !stale) {
+                    continue;
+                }
+                // 已下锅的一律保留：让主厨把手上这份做完，成品落台/冰箱不会丢。
+                // 判据用 isExecuting（本体节点进度），不能用 owner（我们预绑过，恒为非 null）。
+                // 但「超时到 ENTRY_TIMEOUT 还没做完」说明是真的卡住了（女仆被带走/寻路失败/料被抢），
+                // 这时必须撤掉重派，否则订单一直缺这一份。
+                if (!stale && isExecuting(machine, rec.id)) {
+                    continue;
+                }
+                if (cancelRequest(machine, rec.id)) {
+                    ledger.remove(rec.id);
+                    if (stale && !orderGone && !expired) {
+                        BLOCKED_UNTIL.put(rec.source + "|" + rec.item, now + RETRY_COOLDOWN);
+                    }
+                }
+            }
+            KEY_CACHE.entrySet().removeIf(e -> now - e.getValue().tick > KEY_CACHE_TICKS * 4);
+        }
+
+        /** 该站点（操作台/挂单夹）上是否还挂着订单。 */
+        boolean hasOrderAt(BlockPos pos) {
+            BlockEntity be = level.getBlockEntity(pos);
+            if (be instanceof OrderClipBlockEntity clip) {
+                return !clip.content().isEmpty();
+            }
+            if (be instanceof TakeoutBoxBlockEntity box) {
+                NonNullList<ItemStack> items = box.getItems();
+                if (items == null || items.size() <= OtcStorages.ORDER_SLOT) {
+                    return false;
+                }
+                ItemStack stack = items.get(OtcStorages.ORDER_SLOT);
+                return !stack.isEmpty() && stack.getItem() instanceof OrderItem;
+            }
+            return false;
+        }
+
+        // ---------------- 备餐区（D12） ----------------
+
+        /**
+         * 让「认领了我们发的请求」的厨师把备餐区指向该请求的落点；请求完毕且超过宽限后还原。
+         * 落点从落盘的账本里读，所以重启后也能继续把成品送对地方。
+         */
+        void syncServingZones() {
+            long now = level.getGameTime();
+            Map<UUID, BlockPos> desired = new HashMap<UUID, BlockPos>();
+            for (CookingLedger.Rec rec : ledger.snapshot()) {
+                if (!rec.dim.equals(dim) || rec.landing == 0L) {
+                    continue;
+                }
+                UUID owner = poolOf(BlockPos.of(rec.machine)).get(rec.id);
+                if (owner != null) {
+                    desired.put(owner, BlockPos.of(rec.landing));
+                }
+            }
+            if (desired.isEmpty() && ZONE_OWNERS.isEmpty()) {
+                return;
+            }
+            Set<UUID> targets = new HashSet<UUID>(ZONE_OWNERS);
+            targets.addAll(desired.keySet());
+            for (UUID maidId : targets) {
+                Entity entity = level.getEntity(maidId);
+                if (!(entity instanceof EntityMaid maid) || !maid.isAlive()) {
+                    // 女仆不在本维度/未加载：保留快照，等它回来再还原，避免丢掉原备餐区
+                    continue;
+                }
+                BlockPos want = desired.get(maidId);
+                if (want != null) {
+                    if (OtcStorages.applyServingZone(maid, want)) {
+                        ZONE_OWNERS.add(maidId);
+                    }
+                    continue;
+                }
+                if (OtcStorages.hasServingZone(maid)
+                        && now - OtcStorages.servingZoneLastUsed(maid) >= SERVING_ZONE_GRACE) {
+                    OtcStorages.restoreServingZone(maid);
+                    ZONE_OWNERS.remove(maidId);
+                }
+            }
+        }
+
+        /** 该站点是否归属这台打单机：取距离最近的已激活打单机。 */
+        boolean owns(BlockPos pos, BlockPos machine) {
+            BlockPos owner = OrderBridge.nearestActivatedMachine(level, pos, 0);
+            return owner == null || owner.equals(machine);
+        }
+    }
+
+    // ==================== 归属解析 ====================
+
+    /**
+     * 找出「属于这台打单机这家店」的厨师，并用<b>该厨师执照上的</b> RestaurantKey 作为池键。
+     *
+     * <p>为什么不用打单机上的店名字段直接拼 key：{@link RestaurantKey} 含 owner UUID，而 OTC 只存
+     * 店主显示名，拼不出等价的 UUID；而本体的 {@code isOwnerValid} 要求 key <b>完全相等</b>。
+     * 用真实执照的 key 入池，才能保证对应的厨师一定能认领。
+     *
+     * <p>白名单语义与 {@link RestaurantOwner#canServe} 一致：打单机没登记店名、找不到同店厨师，
+     * 一律返回 null（不派发），不再“随便找个厨师”。
+     */
+    private static Scope resolveScope(ServerLevel level, BlockPos machine) {
+        long now = level.getGameTime();
+        String cacheKey = level.dimension().location() + "@" + machine.asLong();
+        Scope cache = KEY_CACHE.get(cacheKey);
+        if (cache != null && now - cache.tick < KEY_CACHE_TICKS) {
+            return cache;
+        }
+        String shopName = RestaurantOwner.normalize(RestaurantOwner.machineName(level, machine));
+        if (shopName == null) {
+            rejectOnce(level, machine, "打单机没有登记店名（白名单语义下无法判定归属），请先用命名牌/界面给这台打单机起店名");
+            Scope empty = new Scope(null, null, now, "打单机没有登记店名");
+            KEY_CACHE.put(cacheKey, empty);
+            return empty;
+        }
+        RestaurantKey found = null;
+        EntityMaid cook = null;
+        for (EntityMaid maid : TaskManager.getInstance().getCachedMaids(level)) {
+            if (maid == null || !maid.isAlive() || !MaidUtils.isCookMaid(maid)) {
+                continue;
+            }
+            if (!RestaurantOwner.canServe(level, maid, machine)) {
+                continue;
+            }
+            // 池键必须是「厨师执照」上的 key：侍者执照同名也不算（否则发出去的请求没人认领）。
+            RestaurantKey chefKey = RestaurantOwner.chefKeyOf(level, maid);
+            if (chefKey != null) {
+                found = chefKey;
+                cook = maid;
+                break;
+            }
+        }
+        Scope fresh = new Scope(found, cook, now,
+                found == null ? "附近没有店名一致且持有厨师执照的主厨" : null);
+        KEY_CACHE.put(cacheKey, fresh);
+        return fresh;
+    }
+
+    /** 只取池键（历史调用点用）。 */
+    private static RestaurantKey resolveKey(ServerLevel level, BlockPos machine) {
+        return resolveScope(level, machine).key;
+    }
+
+    // ==================== 杂项 ====================
+
+    /** 取订单物品的 NBT（空物品返回 null）。 */
+    private static CompoundTag stackTag(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return null;
+        }
+        return stack.getTag();
+    }
+
+    /** 从一条已入池的请求根节点反推它要做哪道菜（升级遗留请求归位用）。 */
+    private static String itemIdOf(CookingRequest request) {
+        try {
+            if (request == null || request.root == null) {
+                return null;
+            }
+            Ingredient ingredient = request.root.getIngredient();
+            if (ingredient == null) {
+                return null;
+            }
+            ItemStack[] stacks = ingredient.getItems();
+            if (stacks.length == 0 || stacks[0].isEmpty()) {
+                return null;
+            }
+            ResourceLocation id = ForgeRegistries.ITEMS.getKey(stacks[0].getItem());
+            return id == null ? null : id.toString();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static Item itemById(String id) {
+        try {
+            ResourceLocation rl = ResourceLocation.tryParse(id);
+            return rl == null ? null : ForgeRegistries.ITEMS.getValue(rl);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 记录某台打单机最近一次的派发判定（给 {@code /mrb diag} 用）。 */
+    private static void verdict(BlockPos machine, String text) {
+        try {
+            VERDICT.put(machine.asLong(), text);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 读 OTC 打单机的营业开关 {@code active}（决定 OTC 会不会生成顾客订单）。 */
+    public static boolean isMachineActive(BlockEntity be) {
+        try {
+            // 拿不到字段时按「已开启」处理，绝不因为反射失败卡住整条链路
+            return !resolveActiveField(be) || ACTIVE_FIELD.getBoolean(be);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    /** 反射写 active=true 并刷新订单；成功返回 true。 */
+    private static boolean activateMachine(ServerLevel level, BlockPos pos, BlockEntity be) {
+        try {
+            if (!resolveActiveField(be)) {
+                return false;
+            }
+            ACTIVE_FIELD.setBoolean(be, true);
+            be.setChanged();
+            level.sendBlockUpdated(pos, be.getBlockState(), be.getBlockState(), 3);
+            // OTC 的订单只在 active 的 tick 里按 progress 定时刷新，刚开启时槽是空的；
+            // 主动刷一次，玩家不用再干等 orderMachineRefreshSeconds。
+            callMachineMethod(be, "syncToClients");
+            callMachineMethod(be, "refreshOrders");
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 反射调 OTC 打单机的无参私有方法（refreshOrders / syncToClients），失败静默。 */
+    private static void callMachineMethod(BlockEntity be, String name) {
+        try {
+            java.lang.reflect.Method method = MACHINE_METHODS.get(name);
+            if (method == null && !MACHINE_METHODS.containsKey(name)) {
+                try {
+                    java.lang.reflect.Method found = be.getClass().getDeclaredMethod(name);
+                    found.setAccessible(true);
+                    method = found;
+                } catch (Throwable ignored) {
+                    method = null;
+                }
+                MACHINE_METHODS.put(name, method);
+            }
+            if (method != null) {
+                method.invoke(be);
+            }
+        } catch (Throwable ignored) {
+            // 反射失败时退化为「等 OTC 自己刷新」，不影响主流程
+        }
+    }
+
+    private static boolean resolveActiveField(BlockEntity be) {
+        if (!ACTIVE_FIELD_RESOLVED) {
+            ACTIVE_FIELD_RESOLVED = true;
+            try {
+                java.lang.reflect.Field field = be.getClass().getDeclaredField("active");
+                field.setAccessible(true);
+                ACTIVE_FIELD = field;
+            } catch (Throwable ignored) {
+                ACTIVE_FIELD = null;
+            }
+        }
+        return ACTIVE_FIELD != null;
+    }
+
+    /** 派发器运行统计（诊断用，只读）。 */
+    public static String runtimeStats() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("派发器: 已执行 ").append(RUNS).append(" 轮");
+        if (!LAST_RUN_TICK.isEmpty()) {
+            for (Map.Entry<String, Long> e : LAST_RUN_TICK.entrySet()) {
+                sb.append("，").append(e.getKey()).append(" 最后执行于 ").append(e.getValue());
+            }
+        }
+        if (RUNS == 0L) {
+            sb.append("  ⚠ 从未执行：检查 BusinessManager 是否在跑、automation.toml 的 autoPreCooking");
+        }
+        return sb.toString();
+    }
+
+    /** 某台打单机最近一次的派发判定（诊断用）。 */
+    public static String verdictOf(BlockPos machine) {
+        return VERDICT.get(machine.asLong());
+    }
+
+    private static void rejectOnce(ServerLevel level, BlockPos pos, String reason) {
+        try {
+            long now = level.getGameTime();
+            String key = level.dimension().location() + "@" + pos.asLong() + "|" + reason;
+            Long last = REJECT_LOG.get(key);
+            if (last != null && now - last < 1200L) {
+                return;
+            }
+            REJECT_LOG.put(key, now);
+            MaidRestaurantBusiness.LOGGER.info("[烹饪派发] 来源 {} 跳过：{}", pos, reason);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 调试用：清空本店的烹饪请求池，并抹掉这台打单机名下的账本记录。
+     *
+     * <p>用途：升级到「账本落盘」之前的存档里可能残留重复请求（旧版本每次重进都会再派一遍）。
+     * 那些请求不归账本管，普通撤销逻辑碰不到它们，只能整池清掉重新开始。
+     */
+    public static String clearRequests(ServerLevel level, BlockPos machine) {
+        RestaurantKey key = resolveKey(level, machine);
+        if (key == null) {
+            return "找不到与本机店名一致的厨师执照，无法定位请求池";
+        }
+        int pooled;
+        try {
+            CookingRequestBus bus = CookingRequestBus.getInstance(level);
+            RequestPool<CookingRequest> pool = bus.pool(key);
+            pooled = pool == null ? 0 : pool.getEntries().size();
+            bus.clear(key);
+        } catch (Throwable t) {
+            return "清空请求池失败：" + t;
+        }
+        int records = 0;
+        CookingLedger ledger = CookingLedger.get(level);
+        String dim = level.dimension().location().toString();
+        for (CookingLedger.Rec rec : ledger.snapshot()) {
+            if (rec.dim.equals(dim) && rec.machine == machine.asLong()) {
+                ledger.remove(rec.id);
+                ++records;
+            }
+        }
+        return "已清空本店烹饪请求 " + pooled + " 条，抹掉账本记录 " + records + " 条";
+    }
+
+    /** 供调试命令：输出某台打单机当前会被派发什么。 */
+    public static String describe(ServerLevel level, BlockPos machine) {
+        StringBuilder sb = new StringBuilder();
+        BlockEntity be = level.getBlockEntity(machine);
+        if (!(be instanceof OrderMachineBlockEntity)) {
+            return "该位置不是下单了打单机";
+        }
+        String shop = RestaurantOwner.machineName(level, machine);
+        RestaurantKey key = resolveKey(level, machine);
+        sb.append("店名=").append(shop == null ? "(未命名)" : shop)
+          .append("  执照店名=").append(key == null ? "(无匹配厨师执照)" : key.name())
+          .append('\n');
+        OrderBridge.NearbyStations stations = OrderBridge.scanStationsAround(level, machine);
+        BlockPos counter = stations.nearestCounter(machine);
+        BlockPos fridge = stations.nearestFridge(machine);
+        Pass pass = new Pass(level);
+        pass.buildPendingIndex();
+        StockPool fridgePool = new StockPool(level, stations.fridges);
+        sb.append("派发中：账本 ").append(pass.ledger.size()).append(" 条未完成请求，备餐区接管 ")
+          .append(ZONE_OWNERS.size()).append(" 位厨师（认领后 0-1 秒内生效）\n");
+        sb.append("厨房（全店并集，仅诊断）：").append(KitchenStock.describe(KitchenStock.of(level, machine))).append('\n');
+        sb.append("落点：操作台=").append(counter == null ? "(无)" : counter.toShortString())
+          .append("  冰箱=").append(fridge == null ? "(无)" : fridge.toShortString())
+          .append("  挂单夹=").append(stations.clips.size()).append(" 个\n");
+        // 派发判定用的口径：每位厨师自己的厨具 + 自己的储存区
+        List<KitchenStock.CookStock> stocks = KitchenStock.cooksOf(level, machine);
+        sb.append("按厨师盘点（派发判定口径）：");
+        if (stocks.isEmpty()) {
+            sb.append("(没有符合条件的主厨)\n");
+        } else {
+            sb.append('\n');
+            for (KitchenStock.CookStock cs : stocks) {
+                sb.append("  - ").append(KitchenStock.describeCook(cs)).append('\n');
+            }
+        }
+        sb.append("操作台订单（只处理 24 格内、归属本机的台；成品口径=本台槽1-12 + 冰箱池）：\n");
+        int counterOrders = 0;
+        for (BlockPos counterPos : stations.counters) {
+            if (!pass.owns(counterPos, machine)
+                    || !(level.getBlockEntity(counterPos) instanceof TakeoutBoxBlockEntity box)) {
+                continue;
+            }
+            NonNullList<ItemStack> items = box.getItems();
+            if (items == null || items.size() <= OtcStorages.ORDER_SLOT) {
+                continue;
+            }
+            ItemStack order = items.get(OtcStorages.ORDER_SLOT);
+            if (order.isEmpty() || !(order.getItem() instanceof OrderItem)) {
+                continue;
+            }
+            ++counterOrders;
+            Map<String, Integer> local = OrderBridge.foodInCounter(level, counterPos);
+            appendFoodList(sb, "  · 操作台 " + counterPos.toShortString() + ": ", stackTag(order), local,
+                    fridgePool, counterPos, pass, level, stocks, diagnosticCovered(stations, counterPos));
+        }
+        if (counterOrders == 0) {
+            sb.append("  （无：24 格内操作台槽 0 都没有订单）\n");
+        }
+        sb.append("挂单夹订单（预烹饪，成品进冰箱）：\n");
+        int clipOrders = 0;
+        StockPool clipFridge = new StockPool(level, stations.fridges);
+        for (BlockPos clipPos : stations.clips) {
+            if (!pass.owns(clipPos, machine)
+                    || !(level.getBlockEntity(clipPos) instanceof OrderClipBlockEntity clip)) {
+                continue;
+            }
+            ItemStack order = clip.content();
+            if (order.isEmpty()) {
+                continue;
+            }
+            ++clipOrders;
+            appendFoodList(sb, "  · 挂单夹 " + clipPos.toShortString() + ": ", stackTag(order),
+                    new HashMap<String, Integer>(), clipFridge, clipPos, pass, level, stocks,
+                    diagnosticCovered(stations, null));
+        }
+        if (clipOrders == 0) {
+            sb.append("  （无）\n");
+        }
+        sb.append("附近女仆（判定口径=执照店名 vs 打单机店名）：\n");
+        int shown = 0;
+        for (EntityMaid maid : level.getEntitiesOfClass(EntityMaid.class,
+                new net.minecraft.world.phys.AABB(machine).inflate(16.0))) {
+            if (shown++ >= 20) {
+                sb.append("  …\n");
+                break;
+            }
+            String maidVerdict = RestaurantOwner.scopeVerdict(level, maid, machine);
+            sb.append("  - ").append(maid.getName().getString())
+              .append(" 职业=").append(MaidUtils.getTaskUid(maid))
+              .append(maidVerdict == null ? "  ✅可服务" : ("  ❌" + maidVerdict))
+              .append('\n');
+        }
+        return sb.toString();
+    }
+
+    /** 诊断用：与派发同口径的「已计入成品」容器集合（24 格内冰箱 + 指定的那台操作台）。 */
+    private static Set<Long> diagnosticCovered(OrderBridge.NearbyStations stations, BlockPos extra) {
+        Set<Long> out = new HashSet<Long>();
+        if (stations != null) {
+            for (BlockPos pos : stations.fridges) {
+                out.add(pos.asLong());
+            }
+        }
+        if (extra != null) {
+            out.add(extra.asLong());
+        }
+        return out;
+    }
+
+    /** 把一张订单的 FoodList 打印成「id 需N 本台M 冰箱K 已派P 缺/足 [配方]」。 */
+    private static void appendFoodList(StringBuilder sb, String prefix, CompoundTag nbt,
+                                       Map<String, Integer> local, StockPool fridgePool, BlockPos source,
+                                       Pass pass, ServerLevel level, List<KitchenStock.CookStock> stocks,
+                                       Set<Long> coveredSupplies) {
+        if (nbt == null || !nbt.contains("FoodList")) {
+            sb.append(prefix).append("(订单无 FoodList)\n");
+            return;
+        }
+        sb.append(prefix);
+        CompoundTag foodList = nbt.getCompound("FoodList");
+        for (String id : foodList.getAllKeys()) {
+            int need = foodList.getInt(id);
+            int inCounter = Math.min(need, local.getOrDefault(id, 0));
+            int inFridge = fridgePool.take(id, need - inCounter);
+            int covered = inCounter + inFridge;
+            int pending = pass.pendingOf(source, id);
+            int missing = need - covered - pending;
+            Item item = itemById(id);
+            String tree = "";
+            if (missing > 0 && item != null) {
+                StringBuilder perCook = new StringBuilder();
+                for (KitchenStock.CookStock cs : stocks) {
+                    Entity entity = level.getEntity(cs.id);
+                    if (!(entity instanceof EntityMaid maid)) {
+                        continue;
+                    }
+                    CookingTreeBuilder.Plan plan = CookingTreeBuilder.plan(level, new ItemStack(item),
+                            missing, cs, maid, coveredSupplies);
+                    if (plan == null) {
+                        perCook.append(cs.name).append(":无成品无配方 ");
+                        continue;
+                    }
+                    perCook.append(cs.name).append(':');
+                    if (plan.fromStock) {
+                        perCook.append("直取").append(plan.node == null ? 0 : plan.node.getCount())
+                               .append("份(不开火) ");
+                        continue;
+                    }
+                    perCook.append(plan.canCraft ? "能做" : missingBrief(plan))
+                           .append("(开火").append(plan.craftTimes).append("次×产出").append(plan.resultCount)
+                           .append("=总").append(plan.totalOutput).append("份")
+                           .append(plan.waste > 0 ? "，多" + plan.waste + "份" : "，正好")
+                           .append(plan.overproduce ? "，单次产出超过缺口" : "")
+                           .append(") ");
+                }
+                tree = perCook.length() == 0 ? " [无可用厨师]" : " [" + perCook.toString().trim() + "]";
+            }
+            sb.append(id).append(" 需").append(need)
+              .append(" 本台").append(inCounter).append(" 冰箱").append(inFridge)
+              .append(" 已派").append(pending)
+              .append(missing > 0 ? " 缺" : " 足").append(missing > 0 ? missing : 0)
+              .append(tree).append(" | ");
+        }
+        sb.append('\n');
+    }
+
+    /**
+     * 诊断用的一句话「差在哪」，与派发时弹给玩家的气泡同口径：
+     * 缺厨具 → {@code 缺厨具[炒锅]}；缺料 → {@code 缺熟牛肉(需2/有0)}。
+     */
+    private static String missingBrief(CookingTreeBuilder.Plan plan) {
+        if (plan == null) {
+            return "?";
+        }
+        if (!plan.hasTool) {
+            String tool = "?";
+            try {
+                if (plan.capability != null) {
+                    ItemStack icon = plan.capability.getIcon();
+                    if (icon != null && !icon.isEmpty()) {
+                        tool = icon.getDisplayName().getString();
+                    } else if (plan.capability.getID() != null) {
+                        tool = plan.capability.getID().toString();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            return "缺厨具[" + tool + "]";
+        }
+        if (plan.missing.isEmpty()) {
+            return "缺料";
+        }
+        StringBuilder sb = new StringBuilder("缺");
+        int shown = 0;
+        for (CookingTreeBuilder.Missing m : plan.missing) {
+            if (shown > 0) {
+                sb.append('、');
+            }
+            sb.append(m.displayName().getString())
+              .append("(需").append(m.need).append("/有").append(m.have).append(')');
+            if (++shown >= 3) {
+                if (plan.missing.size() > shown) {
+                    sb.append(" 等").append(plan.missing.size()).append("样");
+                }
+                break;
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 服务器切换存档时清空运行期状态（账本与请求属于存档，不动）。 */
+    public static void clearRuntimeState() {
+        LAST_PASS.clear();
+        KEY_CACHE.clear();
+        REJECT_LOG.clear();
+        BLOCKED_UNTIL.clear();
+        COMPLAIN_UNTIL.clear();
+        ZONE_OWNERS.clear();
+        LAST_RUN_TICK.clear();
+        VERDICT.clear();
+        RUNS = 0L;
+        ENTRY_OWNER_FIELD = null;
+        ENTRY_OWNER_RESOLVED = false;
+        KitchenStock.clearRuntimeState();
+        OtcStorages.clearServingZones();
+    }
+
+    /** 可扣减的成品池：冰箱实物、或「池里已有但我们账本没记的旧请求」，按台顺序依次扣减。 */
+    private static final class StockPool {
+        private final Map<String, Integer> stock = new HashMap<String, Integer>();
+
+        StockPool(ServerLevel level, List<BlockPos> fridges) {
+            if (fridges == null) {
+                return;
+            }
+            for (BlockPos pos : fridges) {
+                for (Map.Entry<String, Integer> e : OrderBridge.foodInFridge(level, pos).entrySet()) {
+                    stock.merge(e.getKey(), e.getValue(), Integer::sum);
+                }
+            }
+        }
+
+        StockPool(Map<String, Integer> initial) {
+            if (initial != null) {
+                stock.putAll(initial);
+            }
+        }
+
+        /** 从池里取至多 {@code want} 份并扣掉（取到多少算多少）。 */
+        int take(String item, int want) {
+            if (want <= 0) {
+                return 0;
+            }
+            int have = stock.getOrDefault(item, 0);
+            int got = Math.min(have, want);
+            if (got > 0) {
+                stock.put(item, have - got);
+            }
+            return got;
+        }
+    }
+
+    /** 一道待派发的菜：菜品 id、缺口份数、配方规划结果、以及定向派给的厨师。 */
+    private static final class Dish {
+        final String itemId;
+        final int missing;
+        final CookingTreeBuilder.Plan plan;
+        /** 这条请求期望由谁做（先算后派：算过他能做才派）。 */
+        final EntityMaid cook;
+        /**
+         * 是否把请求定向绑定给 {@link #cook}（写 {@code Entry.owner}）。
+         *
+         * <p>只有「并非全店厨师都能做」时才绑 —— 否则会被做不了的厨师 {@code claim} 走，
+         * 卡在缺料/缺厨具上一直空转。全店都能做时留 {@code owner=null}，
+         * 交给本体原生 claim（谁先闲谁接，取消请求也不会被「已认领」挡住）。
+         */
+        final boolean bind;
+        /** 没有空闲厨师时的排队候选（照样入池，有厨师空闲就接）。 */
+        final boolean queued;
+
+        Dish(String itemId, int missing, CookingTreeBuilder.Plan plan, EntityMaid cook,
+             boolean bind, boolean queued) {
+            this.itemId = itemId;
+            this.missing = missing;
+            this.plan = plan;
+            this.cook = cook;
+            this.bind = bind;
+            this.queued = queued;
+        }
+    }
+
+    /** 一次「打单机归属解析」的结果：池键 + 代表厨师（用于估算随身材料）。 */
+    private static final class Scope {
+        final RestaurantKey key;
+        final EntityMaid cook;
+        final long tick;
+        /** 解析失败时的原因（成功为 null），仅给诊断用。 */
+        final String reason;
+
+        Scope(RestaurantKey key, EntityMaid cook, long tick) {
+            this(key, cook, tick, null);
+        }
+
+        Scope(RestaurantKey key, EntityMaid cook, long tick, String reason) {
+            this.key = key;
+            this.cook = cook;
+            this.tick = tick;
+            this.reason = reason;
+        }
+    }
+
+    /** 诊断用只读快照（{@link PipelineDiagnostics}）。 */
+    public static final class ScopeView {
+        public final RestaurantKey key;
+        public final String reason;
+        public final String cookName;
+
+        ScopeView(RestaurantKey key, String reason, String cookName) {
+            this.key = key;
+            this.reason = reason;
+            this.cookName = cookName;
+        }
+    }
+
+    /** 诊断用：解析打单机归属，并把拒绝原因一并返回（不写缓存、不打日志）。 */
+    public static ScopeView scopeOf(ServerLevel level, BlockPos machine) {
+        if (level == null || machine == null) {
+            return new ScopeView(null, "坐标为空", null);
+        }
+        String shopName = RestaurantOwner.normalize(RestaurantOwner.machineName(level, machine));
+        if (shopName == null) {
+            return new ScopeView(null, "打单机没有登记店名", null);
+        }
+        for (EntityMaid maid : TaskManager.getInstance().getCachedMaids(level)) {
+            if (maid == null || !maid.isAlive() || !MaidUtils.isCookMaid(maid)) {
+                continue;
+            }
+            String maidVerdict = RestaurantOwner.scopeVerdict(level, maid, machine);
+            if (maidVerdict != null) {
+                continue;
+            }
+            RestaurantKey chefKey = RestaurantOwner.chefKeyOf(level, maid);
+            if (chefKey != null) {
+                return new ScopeView(chefKey, null, maid.getName().getString());
+            }
+        }
+        return new ScopeView(null, "附近没有店名一致且持有厨师执照的主厨", null);
+    }
+}

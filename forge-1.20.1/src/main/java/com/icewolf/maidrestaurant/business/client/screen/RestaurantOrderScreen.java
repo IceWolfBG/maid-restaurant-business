@@ -37,7 +37,7 @@ import net.minecraft.world.item.ItemStack;
 /** 饭店菜单点单界面：勾选菜品与数量（一次最多 6 种、每种 6 个），选择配送时限与小费档位，提交后发网络包。 */
 public class RestaurantOrderScreen extends Screen {
     private static final int PANEL_W = 220;
-    private static final int PANEL_H = 248;
+    private static final int PANEL_H = 276;
     private static final int ROW_H = 22;
     private static final int LIST_H = 124;
     private static final int SET_W = 200;
@@ -49,6 +49,7 @@ public class RestaurantOrderScreen extends Screen {
 
     private int timeTier = 0;
     private int tipTier = 0;
+    private boolean dineIn = false; // false=外带外卖袋，true=堂食餐盘
 
     private int px;
     private int py;
@@ -183,8 +184,24 @@ public class RestaurantOrderScreen extends Screen {
             graphics.fill(trackX, barY, trackX + 4, barY + barH, 0xFFB58A4A);
         }
 
+        // ===== 就餐方式：堂食 / 外带 =====
+        int dineLabelY = this.py + 160;
+        graphics.drawString(this.font,
+                Component.translatable("screen.business.restaurant_order.dine_label"),
+                this.px + 12, dineLabelY + 4, cLabel, shadow);
+        for (int d = 0; d < 2; d++) {
+            int bx = this.px + 64 + d * 60;
+            boolean sel = this.dineIn == (d == 1);
+            graphics.fill(bx, dineLabelY, bx + 56, dineLabelY + 16, sel ? 0xFF6E4B2A : 0xFF3A2F22);
+            if (sel) graphics.renderOutline(bx, dineLabelY, 56, 16, 0xFFD9B36C);
+            graphics.drawCenteredString(this.font,
+                    Component.translatable("screen.business.restaurant_order.dine_mode." + d),
+                    bx + 28, dineLabelY + 4, sel ? 0xFFF4E6C2 : 0xFFB9A882);
+            this.hits.add(new Hit("dine", String.valueOf(d), bx, dineLabelY, 56, 16));
+        }
+
         // ===== 配送时限档位 =====
-        int timeLabelY = this.py + 160;
+        int timeLabelY = this.py + 182;
         graphics.drawString(this.font,
                 Component.translatable("screen.business.restaurant_order.time_label"),
                 this.px + 12, timeLabelY + 4, cLabel, shadow);
@@ -200,7 +217,7 @@ public class RestaurantOrderScreen extends Screen {
         }
 
         // ===== 小费档位 =====
-        int tipLabelY = this.py + 182;
+        int tipLabelY = this.py + 204;
         graphics.drawString(this.font,
                 Component.translatable("screen.business.restaurant_order.tip_label"),
                 this.px + 12, tipLabelY + 4, cLabel, shadow);
@@ -223,11 +240,11 @@ public class RestaurantOrderScreen extends Screen {
         }
         graphics.drawString(this.font,
                 Component.translatable("screen.business.restaurant_order.summary", selectedKinds, totalItems),
-                this.px + 12, this.py + 206, cLabel, shadow);
+                this.px + 12, this.py + 228, cLabel, shadow);
 
         Component totalLine = Component.translatable("screen.business.restaurant_order.total", computeTotal());
         graphics.drawString(this.font, totalLine,
-                this.px + PANEL_W - 12 - this.font.width(totalLine), this.py + 206, cTotal, shadow);
+                this.px + PANEL_W - 12 - this.font.width(totalLine), this.py + 228, cTotal, shadow);
 
         int submitX = this.px + PANEL_W - 90;
         int submitY = this.py + PANEL_H - 28;
@@ -241,11 +258,13 @@ public class RestaurantOrderScreen extends Screen {
 
         // 档位按钮悬停说明
         for (Hit h : this.hits) {
-            if ((h.type.equals("time") || h.type.equals("tip")) && h.contains(mouseX, mouseY)) {
+            if ((h.type.equals("time") || h.type.equals("tip") || h.type.equals("dine")) && h.contains(mouseX, mouseY)) {
                 int idx = Integer.parseInt(h.id);
                 String key = h.type.equals("time")
                         ? "screen.business.restaurant_order.time_tip." + idx
-                        : "screen.business.restaurant_order.tip_tip." + idx;
+                        : h.type.equals("tip")
+                                ? "screen.business.restaurant_order.tip_tip." + idx
+                                : "screen.business.restaurant_order.dine_tip." + idx;
                 graphics.renderTooltip(this.font, Component.translatable(key), mouseX, mouseY);
                 break;
             }
@@ -411,6 +430,7 @@ public class RestaurantOrderScreen extends Screen {
                     case "plus" -> tryIncrease(hit.id);
                     case "time" -> this.timeTier = Integer.parseInt(hit.id);
                     case "tip" -> this.tipTier = Integer.parseInt(hit.id);
+                    case "dine" -> this.dineIn = Integer.parseInt(hit.id) == 1;
                     case "submit" -> trySubmit();
                     case "settings" -> openSettings();
                 }
@@ -443,7 +463,7 @@ public class RestaurantOrderScreen extends Screen {
         }
         if (selection.isEmpty()) return;
         ModMessages.INSTANCE.sendToServer(
-                new PlayerOrderSubmitPacket(this.menuTag, selection, this.timeTier, this.tipTier));
+                new PlayerOrderSubmitPacket(this.menuTag, selection, this.timeTier, this.tipTier, this.dineIn));
         if (this.minecraft != null) this.minecraft.setScreen(null);
     }
 
@@ -580,7 +600,7 @@ public class RestaurantOrderScreen extends Screen {
         }
         if (!any) return 0;
         int level = this.menuTag.getInt(PlayerOrderManager.M_MENU_LEVEL);
-        return PlayerOrderManager.computeTotalPrice(foodList, level, this.timeTier, this.tipTier);
+        return PlayerOrderManager.computeTotalPrice(foodList, level, this.timeTier, this.tipTier, this.dineIn);
     }
 
     @Override

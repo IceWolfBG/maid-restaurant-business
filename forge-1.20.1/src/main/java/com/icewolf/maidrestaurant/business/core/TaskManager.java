@@ -9,9 +9,6 @@ import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.block.OrderClipBlock;
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
-import com.icewolf.maidrestaurant.business.core.CookingDeviceStatsManager;
-import com.mastermarisa.maid_restaurant.request.CookRequest;
-import com.mastermarisa.maid_restaurant.utils.RequestManager;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
@@ -34,19 +31,23 @@ import java.util.*;
  *                      TIMEOUT（超时）→ 重试1次 → 仍失败则回到PENDING重新分配
  *                          ↓
  *                      FAILED（失败）→ 移除任务
+ *
+ * 注意：这里只管「侍者侧」的可取消任务（打包 / 配送 / 洗碗 / 收盘子 / 取单入台 / 补货 / 接待）。
+ * 烹饪链在 0.3.0 起由独立派发层 + 本体 CookingRequestBus 承载，不再经过本表：
+ * 烹饪一旦下锅不可取消，与这里的超时/重试/换女仆语义天然冲突。
  */
 public class TaskManager {
 
     // 任务类型常量
     public static final String TYPE_PACKAGING = "packaging";
     public static final String TYPE_DELIVERY = "delivery";
-    public static final String TYPE_COOKING = "cooking";
-    public static final String TYPE_PREP = "prep";
     public static final String TYPE_DISHWASHING = "dishwashing";
     public static final String TYPE_COLLECT_PLATE = "collect_plate";
     public static final String TYPE_RESTOCK = "restock";
     public static final String TYPE_GREET = "greet";
     public static final String TYPE_FETCH_ORDER = "fetch_order";
+    /** 玩家订单点单铃召唤：走到铃边等单 5s，再把订单落台/夹。 */
+    public static final String TYPE_BELL_ORDER = "bell_order";
 
     // 任务状态
     public enum TaskStatus {
@@ -58,19 +59,65 @@ public class TaskManager {
         FAILED        // 失败
     }
 
-    // PENDING任务超时时间（tick，20tick=1秒）
-    // 如果一个任务处于PENDING状态超过这个时间，说明没有女仆能领取，自动移除
-    private static final long PENDING_TIMEOUT = 600L; // 30秒
-
-    // 任务超时时间（tick，20tick=1秒）
+    // 检测频率见 getCheckInterval()（safety.toml）
+    // 任务超时时间（tick，20tick=1秒）。烹饪/备菜已不在本表，故无对应条目。
     private static final Map<String, Long> TIMEOUT_TICKS = new HashMap<>();
     static {
         TIMEOUT_TICKS.put(TYPE_PACKAGING, 600L);    // 30秒
         TIMEOUT_TICKS.put(TYPE_DELIVERY, 1200L);     // 60秒
-        TIMEOUT_TICKS.put(TYPE_COOKING, 1800L);      // 90秒（每道菜独立计时）
-        TIMEOUT_TICKS.put(TYPE_PREP, 1200L);          // 60秒
         TIMEOUT_TICKS.put(TYPE_DISHWASHING, 1200L);   // 60秒
         TIMEOUT_TICKS.put(TYPE_COLLECT_PLATE, 300L);    // 15秒（收盘子很快）
+        // 召唤走路 + 5s 等单 + 落单走路，给足 90s；低于此值会被误判卡住强制释放
+        TIMEOUT_TICKS.put(TYPE_BELL_ORDER, 1800L);
+    }
+
+    /** 按任务类型取超时；优先读 safety.toml 的同名键，配置没有该类型时回落到上表的硬编码值。 */
+    private static long getTaskTimeout(String taskType) {
+        try {
+            long configured = com.icewolf.maidrestaurant.business.config.TaskSafetyConfig.getTaskTimeout(taskType);
+            if (configured > 0L) {
+                return configured;
+            }
+        } catch (Throwable ignored) {
+            // 配置未加载/读取失败时走硬编码表
+        }
+        return TIMEOUT_TICKS.getOrDefault(taskType, 1200L);
+    }
+
+    /** PENDING 任务无女仆领取的超时（safety.toml pendingTaskTimeout，默认30秒）。 */
+    private static long getPendingTimeout() {
+        try {
+            return com.icewolf.maidrestaurant.business.config.TaskSafetyConfig.pendingTaskTimeout;
+        } catch (Throwable t) {
+            return 600L;
+        }
+    }
+
+    /** 最大重试次数（safety.toml maxRetries，默认1）。 */
+    private static int getMaxRetries() {
+        try {
+            return com.icewolf.maidrestaurant.business.config.TaskSafetyConfig.maxRetries;
+        } catch (Throwable t) {
+            return 1;
+        }
+    }
+
+    /** 检测频率（safety.toml checkInterval，默认10tick=0.5秒）。 */
+    private static long getCheckInterval() {
+        try {
+            return com.icewolf.maidrestaurant.business.config.TaskSafetyConfig.checkInterval;
+        } catch (Throwable t) {
+            return 10L;
+        }
+    }
+
+    /** 激进卡住检测倍数（safety.toml stuckDetectionMultiplier，默认3.0）。 */
+    private static double getStuckMultiplier() {
+        try {
+            return com.icewolf.maidrestaurant.business.config.TaskSafetyConfig.stuckDetectionMultiplier;
+        } catch (Throwable t) {
+            return 3.0D;
+        }
     }
 
     // ASSIGNED状态超时时间（tick，20tick=1秒）
@@ -84,11 +131,7 @@ public class TaskManager {
         }
     }
 
-    // 最大重试次数
-    private static final int MAX_RETRIES = 1;
-
-    // 检测频率（每10tick=0.5秒检测一次）
-    private static final long CHECK_INTERVAL = 10L;
+    // 最大重试次数见 getMaxRetries()（safety.toml）
 
     // ========== 性能调试计数器（仅 PerformanceConfig.debugPerformance=true 时累加，每100tick汇总后清零） ==========
     public static long perfStationScans = 0;      // 速递站找站扫描次数
@@ -115,7 +158,6 @@ public class TaskManager {
         public long lastHeartbeat;
         public int retryCount;
         public Map<String, Object> data; // 额外数据（如订单信息、餐盘信息等）
-        public String deviceType; // 厨具类型（仅烹饪任务使用，用于统计活跃任务数）
 
         public TaskInfo(String taskId, String taskType, BlockPos targetPos, BlockPos machinePos, long createTime) {
             this.taskId = taskId;
@@ -129,7 +171,6 @@ public class TaskManager {
             this.lastHeartbeat = 0;
             this.retryCount = 0;
             this.data = new HashMap<>();
-            this.deviceType = null;
         }
     }
 
@@ -145,73 +186,57 @@ public class TaskManager {
     // 按女仆索引的任务（用于快速查找某个女仆正在执行的任务）
     private final Map<UUID, String> tasksByMaid = new HashMap<>();
 
-    private long lastCheckTick = 0;
     private long currentTick = 0;
-    private ServerLevel serverLevel = null; 
-// 缓存当前服务端世界，用于检查女仆烹饪状态 
-// 当前游戏tick，在tick方法中更新
     
     // BusinessManager引用，用于自动接单等功能
     private BusinessManager businessManager;
 
-    // 中心化检索缓存
-    private List<com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid> cachedMaids = new ArrayList<>();
-    private long lastMaidCacheTick = 0;
-    private static final long MAID_CACHE_INTERVAL = 10L; // 每10tick更新一次女仆缓存
-
-    // 带餐盘的操作台缓存（用于送餐任务）
-    private List<BlockPos> cachedCountersWithPlates = new ArrayList<>();
-    private long lastPlateCacheTick = 0;
-    // 带外卖袋的操作台缓存（用于外卖配送任务）
-    private List<BlockPos> cachedCountersWithTakeoutBags = new ArrayList<>();
-    private long lastTakeoutBagCacheTick = 0;
-    private static final long TAKEOUTBAG_CACHE_INTERVAL = 10L;
-    // ========== 洗碗缓存（按打单机隔离，按维度分桶） ==========
-    // 脏盘位置：machinePos.asLong() -> 该机器周围的脏盘方块位置
-    private final Map<Long, List<BlockPos>> cachedDirtyPlates = new HashMap<>();
-    // 洗碗机位置：machinePos.asLong() -> 该机器周围的洗碗机位置
-    private final Map<Long, List<BlockPos>> cachedDishwashers = new HashMap<>();
-    // 可放干净盘子的盘子架位置（未满）：machinePos.asLong() -> 架子位置，替代女仆各自立方扫描
-    private final Map<Long, List<BlockPos>> cachedPlateRacks = new HashMap<>();
-    private long lastDishCacheTick = 0;
+    // 各类检索缓存的重建间隔（tick）
+    private static final long MAID_CACHE_INTERVAL = 10L;
+    private static final long PLATE_CACHE_INTERVAL = 10L;
     private static final long DISH_CACHE_INTERVAL = 10L;
-    private static final long PLATE_CACHE_INTERVAL = 10L; // 每10tick更新一次餐盘缓存
-
-    // ========== 挂单夹缓存（按打单机隔离，按维度分桶；一个夹只归最近的一台激活机器） ==========
-    // 空挂单夹：machinePos.asLong() -> 该机器范围内可夹新订单的空夹
-    private final Map<Long, List<BlockPos>> cachedEmptyClips = new HashMap<>();
-    // 已夹订单的挂单夹：machinePos.asLong() -> 该机器范围内夹了订单、待厨师取走入台的夹
-    private final Map<Long, List<BlockPos>> cachedClipsWithOrder = new HashMap<>();
-    private long lastClipCacheTick = 0;
     private static final long CLIP_CACHE_INTERVAL = 10L;
     private static final int CLIP_Y_RANGE = 8; // 挂单夹归属的垂直搜索范围
 
-    // ========== 厨具占用管理（混合检测方案） ==========
-    // 正在被使用的厨具（位置 -> 占用信息）
-    private final Map<BlockPos, DeviceOccupancyInfo> occupiedDevices = new HashMap<>();
+    /**
+     * 按维度隔离的一份检索缓存。
+     *
+     * <p><b>为什么必须按维度分</b>：这些缓存的更新口都接收 {@code ServerLevel}，但历史实现把它们
+     * 存在单例的扁平字段里。主世界先扫描、下界后读取时，10 tick 内的节流会直接返回<b>另一个维度</b>
+     * 的女仆/操作台/脏盘列表——表现为「在主世界开餐厅正常，下界餐厅的女仆被派去主世界的操作台」
+     * 或干脆派不出人。改成每维度一份后，读写天然落在同一份数据上。
+     *
+     * <p>把 11 个散字段收进一个类，也让 {@link #clearAll()} / {@link #clearLevel} 只清一张表。
+     */
+    private static final class DimCache {
+        long checkTick = 0L;
+        List<com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid> maids = new ArrayList<>();
+        long maidTick = 0L;
+        List<BlockPos> countersWithPlates = new ArrayList<>();
+        List<BlockPos> countersWithTakeoutBags = new ArrayList<>();
+        long counterTick = 0L;
+        Map<Long, List<BlockPos>> dirtyPlates = new HashMap<>();
+        Map<Long, List<BlockPos>> dishwashers = new HashMap<>();
+        Map<Long, List<BlockPos>> plateRacks = new HashMap<>();
+        long dishTick = 0L;
+        Map<Long, List<BlockPos>> emptyClips = new HashMap<>();
+        Map<Long, List<BlockPos>> clipsWithOrder = new HashMap<>();
+        long clipTick = 0L;
+    }
+
+    private final Map<String, DimCache> caches = new HashMap<>();
+
+    private static String dimKey(ServerLevel level) {
+        return level.dimension().location().toString();
+    }
+
+    private DimCache cache(ServerLevel level) {
+        return caches.computeIfAbsent(dimKey(level), k -> new DimCache());
+    }
 
     // ========== 任务失败退避（同一目标失败后 200tick 内不再重建同类任务，防止失败紧循环刷屏） ==========
     private final Map<String, Long> failureBackoffUntil = new HashMap<>();
     private static final long FAILURE_BACKOFF_TICKS = 200L; // 10秒
-
-    // ASSIGNED 阶段硬上限（tick）：任务创建后超过该时长仍未进入 IN_PROGRESS，
-    // 即使女仆仍持有 CookRequest，也判定为真卡死并失败（正常取食材/赶路远用不到这么久）。
-    private static final long ASSIGNED_HARD_TIMEOUT = 1800L; // 90秒
-
-    // 厨具占用信息
-    public static class DeviceOccupancyInfo {
-        public final BlockPos devicePos;
-        public final String taskId;
-        public final UUID maidUUID;
-        private long occupyTime;
-
-        public DeviceOccupancyInfo(BlockPos devicePos, String taskId, UUID maidUUID, long occupyTime) {
-            this.devicePos = devicePos;
-            this.taskId = taskId;
-            this.maidUUID = maidUUID;
-            this.occupyTime = occupyTime;
-        }
-    }
 
     private TaskManager() {}
 
@@ -261,18 +286,6 @@ public class TaskManager {
      * @return 任务ID，如果该位置已有同类型任务则返回null
      */
     public String createTask(String taskType, BlockPos targetPos, BlockPos machinePos) {
-        return createTask(taskType, targetPos, machinePos, null);
-    }
-
-    /**
-     * 创建任务（带厨具类型）
-     * @param taskType 任务类型
-     * @param targetPos 目标位置
-     * @param machinePos 打单机位置
-     * @param deviceType 厨具类型（Stockpot/CookingPot/Pot/Steamer）
-     * @return 任务ID，如果创建失败返回null
-     */
-    public String createTask(String taskType, BlockPos targetPos, BlockPos machinePos, String deviceType) {
         // 检查该位置是否已有同类型的PENDING或ASSIGNED任务
         Set<String> existingTasks = tasksByTarget.get(targetPos);
         if (existingTasks != null) {
@@ -293,7 +306,6 @@ public class TaskManager {
 
         String taskId = UUID.randomUUID().toString();
         TaskInfo task = new TaskInfo(taskId, taskType, targetPos, machinePos, currentTick);
-        task.deviceType = deviceType;
         tasks.put(taskId, task);
         tasksByTarget.computeIfAbsent(targetPos, k -> new HashSet<>()).add(taskId);
 
@@ -360,7 +372,7 @@ public class TaskManager {
     }
 
     /**
-     * 丢弃一个尚未交付执行的任务（如定向分配失败、放弃占位），清理索引并释放其厨具占用。
+     * 丢弃一个尚未交付执行的任务（如定向分配失败、放弃占位），清理索引。
      */
     public void discardTask(String taskId) {
         if (taskId == null) return;
@@ -374,9 +386,6 @@ public class TaskManager {
             }
         }
         task.status = TaskStatus.FAILED;
-        if (task.taskType.equals(TYPE_COOKING) && task.targetPos != null) {
-            releaseDevice(task.targetPos);
-        }
     }
 
     /**
@@ -401,9 +410,6 @@ public class TaskManager {
         TaskInfo task = tasks.get(taskId);
         if (task != null) {
             task.lastHeartbeat = currentTick;
-            // 每200tick（10秒）输出一次心跳状态，方便排查卡住问题
-            if (currentTick % 200L == 0L && task.taskType.equals(TYPE_COOKING)) {
-            }
         }
     }
 
@@ -424,11 +430,6 @@ public class TaskManager {
             }
             task.status = TaskStatus.COMPLETED;
             long duration = currentTick - task.createTime;
-            // 自动释放关联的厨具占用（烹饪任务的targetPos就是厨具位置）
-            if (task.taskType.equals(TYPE_COOKING) && task.targetPos != null) {
-                releaseDevice(task.targetPos);
-            } else {
-            }
         }
     }
 
@@ -438,14 +439,6 @@ public class TaskManager {
     public void failTask(UUID maidUUID, String reason) {
         String taskId = tasksByMaid.get(maidUUID);
         if (taskId == null) return;
-        TaskInfo guardTask = tasks.get(taskId);
-        // ★铁律：烹饪任务一旦进入 IN_PROGRESS（正在烹饪、食材已下锅），任何自动逻辑都绝不允许取消，
-        // 否则锅里食材卡死、整个厨具报废；ASSIGNED（尚未下锅）阶段才允许失败重新分配。
-        if (guardTask != null && TYPE_COOKING.equals(guardTask.taskType)
-                && guardTask.status == TaskStatus.IN_PROGRESS) {
-            guardTask.lastHeartbeat = currentTick;
-            return;
-        }
         tasksByMaid.remove(maidUUID);
         TaskInfo task = tasks.remove(taskId);
         if (task != null) {
@@ -463,10 +456,6 @@ public class TaskManager {
             long sinceHeartbeat = currentTick - task.lastHeartbeat;
             MaidRestaurantBusiness.LOGGER.warn("任务失败: id={} 类型={} 状态={} 女仆={} 目标={} 原因={} 已运行={}tick 最后心跳={}tick前", 
                 taskId, task.taskType, task.status, maidUUID, task.targetPos, reason, duration, sinceHeartbeat);
-            // 自动释放关联的厨具占用（烹饪任务的targetPos就是厨具位置）
-            if (task.taskType.equals(TYPE_COOKING) && task.targetPos != null) {
-                releaseDevice(task.targetPos);
-            }
         }
     }
 
@@ -486,41 +475,15 @@ public class TaskManager {
         return false;
     }
 
-    /**
-     * 获取女仆当前正在执行的任务
-     */
-    public TaskInfo getMaidTask(UUID maidUUID) {
-        String taskId = tasksByMaid.get(maidUUID);
-        if (taskId == null) return null;
-        return tasks.get(taskId);
-    }
-
-    /**
-     * 检查女仆是否有任务在执行
-     * 注意：会自动清理卡住超过超时时间1.5倍的任务，避免女仆永远无法分配新任务
-     */
-    /**
-     * 获取女仆当前任务ID（调试用）
-     */
-    public String getMaidTaskId(UUID maidUUID) {
-        return tasksByMaid.get(maidUUID);
-    }
-
     public boolean hasMaidTask(UUID maidUUID) {
         // 先检查是否有卡住的任务，如果有就强制释放
         String taskId = tasksByMaid.get(maidUUID);
         if (taskId != null) {
             TaskInfo task = tasks.get(taskId);
             if (task != null && task.lastHeartbeat > 0 && currentTick > 0) {
-                long timeout = TIMEOUT_TICKS.getOrDefault(task.taskType, 1200L);
+                long timeout = getTaskTimeout(task.taskType);
                 long stuckThreshold = (long)(timeout * 1.5); // 超过超时时间1.5倍视为卡住
                 if (currentTick - task.lastHeartbeat > stuckThreshold) {
-                    // 方案2：检查女仆是否真的在烹饪（有CookRequest或坐在椅子上）
-                    // 如果女仆正在烹饪，就不取消任务，而是更新心跳，避免误杀正常烹饪
-                    if (task.taskType.equals(TYPE_COOKING) && isMaidActuallyCooking(maidUUID)) {
-                        task.lastHeartbeat = currentTick;
-                        return true;
-                    }
                     MaidRestaurantBusiness.LOGGER.warn("TaskManager: 女仆 {} 的任务 {} 卡住超过 {} tick（阈值{}），强制释放",
                         maidUUID, taskId, currentTick - task.lastHeartbeat, stuckThreshold);
                     failTask(maidUUID, "任务卡住，强制释放");
@@ -529,132 +492,6 @@ public class TaskManager {
             }
         }
         return tasksByMaid.containsKey(maidUUID);
-    }
-
-    /**
-     * 检查女仆是否真的在烹饪（有CookRequest或坐在椅子上）
-     * 用于避免卡住检测误杀正常烹饪的女仆
-     */
-    private boolean isMaidActuallyCooking(UUID maidUUID) {
-        if (serverLevel == null) return false;
-        try {
-            Entity entity = serverLevel.getEntity(maidUUID);
-            if (!(entity instanceof EntityMaid)) return false;
-            EntityMaid maid = (EntityMaid) entity;
-            // 检查是否有CookRequest
-            CookRequest request = (CookRequest) RequestManager.peek(maid, CookRequest.TYPE);
-            if (request != null) {
-                return true;
-            }
-            // 检查是否坐在椅子上（isPassenger表示正在乘坐某个实体，比如椅子）
-            if (maid.isPassenger()) {
-                return true;
-            }
-            return false;
-        } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("[TaskManager] 检查女仆烹饪状态异常", t);
-            return false;
-        }
-    }
-
-    /**
-     * 获取女仆当前的任务数（用于负载均衡）
-     */
-    public int getMaidTaskCount(UUID maidUUID) {
-        return hasMaidTask(maidUUID) ? 1 : 0;
-    }
-
-    // ========== 厨具占用管理方法 ==========
-
-    /**
-     * 标记厨具为被占用
-     * @param devicePos 厨具位置
-     * @param taskId 关联的任务ID
-     * @param maidUUID 占用的女仆UUID
-     * @return 是否成功占用（如果已被占用返回false）
-     */
-    public boolean occupyDevice(BlockPos devicePos, String taskId, UUID maidUUID) {
-        if (devicePos == null) return false;
-        DeviceOccupancyInfo existing = occupiedDevices.get(devicePos);
-        if (existing != null) {
-            // 已被占用，检查是否是同一个任务/女仆
-            if (taskId != null && taskId.equals(existing.taskId)) {
-                // 同一个任务，允许重新占用
-                return true;
-            }
-            MaidRestaurantBusiness.LOGGER.warn("[TaskManager厨具] 厨具 {} 已被任务 {} 女仆 {} 占用，拒绝任务 {} 女仆 {} 的占用请求",
-                devicePos, existing.taskId, existing.maidUUID, taskId, maidUUID);
-            return false;
-        }
-        occupiedDevices.put(devicePos, new DeviceOccupancyInfo(devicePos, taskId, maidUUID, currentTick));
-        return true;
-    }
-
-    /**
-     * 释放厨具占用
-     * @param devicePos 厨具位置
-     */
-    public void releaseDevice(BlockPos devicePos) {
-        if (devicePos == null) return;
-        DeviceOccupancyInfo removed = occupiedDevices.remove(devicePos);
-        if (removed != null) {
-            long occupyDuration = currentTick - removed.occupyTime;
-        }
-    }
-
-    /**
-     * 检查厨具是否被占用
-     * @param devicePos 厨具位置
-     * @return 是否被占用
-     */
-    public boolean isDeviceOccupied(BlockPos devicePos) {
-        if (devicePos == null) return false;
-        return occupiedDevices.containsKey(devicePos);
-    }
-
-    /**
-     * 获取当前被占用的厨具数量
-     */
-    public int getOccupiedDeviceCount() {
-        return occupiedDevices.size();
-    }
-    
-    /**
-     * 统计指定厨具类型的活跃烹饪任务数量
-     * 通过检查烹饪任务的目标位置的BlockEntity类型来判断
-     * @param deviceType 厨具类型（如"Stockpot"、"Pot"等）
-     * @param level 服务端世界
-     * @return 活跃烹饪任务数量
-     */
-    /**
-     * 统计指定打单机的指定厨具类型的活跃烹饪任务数量（按打单机隔离）
-     * @param deviceType 厨具类型
-     * @param machinePos 打单机位置
-     * @param level 服务端世界
-     * @return 活跃烹饪任务数量
-     */
-    public int getActiveCookingTaskCountByDeviceType(String deviceType, BlockPos machinePos, ServerLevel level) {
-        int count = 0;
-        for (TaskInfo task : tasks.values()) {
-            // 只统计烹饪任务
-            if (!task.taskType.equals(TYPE_COOKING)) continue;
-            // 按打单机隔离：只统计同一打单机的任务
-            if (machinePos != null && task.machinePos != null && !task.machinePos.equals(machinePos)) continue;
-            // 统计待分配、已分配和进行中的任务（包括刚创建还没分配的PENDING任务）
-            if (task.status != TaskStatus.PENDING && task.status != TaskStatus.ASSIGNED && task.status != TaskStatus.IN_PROGRESS) continue;
-            // 使用任务记录的deviceType字段（创建任务时设置），避免通过targetPos重新判断导致不准确
-            if (task.deviceType != null && deviceType.equals(task.deviceType)) {
-                count++;
-            }
-        }
-        return count;
-    }
-
-    /**
-     * 统计全局指定厨具类型的活跃烹饪任务数量（不按打单机隔离，向后兼容）
-     */
-    public int getActiveCookingTaskCountByDeviceType(String deviceType, ServerLevel level) {
-        return getActiveCookingTaskCountByDeviceType(deviceType, null, level);
     }
 
     /**
@@ -671,35 +508,6 @@ public class TaskManager {
             if (task.status == TaskStatus.ASSIGNED && task.assignedMaid != null) {
                 long assignedDuration = currentTick - task.assignTime;
                 if (assignedDuration > getAssignedTimeout()) {
-                    // 重要：如果是烹饪任务，检查女仆是否有CookRequest
-                    // 如果女仆有CookRequest，说明她正在烹饪流程中（可能在拿食材、接水等），
-                    // 只是还没有进入MaidCookingTask.start阶段，不应该超时失败
-                    // 延长超时时间（更新assignTime），给女仆更多时间完成准备工作
-                    if (task.taskType.equals(TYPE_COOKING) && serverLevel != null) {
-                        try {
-                            Entity entity = serverLevel.getEntity(task.assignedMaid);
-                            if (entity instanceof EntityMaid) {
-                                EntityMaid maid = (EntityMaid) entity;
-                                CookRequest request = (CookRequest) RequestManager.peek(maid, CookRequest.TYPE);
-                                if (request != null) {
-                                    // 硬上限兜底：任务创建超过 ASSIGNED_HARD_TIMEOUT 仍未进入 IN_PROGRESS，
-                                    // 即使女仆仍持有 CookRequest，也判定为真卡死并失败（正常取食材/赶路用不到这么久）。
-                                    if (currentTick - task.createTime > ASSIGNED_HARD_TIMEOUT) {
-                                        toFail.add(task.taskId);
-                                        MaidRestaurantBusiness.LOGGER.warn("[TaskManager] ASSIGNED任务硬超时: id={} 女仆={} 创建已{}tick（硬上限{}），判定卡死自动失败",
-                                            task.taskId, task.assignedMaid, currentTick - task.createTime, ASSIGNED_HARD_TIMEOUT);
-                                    } else {
-                                        // 女仆有CookRequest，正在烹饪流程中，延长超时时间
-                                        task.assignTime = currentTick;
-                                        task.lastHeartbeat = currentTick;
-                                    }
-                                    continue;
-                                }
-                            }
-                        } catch (Throwable t) {
-                            MaidRestaurantBusiness.LOGGER.error("[TaskManager] 检查烹饪任务女仆CookRequest异常", t);
-                        }
-                    }
                     toFail.add(task.taskId);
                     MaidRestaurantBusiness.LOGGER.warn("[TaskManager] ASSIGNED任务超时: id={} 类型={} 女仆={} 分配时长={}tick（阈值{}），自动失败重新分配",
                         task.taskId, task.taskType, task.assignedMaid, assignedDuration, getAssignedTimeout());
@@ -715,134 +523,10 @@ public class TaskManager {
     }
 
     /**
-     * 检测烹饪完成但任务未正常结束的情况
-     * 女仆餐厅行为树可能在烹饪完成后直接移除MaidCookingTask而不调用stop方法，
-     * 导致completeTask没有被执行，任务状态一直卡在IN_PROGRESS，厨具也一直被占用。
-     * 检测条件：IN_PROGRESS的烹饪任务 + 女仆已经没有CookRequest + 心跳停止超过100tick
-     */
-    private void cleanupCompletedCookingTasks(ServerLevel level) {
-        List<UUID> toComplete = new ArrayList<>();
-        for (TaskInfo task : tasks.values()) {
-            if (!task.taskType.equals(TYPE_COOKING)) continue;
-            if (task.status != TaskStatus.IN_PROGRESS) continue;
-            if (task.assignedMaid == null) continue;
-            // 心跳停止超过100tick（5秒），说明MaidCookingTask已经被行为树移除
-            if (currentTick - task.lastHeartbeat <= 100L) continue;
-            // 检查女仆是否已经没有CookRequest了
-            try {
-                Entity entity = level.getEntity(task.assignedMaid);
-                if (!(entity instanceof EntityMaid)) continue;
-                EntityMaid maid = (EntityMaid) entity;
-                CookRequest request = (CookRequest) RequestManager.peek(maid, CookRequest.TYPE);
-                if (request != null) {
-                    // 女仆还有CookRequest，说明还在烹饪中，不处理
-                    // 但是更新心跳，避免被卡住检测误杀
-                    task.lastHeartbeat = currentTick;
-                    continue;
-                }
-                // 女仆已经没有CookRequest了，说明烹饪已经完成，主动完成任务
-                toComplete.add(task.assignedMaid);
-                MaidRestaurantBusiness.LOGGER.warn("[TaskManager] 检测到烹饪完成但任务未正常结束，主动完成任务: id={} 女仆={} 目标={} 心跳停止={}tick",
-                    task.taskId, task.assignedMaid, task.targetPos, currentTick - task.lastHeartbeat);
-            } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.error("[TaskManager] 检测烹饪完成任务异常", t);
-            }
-        }
-        for (UUID maidUUID : toComplete) {
-            completeTask(maidUUID);
-        }
-    }
-
-    private void cleanupTimeoutDevices() {
-        List<BlockPos> toRelease = new ArrayList<>();
-        for (Map.Entry<BlockPos, DeviceOccupancyInfo> entry : occupiedDevices.entrySet()) {
-            DeviceOccupancyInfo info = entry.getValue();
-            TaskInfo task = info.taskId != null ? tasks.get(info.taskId) : null;
-            // 厨具生命周期完全绑定任务：只要关联任务仍存在（ASSIGNED/IN_PROGRESS），就不主动释放，
-            // 统一由 completeTask/failTask/discardTask 负责释放；这里只清理“任务已不存在”的孤儿占用。
-            // 彻底避免“女仆还在赶来/正在烹饪，厨具被固定超时提前释放”导致的状态错乱与死循环。
-            if (task == null) {
-                toRelease.add(entry.getKey());
-                MaidRestaurantBusiness.LOGGER.warn("[TaskManager厨具] 厨具 {} 的关联任务已不存在，清理孤儿占用", entry.getKey());
-            }
-        }
-        for (BlockPos pos : toRelease) {
-            occupiedDevices.remove(pos);
-        }
-    }
-
-    /**
-     * 获取当前tick计数（供外部Mixin调用更新心跳）
+     * 获取当前tick计数（供外部调用更新心跳）
      */
     public long getCurrentTick() {
         return currentTick;
-    }
-
-    /**
-     * 智能任务分配：找到最适合执行任务的女仆
-     * 综合考虑：距离（权重70%）+ 负载均衡（权重30%）
-     * @param maids 候选女仆列表
-     * @param targetPos 任务目标位置
-     * @return 最适合的女仆，如果没有可用女仆返回null
-     */
-    public com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid findBestMaidForTask(
-            List<com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid> maids,
-            BlockPos targetPos) {
-        if (maids == null || maids.isEmpty()) return null;
-
-        com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid bestMaid = null;
-        double bestScore = Double.MAX_VALUE;
-
-        // 计算最大距离，用于归一化
-        double maxDist = 1.0;
-        for (com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid maid : maids) {
-            double dist = maid.blockPosition().distSqr(targetPos);
-            if (dist > maxDist) maxDist = dist;
-        }
-
-        for (com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid maid : maids) {
-            // 跳过有任务的女仆
-            if (hasMaidTask(maid.getUUID())) continue;
-
-            // 计算距离分数（0-1，越小越好）
-            double dist = maid.blockPosition().distSqr(targetPos);
-            double distScore = dist / maxDist;
-
-            // 计算负载分数（0-1，越小越好）
-            // 当前实现中每个女仆最多一个任务，所以负载分数就是0或1
-            // 预留接口，后续可以支持多任务队列
-            double loadScore = getMaidTaskCount(maid.getUUID());
-
-            // 综合评分：距离权重70%，负载权重30%
-            double score = distScore * 0.7 + loadScore * 0.3;
-
-            if (score < bestScore) {
-                bestScore = score;
-                bestMaid = maid;
-            }
-        }
-
-        return bestMaid;
-    }
-
-    /**
-     * 获取可用女仆列表（没有任务在执行的女仆），按距离排序
-     */
-    public List<com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid> getAvailableMaids(
-            List<com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid> maids,
-            BlockPos targetPos) {
-        List<com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid> available = new ArrayList<>();
-        for (com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid maid : maids) {
-            if (!hasMaidTask(maid.getUUID())) {
-                available.add(maid);
-            }
-        }
-        // 按距离排序
-        available.sort((a, b) -> Double.compare(
-            a.blockPosition().distSqr(targetPos),
-            b.blockPosition().distSqr(targetPos)
-        ));
-        return available;
     }
 
     /**
@@ -850,7 +534,6 @@ public class TaskManager {
      */
     public void tick(long currentTick, ServerLevel level) {
         this.currentTick = currentTick;
-        this.serverLevel = level;
 
         // 性能调试：每100tick（5秒）汇总一次扫描/同步/缓存统计（默认关闭，正常游玩零刷屏）。
         // tick 每个维度都会调用，static 计数器为全局合计，同一 gameTime 只汇总一次，避免三维度重复打印。
@@ -864,8 +547,10 @@ public class TaskManager {
             perfSyncSent = 0; perfSyncWould = 0; perfDishCacheHit = 0; perfDishFallback = 0;
         }
 
-        if (currentTick - lastCheckTick < CHECK_INTERVAL) return;
-        lastCheckTick = currentTick;
+        // 节流按维度独立：每个维度都要按自己的节奏跑一轮，不能互相顶掉
+        DimCache dimCache = cache(level);
+        if (currentTick - dimCache.checkTick < getCheckInterval()) return;
+        dimCache.checkTick = currentTick;
 
         // 清理已过期的失败退避记录
         failureBackoffUntil.values().removeIf(until -> until <= currentTick);
@@ -879,20 +564,6 @@ public class TaskManager {
             }
         }
 
-        // 更新厨具统计（按打单机隔离）
-        try {
-            Set<BlockPos> activatedMachines = ActivationCache.getActivatedMachines(level);
-            for (BlockPos machinePos : activatedMachines) {
-                if (machinePos != null) {
-                    CookingDeviceStatsManager.getInstance().updateStation(level, machinePos, currentTick);
-                }
-            }
-            // 清理非激活打单机的统计数据
-            CookingDeviceStatsManager.getInstance().cleanupInactiveStations(activatedMachines, currentTick);
-        } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.error("TaskManager: 厨具统计更新异常", e);
-        }
-
         // 挂单夹缓存：即使暂无侍者/厨师任务也保持更新，使空夹/有单夹被即时识别
         try {
             ensureClipCaches(level);
@@ -902,10 +573,6 @@ public class TaskManager {
 
         // 清理ASSIGNED状态超时的任务（女仆未开始交互，自动失败重新分配）
         cleanupAssignedTimeoutTasks();
-        // 检测烹饪完成但任务未正常结束的情况（女仆餐厅行为树可能直接移除MaidCookingTask而不调用stop）
-        cleanupCompletedCookingTasks(level);
-        // 清理超时的厨具占用（自愈机制）
-        cleanupTimeoutDevices();
 
         List<String> toRemove = new ArrayList<>();
         List<TaskInfo> toReassign = new ArrayList<>();
@@ -918,7 +585,7 @@ public class TaskManager {
 
             // PENDING任务超时检测：如果超过30秒没有女仆领取，自动移除
             if (task.status == TaskStatus.PENDING) {
-                if (currentTick - task.createTime > PENDING_TIMEOUT) {
+                if (currentTick - task.createTime > getPendingTimeout()) {
                     MaidRestaurantBusiness.LOGGER.warn("TaskManager: PENDING任务 {} 类型={} 超时（{}tick无女仆领取），自动移除",
                         task.taskId, task.taskType, currentTick - task.createTime);
                     toRemove.add(task.taskId);
@@ -928,8 +595,8 @@ public class TaskManager {
 
             // 激进卡住检测：基于任务创建时间，即使心跳一直在更新，只要超过超时时间的3倍就强制释放
             // 这是为了处理心跳正常但任务实际卡住的情况（比如女仆一直在移动但永远到不了目标）
-            long timeout = TIMEOUT_TICKS.getOrDefault(task.taskType, 1200L);
-            long hardStuckThreshold = timeout * 3;
+            long timeout = getTaskTimeout(task.taskType);
+            long hardStuckThreshold = (long) (timeout * getStuckMultiplier());
             if (task.createTime > 0 && currentTick - task.createTime > hardStuckThreshold) {
                 MaidRestaurantBusiness.LOGGER.warn("TaskManager: 任务 {} 类型={} 激进卡住检测触发（创建后{}tick超过阈值{}），强制释放，分配女仆={}",
                     task.taskId, task.taskType, currentTick - task.createTime, hardStuckThreshold, task.assignedMaid);
@@ -942,10 +609,6 @@ public class TaskManager {
                         MaidUtils.resetMaidState(level, (com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid) maidEntity);
                     }
                 }
-                // 释放厨具占用
-                if (task.taskType.equals(TYPE_COOKING) && task.targetPos != null) {
-                    releaseDevice(task.targetPos);
-                }
                 toRemove.add(task.taskId);
                 continue;
             }
@@ -955,7 +618,7 @@ public class TaskManager {
                 MaidRestaurantBusiness.LOGGER.warn("TaskManager: 任务 {} 类型={} 超时（{}tick无心跳），重试次数={}",
                     task.taskId, task.taskType, currentTick - task.lastHeartbeat, task.retryCount);
 
-                if (task.retryCount < MAX_RETRIES) {
+                if (task.retryCount < getMaxRetries()) {
                     // 重试：让原女仆重新执行
                     task.retryCount++;
                     task.status = TaskStatus.PENDING;
@@ -1003,33 +666,12 @@ public class TaskManager {
     }
 
     /**
-     * 获取所有待处理任务数量
-     */
-    public int getPendingTaskCount() {
-        int count = 0;
-        for (TaskInfo task : tasks.values()) {
-            if (task.status == TaskStatus.PENDING) count++;
-        }
-        return count;
-    }
-
-    /**
-     * 获取所有进行中任务数量
-     */
-    public int getActiveTaskCount() {
-        int count = 0;
-        for (TaskInfo task : tasks.values()) {
-            if (task.status == TaskStatus.ASSIGNED || task.status == TaskStatus.IN_PROGRESS) count++;
-        }
-        return count;
-    }
-
-    /**
      * 获取缓存的女仆列表（中心化检索，避免各个Bridge重复获取所有女仆）
      * 每10tick更新一次缓存
      */
     public List<com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid> getCachedMaids(ServerLevel level) {
-        if (currentTick - lastMaidCacheTick >= MAID_CACHE_INTERVAL || cachedMaids.isEmpty()) {
+        DimCache c = cache(level);
+        if (currentTick - c.maidTick >= MAID_CACHE_INTERVAL || c.maids.isEmpty()) {
             // 以激活的打单机为中心搜索女仆，避免以(0,0,0)为中心导致远距离打单机的女仆被遗漏
             Set<BlockPos> activatedMachines = ActivationCache.getActivatedMachines(level);
             Set<UUID> maidUUIDs = new HashSet<>();
@@ -1057,10 +699,10 @@ public class TaskManager {
                     }
                 }
             }
-            cachedMaids = result;
-            lastMaidCacheTick = currentTick;
+            c.maids = result;
+            c.maidTick = currentTick;
         }
-        return cachedMaids;
+        return c.maids;
     }
     
     /**
@@ -1088,70 +730,61 @@ public class TaskManager {
      * DeliveryBridge 在缓存为空/未命中时仍保留原 chunk 扫描兜底，不会因缓存漏判而不配送。
      */
     public List<BlockPos> getCachedCountersWithPlates(ServerLevel level) {
-        if (currentTick - lastPlateCacheTick < PLATE_CACHE_INTERVAL) {
-            return cachedCountersWithPlates;
-        }
-        lastPlateCacheTick = currentTick;
-        List<BlockPos> result = new ArrayList<>();
-        try {
-            if (businessManager != null && level != null) {
-                // 只统计本维度激活打单机绑定的操作台（按打单机隔离，不跨维度/不扫未激活机器）
-                Set<BlockPos> active = ActivationCache.getActivatedMachines(level);
-                for (Map.Entry<BlockPos, BlockPos> entry : businessManager.getCounterToMachine().entrySet()) {
-                    BlockPos counter = entry.getKey();
-                    BlockPos machine = entry.getValue();
-                    if (counter == null || machine == null || !active.contains(machine)) continue;
-                    if (!(level.getBlockEntity(counter) instanceof TakeoutBoxBlockEntity)) continue;
-                    if (level.getBlockEntity(counter.above()) instanceof FoodPlateBlockEntity plate
-                            && !plate.getPlateStack().isEmpty()) {
-                        result.add(counter.immutable());
-                    }
-                }
-            }
-        } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.error("TaskManager: 餐盘缓存更新异常", e);
-        }
-        cachedCountersWithPlates = result;
-        return cachedCountersWithPlates;
+        DimCache c = cache(level);
+        ensureCounterCaches(level, c);
+        return c.countersWithPlates;
     }
 
     /**
      * 获取缓存的带外卖袋的操作台列表（中心化检索，避免每个侍者重复遍历区块）。
-     * 每10tick更新一次。数据源同餐盘缓存：本维度激活打单机绑定的操作台，只查 above()。
-     * 外卖袋在 OTC 中固定生成于操作台正上方 above()，判定复用 DeliveryBridge 已验证的反射读取。
-     * DeliveryBridge 在缓存为空/未命中时仍保留原 chunk 扫描兜底，不会因缓存漏判而不配送。
+     * 与餐盘缓存同源、同一轮扫描产出，见 {@link #ensureCounterCaches}。
      */
     public List<BlockPos> getCachedCountersWithTakeoutBags(ServerLevel level) {
-        if (currentTick - lastTakeoutBagCacheTick < TAKEOUTBAG_CACHE_INTERVAL) {
-            return cachedCountersWithTakeoutBags;
-        }
-        lastTakeoutBagCacheTick = currentTick;
-        List<BlockPos> result = new ArrayList<>();
+        DimCache c = cache(level);
+        ensureCounterCaches(level, c);
+        return c.countersWithTakeoutBags;
+    }
+
+    /**
+     * 重建「带餐盘 / 带外卖袋」两张操作台缓存（每维度 10 tick 一次）。
+     *
+     * <p>两者扫的是<b>同一批</b>操作台、只看 {@code above()} 那一个方块，历史实现分成两个方法各扫一遍，
+     * 相当于同一批方块实体每 10 tick 被查两次；这里一次遍历同时判定，顺便少一次节流字段。
+     * 餐盘在 OTC 中固定生成于操作台正上方；外卖袋判定复用 DeliveryBridge 已验证的反射读取。
+     */
+    private void ensureCounterCaches(ServerLevel level, DimCache c) {
+        if (currentTick - c.counterTick < PLATE_CACHE_INTERVAL) return;
+        c.counterTick = currentTick;
+        List<BlockPos> plates = new ArrayList<>();
+        List<BlockPos> bags = new ArrayList<>();
         try {
-            if (businessManager != null && level != null) {
+            if (businessManager != null) {
                 // 只统计本维度激活打单机绑定的操作台（按打单机隔离，不跨维度/不扫未激活机器）
                 Set<BlockPos> active = ActivationCache.getActivatedMachines(level);
-                for (Map.Entry<BlockPos, BlockPos> entry : businessManager.getCounterToMachine().entrySet()) {
+                for (Map.Entry<BlockPos, BlockPos> entry : businessManager.getCounterToMachine(level).entrySet()) {
                     BlockPos counter = entry.getKey();
                     BlockPos machine = entry.getValue();
                     if (counter == null || machine == null || !active.contains(machine)) continue;
                     if (!(level.getBlockEntity(counter) instanceof TakeoutBoxBlockEntity)) continue;
                     BlockEntity aboveBe = level.getBlockEntity(counter.above());
-                    if (aboveBe == null) continue;
-                    String className = aboveBe.getClass().getSimpleName();
-                    if (className.contains("Takeout") || className.contains("Bag")) {
-                        ItemStack bagStack = DeliveryBridge.getTakeoutBagStack(aboveBe);
-                        if (!bagStack.isEmpty() && DeliveryBridge.isTakeoutBag(bagStack)) {
-                            result.add(counter.immutable());
+                    if (aboveBe instanceof FoodPlateBlockEntity plate) {
+                        if (!plate.getPlateStack().isEmpty()) plates.add(counter.immutable());
+                    } else if (aboveBe != null) {
+                        String className = aboveBe.getClass().getSimpleName();
+                        if (className.contains("Takeout") || className.contains("Bag")) {
+                            ItemStack bagStack = DeliveryBridge.getTakeoutBagStack(aboveBe);
+                            if (!bagStack.isEmpty() && DeliveryBridge.isTakeoutBag(bagStack)) {
+                                bags.add(counter.immutable());
+                            }
                         }
                     }
                 }
             }
         } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.error("TaskManager: 外卖袋缓存更新异常", e);
+            MaidRestaurantBusiness.LOGGER.error("TaskManager: 操作台缓存更新异常", e);
         }
-        cachedCountersWithTakeoutBags = result;
-        return cachedCountersWithTakeoutBags;
+        c.countersWithPlates = plates;
+        c.countersWithTakeoutBags = bags;
     }
 
     /**
@@ -1160,16 +793,17 @@ public class TaskManager {
      * 并改用按维度分桶的 ActivationCache，避免跨维度空转。
      */
     private void ensureDishCaches(ServerLevel level) {
-        if (currentTick - lastDishCacheTick < DISH_CACHE_INTERVAL) return;
-        lastDishCacheTick = currentTick;
+        DimCache c = cache(level);
+        if (currentTick - c.dishTick < DISH_CACHE_INTERVAL) return;
+        c.dishTick = currentTick;
         try {
             int scanRange = PerformanceConfig.dishScanRange;
             Set<BlockPos> active = ActivationCache.getActivatedMachines(level);
             Set<Long> activeKeys = new HashSet<>();
             for (BlockPos m : active) activeKeys.add(m.asLong());
-            cachedDirtyPlates.keySet().retainAll(activeKeys);
-            cachedDishwashers.keySet().retainAll(activeKeys);
-            cachedPlateRacks.keySet().retainAll(activeKeys);
+            c.dirtyPlates.keySet().retainAll(activeKeys);
+            c.dishwashers.keySet().retainAll(activeKeys);
+            c.plateRacks.keySet().retainAll(activeKeys);
             for (BlockPos machinePos : active) {
                 long key = machinePos.asLong();
                 List<BlockPos> dirty = new ArrayList<>();
@@ -1196,9 +830,9 @@ public class TaskManager {
                         }
                     } catch (Exception ignore) {}
                 }
-                cachedDirtyPlates.put(key, dirty);
-                cachedDishwashers.put(key, washers);
-                cachedPlateRacks.put(key, racks);
+                c.dirtyPlates.put(key, dirty);
+                c.dishwashers.put(key, washers);
+                c.plateRacks.put(key, racks);
             }
         } catch (Exception e) {
             MaidRestaurantBusiness.LOGGER.error("TaskManager: 洗碗缓存更新异常", e);
@@ -1208,21 +842,14 @@ public class TaskManager {
     /** 获取指定打单机周围缓存的脏盘位置（中心化检索，10tick更新） */
     public List<BlockPos> getCachedDirtyPlates(ServerLevel level, BlockPos machinePos) {
         ensureDishCaches(level);
-        List<BlockPos> r = cachedDirtyPlates.get(machinePos.asLong());
+        List<BlockPos> r = cache(level).dirtyPlates.get(machinePos.asLong());
         return r != null ? r : java.util.Collections.emptyList();
     }
 
     /** 获取指定打单机周围缓存的洗碗机位置（中心化检索，10tick更新） */
     public List<BlockPos> getCachedDishwashers(ServerLevel level, BlockPos machinePos) {
         ensureDishCaches(level);
-        List<BlockPos> r = cachedDishwashers.get(machinePos.asLong());
-        return r != null ? r : java.util.Collections.emptyList();
-    }
-
-    /** 获取指定打单机周围缓存的、可放干净盘子的架子位置（中心化检索，10tick更新） */
-    public List<BlockPos> getCachedPlateRacks(ServerLevel level, BlockPos machinePos) {
-        ensureDishCaches(level);
-        List<BlockPos> r = cachedPlateRacks.get(machinePos.asLong());
+        List<BlockPos> r = cache(level).dishwashers.get(machinePos.asLong());
         return r != null ? r : java.util.Collections.emptyList();
     }
 
@@ -1250,7 +877,7 @@ public class TaskManager {
         double mx = maid.getX(), my = maid.getY(), mz = maid.getZ();
         BlockPos nearest = null;
         double minDist = Double.MAX_VALUE;
-        for (List<BlockPos> list : cachedDirtyPlates.values()) {
+        for (List<BlockPos> list : cache(level).dirtyPlates.values()) {
             for (BlockPos pos : list) {
                 if (pos.getX() < center.getX() - 12 || pos.getX() > center.getX() + 12) continue;
                 if (pos.getY() < center.getY() - 4 || pos.getY() > center.getY() + 4) continue;
@@ -1275,7 +902,7 @@ public class TaskManager {
         double mx = maid.getX(), my = maid.getY(), mz = maid.getZ();
         BlockPos nearest = null;
         double minDist = Double.MAX_VALUE;
-        for (List<BlockPos> list : cachedPlateRacks.values()) {
+        for (List<BlockPos> list : cache(level).plateRacks.values()) {
             for (BlockPos pos : list) {
                 if (pos.getX() < center.getX() - 12 || pos.getX() > center.getX() + 12) continue;
                 if (pos.getY() < center.getY() - 4 || pos.getY() > center.getY() + 4) continue;
@@ -1297,15 +924,16 @@ public class TaskManager {
      * 保证一个夹只属于一台机器，不会跨店重复挂单。
      */
     private void ensureClipCaches(ServerLevel level) {
-        if (currentTick - lastClipCacheTick < CLIP_CACHE_INTERVAL) return;
-        lastClipCacheTick = currentTick;
+        DimCache c = cache(level);
+        if (currentTick - c.clipTick < CLIP_CACHE_INTERVAL) return;
+        c.clipTick = currentTick;
         try {
             int range = PerformanceConfig.dishScanRange;
             Set<BlockPos> active = ActivationCache.getActivatedMachines(level);
             Set<Long> activeKeys = new HashSet<>();
             for (BlockPos m : active) activeKeys.add(m.asLong());
-            cachedEmptyClips.keySet().retainAll(activeKeys);
-            cachedClipsWithOrder.keySet().retainAll(activeKeys);
+            c.emptyClips.keySet().retainAll(activeKeys);
+            c.clipsWithOrder.keySet().retainAll(activeKeys);
 
             Map<Long, List<BlockPos>> emptyMap = new HashMap<>();
             Map<Long, List<BlockPos>> filledMap = new HashMap<>();
@@ -1354,10 +982,10 @@ public class TaskManager {
                 }
             }
 
-            cachedEmptyClips.clear();
-            cachedEmptyClips.putAll(emptyMap);
-            cachedClipsWithOrder.clear();
-            cachedClipsWithOrder.putAll(filledMap);
+            c.emptyClips.clear();
+            c.emptyClips.putAll(emptyMap);
+            c.clipsWithOrder.clear();
+            c.clipsWithOrder.putAll(filledMap);
         } catch (Exception e) {
             MaidRestaurantBusiness.LOGGER.error("TaskManager: 挂单夹缓存更新异常", e);
         }
@@ -1366,33 +994,36 @@ public class TaskManager {
     /** 获取指定打单机周围缓存的空挂单夹位置（可夹新订单，10tick更新） */
     public List<BlockPos> getCachedEmptyClips(ServerLevel level, BlockPos machinePos) {
         ensureClipCaches(level);
-        List<BlockPos> r = cachedEmptyClips.get(machinePos.asLong());
+        List<BlockPos> r = cache(level).emptyClips.get(machinePos.asLong());
         return r != null ? r : java.util.Collections.emptyList();
     }
 
     /** 获取指定打单机周围缓存的、已夹订单待取走入台的挂单夹位置（10tick更新） */
     public List<BlockPos> getCachedClipsWithOrder(ServerLevel level, BlockPos machinePos) {
         ensureClipCaches(level);
-        List<BlockPos> r = cachedClipsWithOrder.get(machinePos.asLong());
+        List<BlockPos> r = cache(level).clipsWithOrder.get(machinePos.asLong());
         return r != null ? r : java.util.Collections.emptyList();
     }
 
 
     /**
-     * 清理所有任务（用于世界卸载时）
+     * 清理所有任务与全部维度的检索缓存（服务端停止 / 切换存档时）。
      */
     public void clearAll() {
         tasks.clear();
         tasksByTarget.clear();
         tasksByMaid.clear();
-        cachedMaids.clear();
-        cachedCountersWithPlates.clear();
-        cachedCountersWithTakeoutBags.clear();
-        cachedDirtyPlates.clear();
-        cachedDishwashers.clear();
-        cachedPlateRacks.clear();
-        cachedEmptyClips.clear();
-        cachedClipsWithOrder.clear();
+        caches.clear();
         failureBackoffUntil.clear();
+    }
+
+    /**
+     * 只清某个维度的检索缓存（维度卸载时）：任务表是全局的，不随单个维度卸载而丢弃，
+     * 但女仆/操作台/脏盘这些按维度缓存必须一起走，否则维度重新加载后读到的还是旧方块位置。
+     */
+    public void clearLevel(ServerLevel level) {
+        if (level != null) {
+            caches.remove(dimKey(level));
+        }
     }
 }

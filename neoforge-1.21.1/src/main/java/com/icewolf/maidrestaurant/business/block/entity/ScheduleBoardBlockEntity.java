@@ -103,7 +103,7 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
         if (this.autoEnabled && this.level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
             ActivationCache.activate(serverLevel, machinePos);
             // 即时触发激活通知，不需要等待10秒检测
-            notifyActivationIfChanged(serverLevel, machinePos, true);
+            com.icewolf.maidrestaurant.business.core.OrderBridge.notifyActivation(serverLevel, machinePos, true);
         }
     }
 
@@ -161,31 +161,11 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
             }
             // 状态变化时即时触发通知
             if (oldValue != v) {
-                notifyActivationIfChanged(serverLevel, this.boundMachinePos, v);
+                com.icewolf.maidrestaurant.business.core.OrderBridge.notifyActivation(serverLevel, this.boundMachinePos, v);
             }
         }
     }
 
-    // 即时触发激活状态变化通知（避免等待10秒检测）
-    private void notifyActivationIfChanged(net.minecraft.server.level.ServerLevel level, BlockPos machinePos, boolean activated) {
-        try {
-            var manager = com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.getManager();
-            if (manager == null) {
-                return;
-            }
-            boolean wasActive = manager.getActivatedMachines().contains(machinePos);
-            if (activated && !wasActive) {
-                com.icewolf.maidrestaurant.business.core.OrderBridge.notifyActivation(level, machinePos, true);
-                manager.getActivatedMachines().add(machinePos);
-            } else if (!activated && wasActive) {
-                com.icewolf.maidrestaurant.business.core.OrderBridge.notifyActivation(level, machinePos, false);
-                manager.getActivatedMachines().remove(machinePos);
-            }
-        } catch (Exception e) {
-            // 静默处理，避免刷屏
-        }
-    }
-    
     public boolean isAutoDelivery() { return autoDelivery; }
     public void setAutoDelivery(boolean v) { this.autoDelivery = v; syncToClient(); }
     
@@ -351,9 +331,10 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
                 if (be instanceof net.minecraft.world.level.block.entity.BlockEntity) {
                     this.level.sendBlockUpdated(this.boundMachinePos, be.getBlockState(), be.getBlockState(), 3);
                 }
-                // 同步BusinessManager.activatedMachines
+                // 只播报，不写激活账本：这是「营业时间到点自动开关打单机」，不是排班表总开关变化，
+                // 写账本会让 10 tick 轮询把 ActivationCache 误判成「刚变化」而补发一条反向提示
                 if (this.level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
-                    notifyActivationIfChanged(serverLevel, this.boundMachinePos, active);
+                    com.icewolf.maidrestaurant.business.core.OrderBridge.broadcastActivation(serverLevel, this.boundMachinePos, active);
                 }
             }
         } catch (Exception e) {
@@ -407,7 +388,7 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
                 && this.level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
             ActivationCache.deactivate(serverLevel, this.boundMachinePos);
             // 即时触发停用通知
-            notifyActivationIfChanged(serverLevel, this.boundMachinePos, false);
+            com.icewolf.maidrestaurant.business.core.OrderBridge.notifyActivation(serverLevel, this.boundMachinePos, false);
         }
     }
 
@@ -418,8 +399,9 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
         if (this.hasBoundMachine && this.boundMachinePos != null && this.autoEnabled
                 && this.level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
             ActivationCache.activate(serverLevel, this.boundMachinePos);
-            // 即时触发激活通知，同步BusinessManager.activatedMachines
-            notifyActivationIfChanged(serverLevel, this.boundMachinePos, true);
+            // 这里只注册缓存、不播报：方块加载（跨维度往返 / 区块重载）不是玩家操作，
+            // 每次都喊一句「自动化已启动」是噪音；状态变化由总开关与拆除路径负责播报。
+            // (不播报)
         }
     }
 

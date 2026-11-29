@@ -7,7 +7,7 @@ import net.minecraftforge.fml.event.config.ModConfigEvent;
 
 /**
  * 任务安全与超时保护配置
- * 单独的配置文件（maid_restaurant_business-safety.toml）
+ * 单独的配置文件（maid_restaurant_business/safety.toml）
  * 类型为COMMON，服务端可读取，用于TaskManager的超时检测和异常处理
  */
 @Mod.EventBusSubscriber(modid = "maid_restaurant_business", bus = Mod.EventBusSubscriber.Bus.MOD)
@@ -18,8 +18,6 @@ public class TaskSafetyConfig {
     // ========== 任务超时时间（tick，20tick=1秒） ==========
     public static final ForgeConfigSpec.IntValue TASK_TIMEOUT_PACKAGING;
     public static final ForgeConfigSpec.IntValue TASK_TIMEOUT_DELIVERY;
-    public static final ForgeConfigSpec.IntValue TASK_TIMEOUT_COOKING;
-    public static final ForgeConfigSpec.IntValue TASK_TIMEOUT_PREP;
     public static final ForgeConfigSpec.IntValue TASK_TIMEOUT_DISHWASHING;
     public static final ForgeConfigSpec.IntValue TASK_TIMEOUT_COLLECT_PLATE;
 
@@ -28,9 +26,6 @@ public class TaskSafetyConfig {
 
     // ========== PENDING任务超时 ==========
     public static final ForgeConfigSpec.IntValue PENDING_TASK_TIMEOUT;
-
-    // ========== 厨具占用超时 ==========
-    public static final ForgeConfigSpec.IntValue DEVICE_OCCUPY_TIMEOUT;
 
     // ========== 重试与检测 ==========
     public static final ForgeConfigSpec.IntValue MAX_RETRIES;
@@ -42,13 +37,10 @@ public class TaskSafetyConfig {
     // ========== 运行时缓存值 ==========
     public static int taskTimeoutPackaging;
     public static int taskTimeoutDelivery;
-    public static int taskTimeoutCooking;
-    public static int taskTimeoutPrep;
     public static int taskTimeoutDishwashing;
     public static int taskTimeoutCollectPlate;
     public static int assignedTaskTimeout;
     public static int pendingTaskTimeout;
-    public static int deviceOccupyTimeout;
     public static int maxRetries;
     public static int checkInterval;
     public static double stuckDetectionMultiplier;
@@ -65,14 +57,6 @@ public class TaskSafetyConfig {
                 .comment("配送任务超时时间（默认1200tick = 60秒）")
                 .defineInRange("taskTimeoutDelivery", 1200, 100, 12000);
 
-        TASK_TIMEOUT_COOKING = BUILDER
-                .comment("烹饪任务超时时间（默认1800tick = 90秒，每道菜独立计时）")
-                .defineInRange("taskTimeoutCooking", 1800, 100, 12000);
-
-        TASK_TIMEOUT_PREP = BUILDER
-                .comment("备菜任务超时时间（默认1200tick = 60秒）")
-                .defineInRange("taskTimeoutPrep", 1200, 100, 12000);
-
         TASK_TIMEOUT_DISHWASHING = BUILDER
                 .comment("洗碗任务超时时间（默认1200tick = 60秒）")
                 .defineInRange("taskTimeoutDishwashing", 1200, 100, 12000);
@@ -83,8 +67,8 @@ public class TaskSafetyConfig {
 
         BUILDER.pop();
 
-        BUILDER.push("pending_and_device");
-        BUILDER.comment("PENDING任务与厨具占用超时设置");
+        BUILDER.push("pending_and_retry");
+        BUILDER.comment("PENDING任务与超时重试设置");
 
         ASSIGNED_TASK_TIMEOUT = BUILDER
                 .comment("ASSIGNED任务女仆未开始交互超时时间（默认600tick = 30秒，超时后自动失败重新分配；烹饪任务如果女仆有CookRequest会自动延长）")
@@ -93,10 +77,6 @@ public class TaskSafetyConfig {
         PENDING_TASK_TIMEOUT = BUILDER
                 .comment("PENDING任务无女仆领取超时时间（默认600tick = 30秒，超时后自动移除任务）")
                 .defineInRange("pendingTaskTimeout", 600, 100, 12000);
-
-        DEVICE_OCCUPY_TIMEOUT = BUILDER
-                .comment("厨具占用超时时间（默认200tick = 10秒，超时后自动释放厨具占用）")
-                .defineInRange("deviceOccupyTimeout", 200, 50, 6000);
 
         BUILDER.pop();
 
@@ -122,13 +102,10 @@ public class TaskSafetyConfig {
         // 初始化默认值
         taskTimeoutPackaging = 600;
         taskTimeoutDelivery = 1200;
-        taskTimeoutCooking = 1800;
-        taskTimeoutPrep = 1200;
         taskTimeoutDishwashing = 1200;
         taskTimeoutCollectPlate = 300;
         assignedTaskTimeout = 600;
         pendingTaskTimeout = 600;
-        deviceOccupyTimeout = 200;
         maxRetries = 1;
         checkInterval = 10;
         stuckDetectionMultiplier = 3.0;
@@ -154,30 +131,29 @@ public class TaskSafetyConfig {
     private static void loadValues() {
         taskTimeoutPackaging = TASK_TIMEOUT_PACKAGING.get();
         taskTimeoutDelivery = TASK_TIMEOUT_DELIVERY.get();
-        taskTimeoutCooking = TASK_TIMEOUT_COOKING.get();
-        taskTimeoutPrep = TASK_TIMEOUT_PREP.get();
         taskTimeoutDishwashing = TASK_TIMEOUT_DISHWASHING.get();
         taskTimeoutCollectPlate = TASK_TIMEOUT_COLLECT_PLATE.get();
         assignedTaskTimeout = ASSIGNED_TASK_TIMEOUT.get();
         pendingTaskTimeout = PENDING_TASK_TIMEOUT.get();
-        deviceOccupyTimeout = DEVICE_OCCUPY_TIMEOUT.get();
         maxRetries = MAX_RETRIES.get();
         checkInterval = CHECK_INTERVAL.get();
         stuckDetectionMultiplier = STUCK_DETECTION_MULTIPLIER.get();
     }
 
     /**
-     * 根据任务类型获取超时时间
+     * 根据任务类型获取超时时间（tick）。
+     *
+     * <p>配置里没有该类型时返回 <b>-1</b>，由调用方回落到自己的默认表。
+     * 这里不要给 1200 兜底：{@code TaskManager.TIMEOUT_TICKS} 里 bell_order 是 1800
+     * （召唤走路 + 等单 + 落单走路），被 1200 静默压掉会把正常订单判成卡住。
      */
     public static long getTaskTimeout(String taskType) {
         return switch (taskType) {
             case "packaging" -> taskTimeoutPackaging;
             case "delivery" -> taskTimeoutDelivery;
-            case "cooking" -> taskTimeoutCooking;
-            case "prep" -> taskTimeoutPrep;
             case "dishwashing" -> taskTimeoutDishwashing;
             case "collect_plate" -> taskTimeoutCollectPlate;
-            default -> 1200L;
+            default -> -1L;
         };
     }
 }

@@ -24,31 +24,35 @@ public class PlayerOrderSubmitPacket implements CustomPacketPayload {
                         buf.writeNbt(msg.selection);
                         buf.writeVarInt(msg.timeTier);
                         buf.writeVarInt(msg.tipTier);
+                        buf.writeBoolean(msg.dineIn);
                     },
                     buf -> new PlayerOrderSubmitPacket(buf.readNbt(), buf.readNbt(),
-                            buf.readVarInt(), buf.readVarInt())
+                            buf.readVarInt(), buf.readVarInt(), buf.readBoolean())
             );
 
     private final CompoundTag menuTag;
     private final CompoundTag selection;
     private final int timeTier;
     private final int tipTier;
+    private final boolean dineIn;
 
-    public PlayerOrderSubmitPacket(CompoundTag menuTag, Map<String, Integer> selection, int timeTier, int tipTier) {
+    public PlayerOrderSubmitPacket(CompoundTag menuTag, Map<String, Integer> selection, int timeTier, int tipTier, boolean dineIn) {
         this.menuTag = menuTag;
         this.timeTier = PlayerOrderManager.clampTimeTier(timeTier);
         this.tipTier = PlayerOrderManager.clampTipTier(tipTier);
+        this.dineIn = dineIn;
         this.selection = new CompoundTag();
         for (Map.Entry<String, Integer> e : selection.entrySet()) {
             this.selection.putInt(e.getKey(), e.getValue());
         }
     }
 
-    private PlayerOrderSubmitPacket(CompoundTag menuTag, CompoundTag selection, int timeTier, int tipTier) {
+    private PlayerOrderSubmitPacket(CompoundTag menuTag, CompoundTag selection, int timeTier, int tipTier, boolean dineIn) {
         this.menuTag = menuTag;
         this.selection = selection;
         this.timeTier = timeTier;
         this.tipTier = tipTier;
+        this.dineIn = dineIn;
     }
 
     public void handle(ServerPlayer sender) {
@@ -59,7 +63,7 @@ public class PlayerOrderSubmitPacket implements CustomPacketPayload {
         for (String key : this.selection.getAllKeys()) {
             sel.put(key, this.selection.getInt(key));
         }
-        PlayerOrderManager.submitOrder(sender.serverLevel(), sender, menu, sel, this.timeTier, this.tipTier);
+        PlayerOrderManager.submitOrder(sender.serverLevel(), sender, menu, sel, this.timeTier, this.tipTier, this.dineIn);
     }
 
     @Override

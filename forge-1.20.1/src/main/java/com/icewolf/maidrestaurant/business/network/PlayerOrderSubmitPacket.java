@@ -18,22 +18,25 @@ public class PlayerOrderSubmitPacket {
     private final CompoundTag selection;
     private final int timeTier;
     private final int tipTier;
+    private final boolean dineIn;
 
-    public PlayerOrderSubmitPacket(CompoundTag menuTag, Map<String, Integer> selection, int timeTier, int tipTier) {
+    public PlayerOrderSubmitPacket(CompoundTag menuTag, Map<String, Integer> selection, int timeTier, int tipTier, boolean dineIn) {
         this.menuTag = menuTag;
         this.timeTier = PlayerOrderManager.clampTimeTier(timeTier);
         this.tipTier = PlayerOrderManager.clampTipTier(tipTier);
+        this.dineIn = dineIn;
         this.selection = new CompoundTag();
         for (Map.Entry<String, Integer> e : selection.entrySet()) {
             this.selection.putInt(e.getKey(), e.getValue());
         }
     }
 
-    private PlayerOrderSubmitPacket(CompoundTag menuTag, CompoundTag selection, int timeTier, int tipTier) {
+    private PlayerOrderSubmitPacket(CompoundTag menuTag, CompoundTag selection, int timeTier, int tipTier, boolean dineIn) {
         this.menuTag = menuTag;
         this.selection = selection;
         this.timeTier = timeTier;
         this.tipTier = tipTier;
+        this.dineIn = dineIn;
     }
 
     public static void encode(PlayerOrderSubmitPacket msg, FriendlyByteBuf buf) {
@@ -41,6 +44,7 @@ public class PlayerOrderSubmitPacket {
         buf.writeNbt(msg.selection);
         buf.writeVarInt(msg.timeTier);
         buf.writeVarInt(msg.tipTier);
+        buf.writeBoolean(msg.dineIn);
     }
 
     public static PlayerOrderSubmitPacket decode(FriendlyByteBuf buf) {
@@ -48,7 +52,8 @@ public class PlayerOrderSubmitPacket {
         CompoundTag selection = buf.readNbt();
         int timeTier = buf.readVarInt();
         int tipTier = buf.readVarInt();
-        return new PlayerOrderSubmitPacket(menuTag, selection, timeTier, tipTier);
+        boolean dineIn = buf.readBoolean();
+        return new PlayerOrderSubmitPacket(menuTag, selection, timeTier, tipTier, dineIn);
     }
 
     public static void handle(PlayerOrderSubmitPacket msg, Supplier<NetworkEvent.Context> ctx) {
@@ -62,7 +67,7 @@ public class PlayerOrderSubmitPacket {
                 sel.put(key, msg.selection.getInt(key));
             }
             ServerLevel level = sender.serverLevel();
-            PlayerOrderManager.submitOrder(level, sender, menu, sel, msg.timeTier, msg.tipTier);
+            PlayerOrderManager.submitOrder(level, sender, menu, sel, msg.timeTier, msg.tipTier, msg.dineIn);
         });
         ctx.get().setPacketHandled(true);
     }

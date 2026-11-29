@@ -2,7 +2,6 @@ package com.icewolf.maidrestaurant.business.core;
 
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
-import com.mastermarisa.maid_restaurant.request.CookRequestHandler;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -14,6 +13,7 @@ import java.util.UUID;
 import java.util.WeakHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
@@ -37,7 +37,8 @@ public class MaidUtils {
     private static Method GET_AVAILABLE_INV;
     private static Method GET_TASK;
     private static boolean init;
-    public static final String TASK_COOK = "maid_restaurant:cook";
+    /** 本体 0.5.x 的厨师职业 UID 是 {@code maid_restaurant:chef}（职业名"主厨"）。 */
+    public static final String TASK_COOK = "maid_restaurant:chef";
     public static final String TASK_WAITER = "maid_restaurant:waiter";
     private static final Set<EntityMaid> occupiedMaids;
     
@@ -52,7 +53,7 @@ public class MaidUtils {
 
     /**
      * 服务器启动时清空女仆占用、任务跟踪与自愈嫌疑状态（见 {@link RuntimeState}）。
-     * maidBindings / maidBindingSources 由女仆饰品（持久化）推导、重进后仍有效，保留并会被定期校准。
+     * 女仆归属不再有运行期绑定表：一律按执照店名现算（见 RestaurantOwner）。
      */
     public static void clearRuntimeState() {
         occupiedMaids.clear();
@@ -61,10 +62,38 @@ public class MaidUtils {
         ghostSuspectSince.clear();
     }
 
-    // 女仆与打单机的绑定关系（通过健康证或公示栏绑定）
-    private static final Map<UUID, BlockPos> maidBindings = new HashMap<>();
-    // 绑定来源记录（用于调试和去重）
-    private static final Map<UUID, String> maidBindingSources = new HashMap<>();
+    /**
+     * 女仆离开世界（跨维度传送 / 卸载 / 死亡）时只清<b>瞬态</b>引用，保留物品、健康证、
+     * 绑定来源与持久化数据；重载时从实际实体名单重新发现，不依赖实体加入事件。
+     */
+    public static void onMaidLeaveLevel(EntityMaid maid) {
+        if (maid == null) {
+            return;
+        }
+        occupiedMaids.remove(maid);
+        taskTracker.remove(maid.getUUID());
+        idleSuspectSince.remove(maid.getUUID());
+        ghostSuspectSince.remove(maid.getUUID());
+    }
+
+    /**
+     * 当前维度<b>全部已加载女仆</b>的快照（不做空间范围查询、不加载新区块）。
+     *
+     * <p>不能用 {@code TaskManager.getCachedMaids(level)}：那是「激活打单机周围」的派单缓存，
+     * 没有激活打单机时为空，机器扫描范围外的已加载女仆也不会进名单 → 自愈扫描漏执行。
+     * 本方法也能发现「服务端装本 Mod 前就存好」的女仆。
+     */
+    static List<EntityMaid> getLoadedMaids(ServerLevel level) {
+        List<EntityMaid> maids = new ArrayList<EntityMaid>();
+        for (Entity entity : level.getAllEntities()) {
+            if (entity instanceof EntityMaid maid && maid.level() == level
+                    && maid.isAlive() && !maid.isRemoved()) {
+                maids.add(maid);
+            }
+        }
+        return maids;
+    }
+
     
     public static class MaidTaskInfo {
         public long startTime;
@@ -171,7 +200,12 @@ public class MaidUtils {
     }
 
     public static boolean isCookMaid(EntityMaid maid) {
-        return TASK_COOK.equals(MaidUtils.getTaskUid(maid));
+        return taskMatches(TASK_COOK, MaidUtils.getTaskUid(maid));
+    }
+
+    /** 职业 UID 匹配；{@code want == null} 表示不限职业。 */
+    public static boolean taskMatches(String want, String actual) {
+        return want == null || want.equals(actual);
     }
 
     public static boolean isWaiterMaid(EntityMaid maid) {
@@ -261,25 +295,32 @@ public class MaidUtils {
         }
     }
 
+    /**
+     * 把女仆从「女仆餐厅 / 营业中」的任何中间态彻底拉回空闲。
+     *
+     * <p>0.5.x 版实现：旧版的 RequestManager / BehaviorUtils / BlockUsageManager /
+     * CheckRateManager 已全部删除，这里改用本体的公开 API（见 {@link MaidRestaurantCompat}）。
+     * 顺序不能乱：<b>先释放请求与占块，再清移动记忆</b>——否则 waiter/chef 行为会在同一 tick
+     * 从残留请求里重新写回 WALK_TARGET，把刚刚清掉的目标顶回来。
+     */
     public static void resetMaidState(ServerLevel level, EntityMaid maid) {
+        if (maid == null) return;
         try {
-            // 1. 从椅子上下来
+            // 1. 下坐骑 / 从厨凳起身
             try {
-                Class<?> behaviorUtils = Class.forName("com.mastermarisa.maid_restaurant.utils.BehaviorUtils");
-                java.lang.reflect.Method stopRide = behaviorUtils.getMethod("stopRide", net.minecraft.world.level.Level.class, EntityMaid.class);
-                stopRide.invoke(null, level, maid);
-            } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.warn("resetMaidState: stopRide failed", t);
-            }
-            // 2. 清除目标位置
+                maid.stopRiding();
+            } catch (Throwable t) {}
+            // 2. 释放请求总线上该女仆认领的全部请求（送餐 + 烹饪）。
+            //    这是「任务结束后被残留请求拉走」的根治点，必须排在清记忆之前。
+            MaidRestaurantCompat.releaseRequests(level, maid);
+            // 3. 释放方块占用（0.5.x: BlockUsageUtil）
+            MaidRestaurantCompat.releaseBlockUsage(maid);
+            // 4. 清除本体目标相位（TARGET_POS / TARGET_TYPE）
+            MaidRestaurantCompat.eraseTarget(maid);
+            // 5. 停止导航并清除原版移动记忆
             try {
-                Class<?> behaviorUtils = Class.forName("com.mastermarisa.maid_restaurant.utils.BehaviorUtils");
-                java.lang.reflect.Method eraseTargetPos = behaviorUtils.getMethod("eraseTargetPos", net.minecraft.world.entity.LivingEntity.class);
-                eraseTargetPos.invoke(null, maid);
-            } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.warn("resetMaidState: eraseTargetPos failed", t);
-            }
-            // 3. 清除大脑记忆
+                maid.getNavigation().stop();
+            } catch (Throwable t) {}
             try {
                 Brain<?> brain = maid.getBrain();
                 brain.eraseMemory(MemoryModuleType.WALK_TARGET);
@@ -288,94 +329,11 @@ public class MaidUtils {
             } catch (Throwable t) {
                 MaidRestaurantBusiness.LOGGER.warn("resetMaidState: erase brain memories failed", t);
             }
-            // 4. 清除女仆餐厅的记忆模块（CHAIR_POS, CACHED_WORK_BLOCK）。
-            //    这两个字段在 1.21.1 是 DeferredHolder，必须 .get() 取出真正的 MemoryModuleType；
-            //    旧反射 field.get(null) 拿到的是 DeferredHolder 包裹对象，instanceof MemoryModuleType
-            //    恒为 false，导致自愈时厨凳/工作位记忆从未被擦除（女仆自愈后仍走回旧位）。
+            // 6. 兜底：清空全部大脑记忆（removeAllMemories 不存在时退回逐个擦除）
             try {
-                maid.getBrain().eraseMemory(com.mastermarisa.maid_restaurant.init.ModEntities.CHAIR_POS.get());
-                maid.getBrain().eraseMemory(com.mastermarisa.maid_restaurant.init.ModEntities.CACHED_WORK_BLOCK.get());
-            } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.warn("resetMaidState: erase restaurant memory failed", t);
-            }
-            // 5. 停止导航
-            try {
-                maid.getNavigation().stop();
-            } catch (Throwable t) {}
-            // 6. 释放BlockUsageManager中女仆对所有块的使用
-            try {
-                Class<?> blockUsageManager = Class.forName("com.mastermarisa.maid_restaurant.utils.BlockUsageManager");
-                java.lang.reflect.Field blockUsageField = blockUsageManager.getDeclaredField("blockUsage");
-                blockUsageField.setAccessible(true);
-                Object blockUsageMap = blockUsageField.get(null);
-                if (blockUsageMap instanceof java.util.Map) {
-                    java.util.Map<?, ?> map = (java.util.Map<?, ?>) blockUsageMap;
-                    UUID maidUUID = maid.getUUID();
-                    int released = 0;
-                    for (Object key : new ArrayList<>(map.keySet())) {
-                        try {
-                            Long posLong = (Long) key;
-                            BlockPos pos = BlockPos.of(posLong);
-                            java.lang.reflect.Method removeUser = blockUsageManager.getMethod("removeUser", BlockPos.class, UUID.class);
-                            removeUser.invoke(null, pos, maidUUID);
-                            released++;
-                        } catch (Throwable t) {}
-                    }
-                    if (released > 0) {
-                    }
-                }
-            } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.warn("resetMaidState: release BlockUsageManager failed", t);
-            }
-            // 7. 清除女仆的所有烹饪请求（避免残留请求导致卡死）；1.21.1 用 data capability 获取，无 1.20.1 的静态 getOrCreate
-            try {
-                CookRequestHandler handler = maid.getData(CookRequestHandler.TYPE);
-                if (handler != null && handler.size() > 0) {
-                    for (int i = handler.size() - 1; i >= 0; i--) {
-                        try {
-                            handler.removeAt(i);
-                        } catch (Throwable t) {}
-                    }
-                }
-            } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.warn("resetMaidState: clear cook requests failed", t);
-            }
-            // 7.5 清除女仆餐厅的残留送餐请求（ServeRequest），避免 MaitServeMealTask
-            //     在配送/任务结束后仍从残留请求把女仆重新设回 WALK_TARGET 走向配送点。
-            //     （BlockUsageManager 已在步骤6统一释放，这里对每条请求的目标位再做一次保险释放）
-            try {
-                Class<?> requestManager = Class.forName("com.mastermarisa.maid_restaurant.utils.RequestManager");
-                Class<?> serveRequestClass = Class.forName("com.mastermarisa.maid_restaurant.request.ServeRequest");
-                int serveType = serveRequestClass.getField("TYPE").getInt(null);
-                java.lang.reflect.Method pop = requestManager.getMethod("pop", EntityMaid.class, int.class);
-                Class<?> blockUsageManager = Class.forName("com.mastermarisa.maid_restaurant.utils.BlockUsageManager");
-                java.lang.reflect.Method removeUser = blockUsageManager.getMethod("removeUser", BlockPos.class, UUID.class);
-                UUID maidUUID = maid.getUUID();
-                Object req;
-                int guard = 0;
-                while (guard++ < 64 && (req = pop.invoke(null, maid, serveType)) != null) {
-                    try {
-                        java.util.List<?> targets = (java.util.List<?>) serveRequestClass.getField("targets").get(req);
-                        if (targets != null) {
-                            for (Object t : targets) {
-                                removeUser.invoke(null, (BlockPos) t, maidUUID);
-                            }
-                        }
-                    } catch (Throwable ignore) {}
-                }
-            } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.warn("resetMaidState: clear serve requests failed", t);
-            }
-            // 8. 最彻底的重置：强制停止骑行、清除所有大脑记忆、重置AI状态
-            try {
-                maid.stopRiding();
-            } catch (Throwable t) {}
-            try {
-                // 清除所有大脑记忆（用反射调用removeAllMemories）
                 java.lang.reflect.Method removeAllMemories = maid.getBrain().getClass().getMethod("removeAllMemories");
                 removeAllMemories.invoke(maid.getBrain());
             } catch (Throwable t) {
-                // 如果removeAllMemories不存在，逐个清除关键记忆
                 try {
                     Brain<?> brain = maid.getBrain();
                     brain.eraseMemory(MemoryModuleType.WALK_TARGET);
@@ -385,22 +343,12 @@ public class MaidUtils {
                     brain.eraseMemory(MemoryModuleType.INTERACTION_TARGET);
                 } catch (Throwable t2) {}
             }
+            // 7. 重置 AI 状态，强制下一 tick 重新评估
             try {
-                // 重置AI状态（setNoAi(true)然后false，强制AI重新评估）
                 maid.setNoAi(true);
                 maid.setNoAi(false);
             } catch (Throwable t) {}
-            // 9. 重置女仆餐厅的任务检查速率（参考MaidCookingTask.stop），确保下一个任务能被正确检测
-            try {
-                Class<?> checkRateManager = Class.forName("com.mastermarisa.maid_restaurant.utils.CheckRateManager");
-                java.lang.reflect.Method setNextCheckTick = checkRateManager.getMethod("setNextCheckTick", String.class, int.class);
-                UUID maidUUID = maid.getUUID();
-                setNextCheckTick.invoke(null, maidUUID + "ApproachCookBlock", 0);
-                setNextCheckTick.invoke(null, maidUUID + "GetFromStorage", 0);
-            } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.warn("resetMaidState: reset CheckRateManager failed", t);
-            }
-            // 10. 解除经营模组的忙碌标记（防止任务异常结束后女仆一直卡住）
+            // 8. 解除经营模组的忙碌标记（防止任务异常结束后女仆一直卡住）
             try {
                 if (MaidUtils.isOccupied(maid)) {
                     MaidUtils.setOccupied(maid, false);
@@ -408,6 +356,66 @@ public class MaidUtils {
             } catch (Throwable t) {}
         } catch (Throwable t) {
             MaidRestaurantBusiness.LOGGER.error("resetMaidState: failed", t);
+        }
+        // 9. 清掉各 Bridge 写在 PersistentData 上的流程标记。
+        //    不走这一步的女仆在新一轮里会被残留的 BusinessXxxStage 当成「还在流程中」，永远接不到新任务。
+        clearBusinessTags(maid);
+    }
+
+    /**
+     * 便捷重载：调用方手上只有女仆实体时用这个（等价于旧的 {@code TaskSafetyUtils.resetMaidState}）。
+     * 非服务端实体（客户端）不做任何事。
+     */
+    public static void resetMaidState(EntityMaid maid) {
+        if (maid == null) return;
+        if (maid.level() instanceof ServerLevel level) {
+            resetMaidState(level, maid);
+        }
+    }
+
+    /** 清除所有经营流程写在女仆 PersistentData 上的标记（各 Bridge 的 stage/目标/起点字段）。 */
+    public static void clearBusinessTags(EntityMaid maid) {
+        if (maid == null) return;
+        try {
+            CompoundTag data = maid.getPersistentData();
+            data.remove("BusinessDeliverCounter");
+            data.remove("BusinessDeliverCustomerId");
+            data.remove("BusinessDeliverStage");
+            data.remove("BusinessPackCounter");
+            data.remove("BusinessPackStage");
+            data.remove("BusinessWashCounter");
+            data.remove("BusinessWashStage");
+            data.remove("BusinessCollectPlate");
+            data.remove("BusinessCollectStage");
+            data.remove("BusinessGreetNpc");
+            data.remove("BusinessGreetMachine");
+            data.remove("BusinessGreetClip");
+            data.remove("BusinessGreetCounter");
+            data.remove("BusinessGreetStage");
+            data.remove("BusinessGreetOrderId");
+            data.remove("BusinessGreetWaitSince");
+            data.remove("BusinessGreetStart");
+            data.remove("BusinessFetchMachine");
+            data.remove("BusinessFetchCounter");
+            data.remove("BusinessFetchSource");
+            data.remove("BusinessFetchStage");
+            data.remove("BusinessFetchSlot");
+            data.remove("BusinessFetchClip");
+            data.remove("BusinessFetchOrderId");
+            data.remove("BusinessFetchDelivery");
+            data.remove("BusinessFetchStart");
+            data.remove("BusinessFetchWaitSince");
+            data.remove("BusinessFetchLock");
+            data.remove("BusinessBellMachine");
+            data.remove("BusinessBellBellPos");
+            data.remove("BusinessBellStage");
+            data.remove("BusinessBellStart");
+            data.remove("BusinessBellWaitSince");
+            data.remove("BusinessBellOrderId");
+            data.remove("BusinessBellTarget");
+            data.remove("BusinessBellTargetIsCounter");
+        } catch (Throwable t) {
+            MaidRestaurantBusiness.LOGGER.warn("resetMaidState: 清除女仆任务标记失败 {}", t.toString());
         }
     }
 
@@ -456,28 +464,20 @@ public class MaidUtils {
         if (taskTracker.isEmpty()) return 0;
         
         int resetCount = 0;
-        List<UUID> toRemove = new ArrayList<>();
-        
-        for (Map.Entry<UUID, MaidTaskInfo> entry : taskTracker.entrySet()) {
+        // resetMaidState → setOccupied(false) 会 remove taskTracker 条目，必须遍历快照避免 CME
+        for (Map.Entry<UUID, MaidTaskInfo> entry : new ArrayList<Map.Entry<UUID, MaidTaskInfo>>(taskTracker.entrySet())) {
             UUID maidUUID = entry.getKey();
             MaidTaskInfo info = entry.getValue();
             
             // 检查任务是否超时
             if (currentTick - info.startTime < stuckTimeoutTicks) continue;
             
-            // 找到女仆实体
-            Entity maidEntity = null;
-            for (ServerLevel lvl : level.getServer().getAllLevels()) {
-                maidEntity = lvl.getEntity(maidUUID);
-                if (maidEntity != null) break;
-            }
-            
-            if (maidEntity == null || !(maidEntity instanceof EntityMaid)) {
-                toRemove.add(maidUUID);
+            // 只查当前维度：外层 BusinessManager 已逐维度遍历；跨维度/卸载的由 EntityLeaveLevelEvent 清理
+            Entity maidEntity = level.getEntity(maidUUID);
+            if (!(maidEntity instanceof EntityMaid maid)) {
                 continue;
             }
-            
-            EntityMaid maid = (EntityMaid) maidEntity;
+
             
             // 检查女仆是否移动了
             double currentX = MaidUtils.getX((Entity)maid);
@@ -507,221 +507,33 @@ public class MaidUtils {
             }
         }
         
-        for (UUID uuid : toRemove) {
-            taskTracker.remove(uuid);
-        }
-        
         return resetCount;
     }
     
     /**
-     * 检查某台打单机是否还能接受新的女仆工作
-     * 只统计附近32格内【正在工作】的绑定女仆（isOccupied=true），空闲的绑定女仆不算占用名额
-     * 如果没有女仆绑定到该打单机，则回退到自动分配模式（不限制人数）
+     * 某台打单机还能不能再接一位女仆干活。
+     *
+     * <p>口径：附近 32 格内、<b>属于本店</b>（执照店名与打单机一致，见 {@link RestaurantOwner}）
+     * 且正在工作的女仆数量 < 该店等级允许的人数上限。
+     * 没有执照 / 执照没写店名 / 别家店的女仆一概不计入，也不会被派活。
      */
     public static boolean canAcceptWorker(ServerLevel level, BlockPos machinePos) {
-        int boundCount = getWorkerCountForMachine(machinePos);
-        // 如果没有女仆绑定，回退到自动分配模式，不限制人数
-        if (boundCount == 0) {
+        if (machinePos == null) {
             return true;
         }
         int maxWorkers = ProgressionManager.getMaxWorkers(level, machinePos);
-        // 只统计附近32格内【正在工作】的绑定女仆（isOccupied=true）
-        int workingWorkers = 0;
-        for (Map.Entry<UUID, BlockPos> entry : maidBindings.entrySet()) {
-            if (entry.getValue() == null || !entry.getValue().equals(machinePos)) continue;
-            // 检查女仆实体是否在附近且正在工作
-            Entity maidEntity = null;
-            for (ServerLevel lvl : level.getServer().getAllLevels()) {
-                maidEntity = lvl.getEntity(entry.getKey());
-                if (maidEntity != null) break;
+        int working = 0;
+        List<EntityMaid> maids = (List<EntityMaid>) level.getEntitiesOfClass(EntityMaid.class, new AABB(machinePos).inflate(32.0));
+        for (EntityMaid m : maids) {
+            if (m == null || !m.isAlive() || !isOccupied(m)) {
+                continue;
             }
-            if (maidEntity == null || !(maidEntity instanceof EntityMaid)) continue;
-            double dist = maidEntity.distanceToSqr(machinePos.getX() + 0.5, machinePos.getY(), machinePos.getZ() + 0.5);
-            if (dist <= 1024.0 && isOccupied((EntityMaid) maidEntity)) { // 32格范围内且正在工作
-                workingWorkers++;
+            if (!RestaurantOwner.canServe(level, m, machinePos)) {
+                continue;
             }
+            working++;
         }
-        return workingWorkers < maxWorkers;
-    }
-    
-    // ==================== 女仆绑定相关方法 ====================
-    
-    /**
-     * 将女仆绑定到打单机
-     * @param source 绑定来源（"health_certificate" 或 "public_notice_board"）
-     */
-    public static void bindMaidToMachine(UUID maidUUID, BlockPos machinePos, String source) {
-        if (maidUUID == null || machinePos == null) return;
-        BlockPos existing = maidBindings.get(maidUUID);
-        if (existing != null && existing.equals(machinePos)) {
-            // 已经绑定到同一台打单机，更新来源
-            maidBindingSources.put(maidUUID, source);
-            return;
-        }
-        maidBindings.put(maidUUID, machinePos);
-        maidBindingSources.put(maidUUID, source);
-    }
-    
-    /**
-     * 解除女仆绑定（只有指定来源才能解除，防止健康证卸下时误删公示栏的绑定）
-     */
-    public static void unbindMaid(UUID maidUUID, String source) {
-        if (maidUUID == null) return;
-        String existingSource = maidBindingSources.get(maidUUID);
-        if (existingSource != null && existingSource.equals(source)) {
-            maidBindings.remove(maidUUID);
-            maidBindingSources.remove(maidUUID);
-        }
-    }
-    
-    /**
-     * 获取女仆绑定的打单机位置
-     */
-    public static BlockPos getBoundMachine(UUID maidUUID) {
-        if (maidUUID == null) return null;
-        return maidBindings.get(maidUUID);
-    }
-    
-    /**
-     * 检查女仆是否绑定到指定打单机
-     */
-    public static boolean isMaidBoundToMachine(UUID maidUUID, BlockPos machinePos) {
-        if (maidUUID == null || machinePos == null) return false;
-        BlockPos bound = maidBindings.get(maidUUID);
-        return bound != null && bound.equals(machinePos);
-    }
-    
-    /**
-     * 统计绑定到某打单机的女仆数量
-     */
-    public static int getWorkerCountForMachine(BlockPos machinePos) {
-        if (machinePos == null) return 0;
-        int count = 0;
-        for (Map.Entry<UUID, BlockPos> entry : maidBindings.entrySet()) {
-            if (entry.getValue() != null && entry.getValue().equals(machinePos)) {
-                count++;
-            }
-        }
-        return count;
-    }
-    
-    /**
-     * 清理已失效的绑定（女仆实体不存在时）
-     */
-    public static void cleanupInvalidBindings(ServerLevel level) {
-        List<UUID> toRemove = new ArrayList<>();
-        for (UUID maidUUID : maidBindings.keySet()) {
-            boolean found = false;
-            for (ServerLevel lvl : level.getServer().getAllLevels()) {
-                if (lvl.getEntity(maidUUID) != null) {
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
-                toRemove.add(maidUUID);
-            }
-        }
-        for (UUID uuid : toRemove) {
-            maidBindings.remove(uuid);
-            maidBindingSources.remove(uuid);
-        }
-        if (!toRemove.isEmpty()) {
-        }
-    }
-    
-    /**
-     * 主动从女仆饰品栏维护绑定关系（不依赖饰品的onTick调用）
-     * 遍历所有女仆，检查饰品栏中是否有记录了打单机的健康证
-     */
-    public static void updateBindingsFromBaubles(ServerLevel level) {
-        try {
-            // 使用TaskManager的缓存女仆列表，避免无限大AABB搜索导致多人服务器性能问题
-            // （无限AABB会被Sable等性能模组拦截并刷错误日志，且本身返回0个女仆）
-            List<EntityMaid> allMaids = TaskManager.getInstance().getCachedMaids(level);
-            
-            
-            for (EntityMaid maid : allMaids) {
-                if (maid == null || !maid.isAlive()) continue;
-                UUID maidUUID = maid.getUUID();
-                String maidName = maid.getName().getString();
-                
-                // 检查女仆饰品栏中是否有记录了打单机的健康证
-                BlockPos foundMachine = null;
-                int totalSlots = 0;
-                int healthCertCount = 0;
-                try {
-                    // 方式1：通过getAvailableInv访问
-                    net.neoforged.neoforge.items.IItemHandler inv = maid.getAvailableInv(false);
-                    if (inv != null) {
-                        totalSlots = inv.getSlots();
-                        for (int i = 0; i < inv.getSlots(); i++) {
-                            ItemStack stack = inv.getStackInSlot(i);
-                            if (stack.isEmpty()) continue;
-                            String itemName = stack.getItem().getClass().getSimpleName();
-                            if (itemName.contains("HealthCertificate") || stack.getItem() instanceof com.icewolf.maidrestaurant.business.item.HealthCertificateItem) {
-                                healthCertCount++;
-                                if (com.icewolf.maidrestaurant.business.item.HealthCertificateItem.hasMachine(stack)) {
-                                    BlockPos machinePos = com.icewolf.maidrestaurant.business.item.HealthCertificateItem.getMachinePos(stack);
-                                    if (machinePos != null) {
-                                        foundMachine = machinePos;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    
-                    // 方式2：如果方式1没找到，通过反射直接访问maidBauble字段
-                    if (foundMachine == null) {
-                        try {
-                            java.lang.reflect.Field baubleField = EntityMaid.class.getDeclaredField("maidBauble");
-                            baubleField.setAccessible(true);
-                            Object baubleHandler = baubleField.get(maid);
-                            if (baubleHandler instanceof net.neoforged.neoforge.items.IItemHandler) {
-                                net.neoforged.neoforge.items.IItemHandler baubleInv = (net.neoforged.neoforge.items.IItemHandler) baubleHandler;
-                                for (int i = 0; i < baubleInv.getSlots(); i++) {
-                                    ItemStack stack = baubleInv.getStackInSlot(i);
-                                    if (stack.isEmpty()) continue;
-                                    String itemName = stack.getItem().getClass().getSimpleName();
-                                    if (itemName.contains("HealthCertificate") || stack.getItem() instanceof com.icewolf.maidrestaurant.business.item.HealthCertificateItem) {
-                                        healthCertCount++;
-                                        if (com.icewolf.maidrestaurant.business.item.HealthCertificateItem.hasMachine(stack)) {
-                                            BlockPos machinePos = com.icewolf.maidrestaurant.business.item.HealthCertificateItem.getMachinePos(stack);
-                                            if (machinePos != null) {
-                                                foundMachine = machinePos;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } catch (Throwable reflectErr) {
-                            // 反射失败，忽略
-                        }
-                    }
-                } catch (Throwable t) {
-                    MaidRestaurantBusiness.LOGGER.error("检查女仆 {} 饰品栏时异常: {}", maidName, t.toString());
-                }
-                
-                
-                if (foundMachine != null) {
-                    // 女仆饰品栏中有健康证，建立绑定
-                    if (!isMaidBoundToMachine(maidUUID, foundMachine)) {
-                        bindMaidToMachine(maidUUID, foundMachine, "health_certificate");
-                    }
-                } else {
-                    // 女仆饰品栏中没有健康证，解除健康证来源的绑定
-                    String source = maidBindingSources.get(maidUUID);
-                    if ("health_certificate".equals(source)) {
-                        unbindMaid(maidUUID, "health_certificate");
-                    }
-                }
-            }
-        } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("维护饰品栏绑定关系时异常", t);
-        }
+        return working < maxWorkers;
     }
     
     /**
@@ -735,9 +547,8 @@ public class MaidUtils {
     public static int checkAndResetIdleStuckMaids(ServerLevel level) {
         int resetCount = 0;
         try {
-            // 使用TaskManager的缓存女仆列表，避免无限大AABB搜索导致多人服务器性能问题
-            // （无限AABB会被Sable等性能模组拦截并刷错误日志，且本身返回0个女仆）
-            List<EntityMaid> allMaids = TaskManager.getInstance().getCachedMaids(level);
+            // 当前维度全部已加载女仆快照：不能用 getCachedMaids（没激活打单机时为空、范围外漏人）
+            List<EntityMaid> allMaids = getLoadedMaids(level);
             long now = level.getGameTime();
 
             for (EntityMaid maid : allMaids) {
@@ -746,6 +557,8 @@ public class MaidUtils {
 
                 // 检测1：被标记为不忙碌，但大脑残留行走/路径记忆
                 if (!isOccupied(maid)) {
+                    // 分类切换时清掉另一类计时，保证这一类的 200 tick 宽限连续
+                    ghostSuspectSince.remove(maidUUID);
                     if (isMaidBusy(maid) && !isMaidActuallyWorking(maid, level)) {
                         Long first = idleSuspectSince.get(maidUUID);
                         if (first == null) {
@@ -769,6 +582,8 @@ public class MaidUtils {
                 }
 
                 // 检测2：被标记为忙碌，但查不到任何在制任务/烹饪/导航信号（任务异常结束）
+                // 分类切换时清掉另一类计时，保证这一类的 200 tick 宽限连续
+                idleSuspectSince.remove(maidUUID);
                 if (!isMaidActuallyWorking(maid, level)) {
                     Long first = ghostSuspectSince.get(maidUUID);
                     if (first == null) {
@@ -781,15 +596,13 @@ public class MaidUtils {
                                 maid.getName().getString(), now - first);
                         }
                         setOccupied(maid, false);
-                        // 同时调用TaskSafetyUtils彻底重置女仆状态
+                        // 彻底重置女仆状态（含清流程标记）。同类内的重载直接调用，不再反射自己工程的类。
                         try {
-                            Class<?> safetyUtils = Class.forName("com.icewolf.maidrestaurant.business.core.TaskSafetyUtils");
-                            java.lang.reflect.Method resetMethod = safetyUtils.getMethod("resetMaidState", EntityMaid.class);
-                            resetMethod.invoke(null, maid);
+                            resetMaidState(level, maid);
                         } catch (Throwable t) {
                             if (com.icewolf.maidrestaurant.business.util.LogThrottle.allow(
                                     "ghost_selfheal_reset_fail:" + maidUUID, now)) {
-                                MaidRestaurantBusiness.LOGGER.warn("女仆幽灵忙碌自愈: 调用TaskSafetyUtils.resetMaidState失败", t);
+                                MaidRestaurantBusiness.LOGGER.warn("女仆幽灵忙碌自愈: resetMaidState 失败", t);
                             }
                         }
                         ghostSuspectSince.remove(maidUUID);
@@ -831,9 +644,9 @@ public class MaidUtils {
                 return true;
             }
         } catch (Throwable t) {}
-        // 4. 女仆餐厅烹饪请求（peek 类型 0 = CookRequest）
+        // 4. 女仆餐厅请求总线：该女仆是否还认领着送餐/烹饪请求（0.5.x）
         try {
-            if (com.mastermarisa.maid_restaurant.utils.RequestManager.peek(maid, 0) != null) return true;
+            if (MaidRestaurantCompat.hasRequests(level, maid)) return true;
         } catch (Throwable t) {}
         // 5. 骑乘 / 坐在厨凳上
         try {
@@ -843,17 +656,10 @@ public class MaidUtils {
         try {
             if (maid.getNavigation().isInProgress()) return true;
         } catch (Throwable t) {}
-        // 7a. 女仆餐厅烹饪大脑信号：目标厨具位 / 餐椅位（均为 DeferredHolder，需 .get()）
+        // 7. 女仆餐厅目标相位：有 TARGET_POS / TARGET_TYPE 说明正在走本体任务链
         try {
             if (maid.getBrain().hasMemoryValue(com.mastermarisa.maid_restaurant.init.ModEntities.TARGET_POS.get())
-                || maid.getBrain().hasMemoryValue(com.mastermarisa.maid_restaurant.init.ModEntities.CHAIR_POS.get())) {
-                return true;
-            }
-        } catch (Throwable t) {}
-        // 7b. 烹饪状态机处于 COOK
-        try {
-            if (com.mastermarisa.maid_restaurant.utils.MaidStateManager.cookState(maid, level)
-                    == com.mastermarisa.maid_restaurant.utils.MaidStateManager.CookState.COOK) {
+                || maid.getBrain().hasMemoryValue(com.mastermarisa.maid_restaurant.init.ModEntities.TARGET_TYPE.get())) {
                 return true;
             }
         } catch (Throwable t) {}
@@ -915,9 +721,35 @@ public class MaidUtils {
             if (!MaidUtils.isWithinMaidRange(m, center)) {
                 continue;
             }
-            if (MaidUtils.isMaidBusy(m) || taskUid != null && !taskUid.equals(MaidUtils.getTaskUid(m)) || !((dist = (dx = MaidUtils.getX((Entity)m) - ((double)center.getX() + 0.5)) * dx + (dy = MaidUtils.getY((Entity)m) - (double)center.getY()) * dy + (dz = MaidUtils.getZ((Entity)m) - ((double)center.getZ() + 0.5)) * dz) < minDist)) continue;
+            if (MaidUtils.isMaidBusy(m) || !taskMatches(taskUid, MaidUtils.getTaskUid(m)) || !((dist = (dx = MaidUtils.getX((Entity)m) - ((double)center.getX() + 0.5)) * dx + (dy = MaidUtils.getY((Entity)m) - (double)center.getY()) * dy + (dz = MaidUtils.getZ((Entity)m) - ((double)center.getZ() + 0.5)) * dz) < minDist)) continue;
             minDist = dist;
             nearest = m;
+        }
+        return nearest;
+    }
+
+    /**
+     * 与 {@link #findMaid} 同口径，但额外要求该女仆“属于这台打单机的餐厅”（见 {@link RestaurantOwner}）。
+     * 用于“没有绑定女仆 → 自动分配”的那条回退路径，避免不同店名的女仆互相串门干活。
+     */
+    public static EntityMaid findMaidForRestaurant(ServerLevel level, BlockPos center, int range,
+                                                   String taskUid, BlockPos machinePos) {
+        List<EntityMaid> maids = (List<EntityMaid>) level.getEntitiesOfClass(EntityMaid.class, new AABB(center).inflate(range));
+        EntityMaid nearest = null;
+        double minDist = Double.MAX_VALUE;
+        for (EntityMaid m : maids) {
+            if (TaskManager.getInstance().hasMaidTask(m.getUUID())) continue;
+            if (!MaidUtils.isWithinMaidRange(m, center)) continue;
+            if (!taskMatches(taskUid, MaidUtils.getTaskUid(m))) continue;
+            if (!RestaurantOwner.canServe(level, m, machinePos)) continue;
+            double dx = MaidUtils.getX(m) - ((double) center.getX() + 0.5);
+            double dy = MaidUtils.getY(m) - (double) center.getY();
+            double dz = MaidUtils.getZ(m) - ((double) center.getZ() + 0.5);
+            double dist = dx * dx + dy * dy + dz * dz;
+            if (dist < minDist) {
+                minDist = dist;
+                nearest = m;
+            }
         }
         return nearest;
     }
@@ -931,194 +763,72 @@ public class MaidUtils {
     }
     
     /**
-     * 查找绑定到指定打单机的侍者女仆
-     * 如果没有绑定女仆，返回null（由调用方决定是否回退到自动分配）
-     * 使用UUID查找女仆，避免getEntitiesOfClass在多模组环境中找不到女仆的问题
+     * 找一位可以为这台打单机工作的侍者。
+     *
+     * <p>归属完全由执照决定（{@link RestaurantOwner} 白名单）：没有执照、执照没写店名、
+     * 店名与打单机不一致的女仆一律不参与，不再有“健康证/公示栏绑定”那一层。
      */
     public static EntityMaid findBoundWaiterMaid(ServerLevel level, BlockPos center, int range, BlockPos machinePos) {
-        if (machinePos == null) return null;
-        
-        // 方式1：从maidBindings中获取绑定到该打单机的所有女仆UUID，用UUID查找
-        EntityMaid nearest = null;
-        double minDist = Double.MAX_VALUE;
-        int boundCount = 0;
-        int foundByUuid = 0;
-        int inRange = 0;
-        int isWaiter = 0;
-        int isFree = 0;
-        
-        for (Map.Entry<UUID, BlockPos> entry : maidBindings.entrySet()) {
-            if (entry.getValue() == null || !entry.getValue().equals(machinePos)) continue;
-            boundCount++;
-            UUID maidUUID = entry.getKey();
-            
-            // 用UUID在所有维度查找女仆
-            Entity maidEntity = null;
-            for (ServerLevel lvl : level.getServer().getAllLevels()) {
-                maidEntity = lvl.getEntity(maidUUID);
-                if (maidEntity != null) break;
-            }
-            if (maidEntity == null || !(maidEntity instanceof EntityMaid)) continue;
-            foundByUuid++;
-            
-            EntityMaid m = (EntityMaid) maidEntity;
-            // 检查是否在范围内
-            double dx = MaidUtils.getX((Entity)m) - ((double)center.getX() + 0.5);
-            double dy = MaidUtils.getY((Entity)m) - ((double)center.getY());
-            double dz = MaidUtils.getZ((Entity)m) - ((double)center.getZ() + 0.5);
-            double dist = dx * dx + dy * dy + dz * dz;
-            if (dist > (double)range * range) continue;
-            inRange++;
-            
-            // 检查是否是侍者职业
-            if (!TASK_WAITER.equals(MaidUtils.getTaskUid(m))) continue;
-            isWaiter++;
-            
-            // 半径同源：目标必须在该女仆工作半径内
-            if (!MaidUtils.isWithinMaidRange(m, center)) {
-                continue;
-            }
-            
-            // 检查是否忙碌
-            if (MaidUtils.isMaidBusy(m)) continue;
-            if (TaskManager.getInstance().hasMaidTask(m.getUUID())) continue;
-            isFree++;
-            
-            if (dist < minDist) {
-                minDist = dist;
-                nearest = m;
-            }
-        }
-        
-        // 方式2：如果UUID查找失败，回退到getEntitiesOfClass（兼容旧绑定）
-        if (nearest == null) {
-            List<EntityMaid> maids = (List)level.getEntitiesOfClass(EntityMaid.class, new AABB(center).inflate((double)range));
-            for (EntityMaid m : maids) {
-                if (MaidUtils.isMaidBusy(m)) continue;
-                if (TaskManager.getInstance().hasMaidTask(m.getUUID())) continue;
-                if (!TASK_WAITER.equals(MaidUtils.getTaskUid(m))) continue;
-                if (!isMaidBoundToMachine(m.getUUID(), machinePos)) continue;
-                if (!MaidUtils.isWithinMaidRange(m, center)) {
-                    continue;
-                }
-                double dx = MaidUtils.getX((Entity)m) - ((double)center.getX() + 0.5);
-                double dy = MaidUtils.getY((Entity)m) - ((double)center.getY());
-                double dz = MaidUtils.getZ((Entity)m) - ((double)center.getZ() + 0.5);
-                double dist = dx * dx + dy * dy + dz * dz;
-                if (dist < minDist) {
-                    minDist = dist;
-                    nearest = m;
-                }
-            }
-        }
-        
-        if (nearest == null) {
-        } else {
-        }
-        
-        return nearest;
+        return findScopedMaid(level, center, range, machinePos, TASK_WAITER);
     }
-    
+
     /**
-     * 查找绑定到指定打单机的厨师女仆
-     * 使用UUID查找女仆，避免getEntitiesOfClass在多模组环境中找不到女仆的问题
+     * 找一位可以为这台打单机工作的厨师；判定口径与 {@link #findBoundWaiterMaid} 完全一致。
      */
     public static EntityMaid findBoundCookMaid(ServerLevel level, BlockPos center, int range, BlockPos machinePos) {
-        if (machinePos == null) return null;
-        
-        // 方式1：从maidBindings中获取绑定到该打单机的所有女仆UUID，用UUID查找
+        return findScopedMaid(level, center, range, machinePos, TASK_COOK);
+    }
+
+    /**
+     * 「本店 + 指定职业 + 范围内 + 不忙 + 工作半径覆盖目标」的最近女仆。
+     * 方法名里的 bound 是历史命名，含义已改为「执照绑定」。
+     */
+    private static EntityMaid findScopedMaid(ServerLevel level, BlockPos center, int range,
+                                             BlockPos machinePos, String taskUid) {
+        if (center == null) {
+            return null;
+        }
+        // 归属未知时（调用方没拿到操作台→打单机映射）就近取一台已激活打单机；
+        // 仍然要求店名可判定，取不到就打单机侧拒绝——不会退回到“随便找个人”。
+        if (machinePos == null) {
+            machinePos = OrderBridge.nearestActivatedMachine(level, center, 24.0 * 24.0);
+        }
+        if (machinePos == null) {
+            return null;
+        }
+        List<EntityMaid> maids = (List<EntityMaid>) level.getEntitiesOfClass(EntityMaid.class, new AABB(center).inflate((double) range));
         EntityMaid nearest = null;
         double minDist = Double.MAX_VALUE;
-        int boundCount = 0;
-        int foundByUuid = 0;
-        int inRange = 0;
-        int isCook = 0;
-        int isFree = 0;
-        
-        for (Map.Entry<UUID, BlockPos> entry : maidBindings.entrySet()) {
-            if (entry.getValue() == null || !entry.getValue().equals(machinePos)) continue;
-            boundCount++;
-            UUID maidUUID = entry.getKey();
-            
-            // 用UUID在所有维度查找女仆
-            Entity maidEntity = null;
-            for (ServerLevel lvl : level.getServer().getAllLevels()) {
-                maidEntity = lvl.getEntity(maidUUID);
-                if (maidEntity != null) break;
-            }
-            if (maidEntity == null || !(maidEntity instanceof EntityMaid)) continue;
-            foundByUuid++;
-            
-            EntityMaid m = (EntityMaid) maidEntity;
-            // 检查是否在范围内
-            double dx = MaidUtils.getX((Entity)m) - ((double)center.getX() + 0.5);
-            double dy = MaidUtils.getY((Entity)m) - ((double)center.getY());
-            double dz = MaidUtils.getZ((Entity)m) - ((double)center.getZ() + 0.5);
-            double dist = dx * dx + dy * dy + dz * dz;
-            if (dist > (double)range * range) continue;
-            inRange++;
-            
-            // 检查是否是厨师职业
-            if (!TASK_COOK.equals(MaidUtils.getTaskUid(m))) continue;
-            isCook++;
-            
+        for (EntityMaid m : maids) {
+            if (m == null || !m.isAlive()) continue;
+            if (!taskMatches(taskUid, MaidUtils.getTaskUid(m))) continue;
+            // 店名闸门：执照店名必须与打单机一致（缺执照/缺店名一律不派）
+            if (!RestaurantOwner.canServe(level, m, machinePos)) continue;
             // 半径同源：目标必须在该女仆工作半径内
-            if (!MaidUtils.isWithinMaidRange(m, center)) {
-                continue;
-            }
-            
-            // 检查是否忙碌
-            if (MaidUtils.isMaidBusy(m)) continue;
+            if (!MaidUtils.isWithinMaidRange(m, center)) continue;
+            // 只看我们自己的占用标记与 TaskManager 账本：
+            // 不能用 isMaidBusy——车万女仆的大脑几乎时刻持有 WALK_TARGET/PATH（闲逛、本体侍者任务都会写），
+            // 一旦把它算成忙碌，所有侍者/厨师候选都会被过滤掉，表现为“整店没人干活”。
+            if (MaidUtils.isOccupied(m)) continue;
             if (TaskManager.getInstance().hasMaidTask(m.getUUID())) continue;
-            isFree++;
-            
+            double dx = MaidUtils.getX((Entity) m) - ((double) center.getX() + 0.5);
+            double dy = MaidUtils.getY((Entity) m) - (double) center.getY();
+            double dz = MaidUtils.getZ((Entity) m) - ((double) center.getZ() + 0.5);
+            double dist = dx * dx + dy * dy + dz * dz;
             if (dist < minDist) {
                 minDist = dist;
                 nearest = m;
             }
         }
-        
-        // 方式2：如果UUID查找失败，回退到getEntitiesOfClass（兼容旧绑定）
-        if (nearest == null) {
-            List<EntityMaid> maids = (List)level.getEntitiesOfClass(EntityMaid.class, new AABB(center).inflate((double)range));
-            for (EntityMaid m : maids) {
-                if (MaidUtils.isMaidBusy(m)) continue;
-                if (TaskManager.getInstance().hasMaidTask(m.getUUID())) continue;
-                if (!TASK_COOK.equals(MaidUtils.getTaskUid(m))) continue;
-                if (!isMaidBoundToMachine(m.getUUID(), machinePos)) continue;
-                if (!MaidUtils.isWithinMaidRange(m, center)) {
-                    continue;
-                }
-                double dx = MaidUtils.getX((Entity)m) - ((double)center.getX() + 0.5);
-                double dy = MaidUtils.getY((Entity)m) - ((double)center.getY());
-                double dz = MaidUtils.getZ((Entity)m) - ((double)center.getZ() + 0.5);
-                double dist = dx * dx + dy * dy + dz * dz;
-                if (dist < minDist) {
-                    minDist = dist;
-                    nearest = m;
-                }
-            }
-        }
-        
-        if (nearest == null) {
-        } else {
-        }
-        
         return nearest;
     }
-    
+
     /**
      * 智能查找女仆：如果有绑定到该打单机的女仆，只找绑定的；否则回退到自动分配（找最近的空闲女仆）
      */
+    /** 侍者候选：只在本店（执照店名一致）里挑，没有就是没有。 */
     public static EntityMaid findWaiterMaidSmart(ServerLevel level, BlockPos center, int range, BlockPos machinePos) {
-        if (machinePos != null && getWorkerCountForMachine(machinePos) > 0) {
-            EntityMaid bound = findBoundWaiterMaid(level, center, range, machinePos);
-            if (bound != null) return bound;
-            // 有绑定女仆但都在忙碌，返回null（不回退到非绑定女仆）
-            return null;
-        }
-        // 没有绑定女仆，回退到自动分配
-        return findWaiterMaid(level, center, range);
+        return findBoundWaiterMaid(level, center, range, machinePos);
     }
 
     /**
@@ -1130,13 +840,16 @@ public class MaidUtils {
     public static EntityMaid pickSmartWaiterAmong(ServerLevel level, List<EntityMaid> candidates,
             BlockPos counterPos, BlockPos endPos, int range, BlockPos machinePos) {
         if (candidates == null || candidates.isEmpty() || counterPos == null) return null;
+        if (machinePos == null) {
+            machinePos = OrderBridge.nearestActivatedMachine(level, counterPos, 24.0 * 24.0);
+        }
+        if (machinePos == null) return null;
         EntityMaid nearest = null;
         double minDist = Double.MAX_VALUE;
-        boolean boundEnabled = machinePos != null && getWorkerCountForMachine(machinePos) > 0;
         for (EntityMaid m : candidates) {
-            if (!TASK_WAITER.equals(getTaskUid(m))) continue;
-            // 绑定口径：有绑定员工时只选绑定到该打单机的
-            if (boundEnabled && !isMaidBoundToMachine(m.getUUID(), machinePos)) continue;
+            if (!taskMatches(TASK_WAITER, getTaskUid(m))) continue;
+            // 店名闸门：不同餐厅的女仆不参与本店派单
+            if (!RestaurantOwner.canServe(level, m, machinePos)) continue;
             double dx = getX((Entity) m) - (counterPos.getX() + 0.5);
             double dy = getY((Entity) m) - counterPos.getY();
             double dz = getZ((Entity) m) - (counterPos.getZ() + 0.5);
@@ -1156,13 +869,9 @@ public class MaidUtils {
         return nearest;
     }
 
+    /** 厨师候选：只在本店（执照店名一致）里挑，没有就是没有。 */
     public static EntityMaid findCookMaidSmart(ServerLevel level, BlockPos center, int range, BlockPos machinePos) {
-        if (machinePos != null && getWorkerCountForMachine(machinePos) > 0) {
-            EntityMaid bound = findBoundCookMaid(level, center, range, machinePos);
-            if (bound != null) return bound;
-            return null;
-        }
-        return findCookMaid(level, center, range);
+        return findBoundCookMaid(level, center, range, machinePos);
     }
 
     public static int countItem(IItemHandler inv, ResourceLocation itemId) {

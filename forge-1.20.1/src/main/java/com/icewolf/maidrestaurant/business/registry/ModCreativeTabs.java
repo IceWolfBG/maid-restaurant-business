@@ -20,8 +20,6 @@ public class ModCreativeTabs {
                 .icon(() -> new ItemStack(ModItems.RESTAURANT_MENU.get()))
                 .title(Component.translatable("itemGroup.maid_restaurant_business"))
                 .displayItems((parameters, output) -> {
-                    output.accept(ModItems.HEALTH_CERTIFICATE.get());
-                    output.accept(ModItems.PUBLIC_NOTICE_BOARD.get());
                     output.accept(ModItems.SCHEDULE_BOARD.get());
                     output.accept(ModItems.JIUHU_STATION.get());
                     output.accept(ModItems.ORDER_CLIP.get());

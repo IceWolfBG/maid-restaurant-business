@@ -46,9 +46,8 @@ public class GameplayConfig {
                 .defineInRange("acceptDelay", 200, 0, 1200);
         MIN_PLATES_TO_WASH = BUILDER
                 .comment(
-                        "自动洗碗的脏盘子数量上限阈值（1-10，默认10）。",
-                        "实际洗碗阈值以排班表设定为准（排班表默认3）；本配置作为上限，",
-                        "排班表阈值不超过该值时按排班表生效，因此默认给到10，避免玩家调高排班表后仍被旧默认值3卡住。")
+                        "自动洗碗的兜底阈值（1-10，默认10）：只在排班表没有设置阈值（≤0）时使用。",
+                        "排班表设了阈值就以排班表为准，本项不会再把它压回上限。")
                 .defineInRange("minPlatesToWash", 10, 1, 10);
         FAVORABILITY_BONUS = BUILDER
                 .comment("女仆好感度每级的收益加成比例（0-1.0，默认0.1=10%，0级无加成，1级+10%，2级+20%，3级+30%）")

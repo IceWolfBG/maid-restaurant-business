@@ -103,7 +103,7 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
         if (this.autoEnabled && this.level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
             ActivationCache.activate(serverLevel, machinePos);
             // 即时触发激活通知，不需要等待10秒检测
-            notifyActivationIfChanged(serverLevel, machinePos, true);
+            com.icewolf.maidrestaurant.business.core.OrderBridge.notifyActivation(serverLevel, machinePos, true);
         }
     }
 
@@ -161,28 +161,8 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
             }
             // 状态变化时即时触发通知
             if (oldValue != v) {
-                notifyActivationIfChanged(serverLevel, this.boundMachinePos, v);
+                com.icewolf.maidrestaurant.business.core.OrderBridge.notifyActivation(serverLevel, this.boundMachinePos, v);
             }
-        }
-    }
-
-    // 即时触发激活状态变化通知（避免等待10秒检测）
-    private void notifyActivationIfChanged(net.minecraft.server.level.ServerLevel level, BlockPos machinePos, boolean activated) {
-        try {
-            var manager = com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.getManager();
-            if (manager == null) {
-                return;
-            }
-            boolean wasActive = manager.getActivatedMachines().contains(machinePos);
-            if (activated && !wasActive) {
-                com.icewolf.maidrestaurant.business.core.OrderBridge.notifyActivation(level, machinePos, true);
-                manager.getActivatedMachines().add(machinePos);
-            } else if (!activated && wasActive) {
-                com.icewolf.maidrestaurant.business.core.OrderBridge.notifyActivation(level, machinePos, false);
-                manager.getActivatedMachines().remove(machinePos);
-            }
-        } catch (Exception e) {
-            // 静默处理，避免刷屏
         }
     }
     
@@ -402,8 +382,8 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
         if (this.hasBoundMachine && this.boundMachinePos != null && this.autoEnabled
                 && this.level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
             ActivationCache.deactivate(serverLevel, this.boundMachinePos);
-            // 即时触发停用通知
-            notifyActivationIfChanged(serverLevel, this.boundMachinePos, false);
+            // 即时触发停用通知（对比账本在 OrderBridge 内部按维度维护）
+            com.icewolf.maidrestaurant.business.core.OrderBridge.notifyActivation(serverLevel, this.boundMachinePos, false);
         }
     }
 

@@ -24,6 +24,22 @@ public class OrderClipBlockEntity extends BlockEntity {
         super(ModBlockEntities.ORDER_CLIP.get(), pos, state);
     }
 
+    @Override
+    public void onLoad() {
+        super.onLoad();
+        if (this.level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+            com.icewolf.maidrestaurant.business.core.ClipIndex.register(serverLevel, this.worldPosition);
+        }
+    }
+
+    @Override
+    public void setRemoved() {
+        if (this.level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+            com.icewolf.maidrestaurant.business.core.ClipIndex.unregister(serverLevel, this.worldPosition);
+        }
+        super.setRemoved();
+    }
+
     public boolean isEmpty() {
         return this.order.isEmpty();
     }

@@ -20,7 +20,6 @@ public final class RuntimeState {
     public static void onServerStarting() {
         // 1) 核心单例整体丢弃：懒汉加载会在新服务端首次访问时以全新状态重建（时间戳/任务/缓存归零）
         TaskManager.resetInstance();
-        CookingDeviceStatsManager.resetInstance();
         // 2) 各 Bridge / 工具的流程任务与强运行时状态
         CookingBridge.clearRuntimeState();
         DishwashingBridge.clearRuntimeState();
@@ -28,8 +27,8 @@ public final class RuntimeState {
         RestockBridge.clearRuntimeState();
         OrderFetchBridge.clearRuntimeState();
         OrderBridge.clearRuntimeState();
+        RestaurantOwner.clearRuntimeState();
         MaidUtils.clearRuntimeState();
-        TaskSafetyUtils.clearRuntimeState();
         // 3) 区块级方块实体索引按 ServerLevel 分桶，旧世界整体清空，新区块加载时重建
         WorldScanner.clearAll();
     }

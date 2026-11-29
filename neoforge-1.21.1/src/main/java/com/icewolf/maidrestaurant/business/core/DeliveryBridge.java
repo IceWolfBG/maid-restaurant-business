@@ -12,8 +12,7 @@ import com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.core.CustomerCompat;
-import com.mastermarisa.maid_restaurant.maid.TaskWaiter;
-import com.mastermarisa.maid_restaurant.utils.BehaviorUtils;
+import com.mastermarisa.maid_restaurant.maid.task.TaskWaiter;
 import com.mojang.authlib.GameProfile;
 import java.lang.reflect.Method;
 import java.util.List;
@@ -74,20 +73,9 @@ public class DeliveryBridge {
         }
     }
 
-    private static int debugTickCounter = 0;
-
     private static void tickMaidDelivery(ServerLevel level, BusinessManager manager) {
-        debugTickCounter++;
         // 使用TaskManager的中心化检索缓存，避免重复获取所有女仆
         List<EntityMaid> allMaids = TaskManager.getInstance().getCachedMaids(level);
-        
-        // 每100tick打印一次调试信息
-        if (debugTickCounter % 100 == 0) {
-            int waiterCount = 0;
-            for (EntityMaid maid : allMaids) {
-                if (isWaiterMaid(maid)) waiterCount++;
-            }
-        }
 
         // 1. 处理正在送餐的女仆
         for (EntityMaid maid : allMaids) {
@@ -185,7 +173,7 @@ public class DeliveryBridge {
     private static EntityMaid pickDeliveryWaiter(ServerLevel level, BlockPos counterPos, BusinessManager manager,
             java.util.List<EntityMaid> idleWaiters, boolean isTakeout) {
         if (idleWaiters.isEmpty()) return null;
-        BlockPos machinePos = manager.getCounterToMachine().get(counterPos);
+        BlockPos machinePos = manager.getCounterToMachine(level).get(counterPos);
         BlockPos endPos = resolveDeliveryEnd(level, counterPos, isTakeout);
         // 遍历本轮空闲侍者：操作台永远校验、终点解析到才校验，避免"先选一个再判"漏掉可覆盖终点的人
         return MaidUtils.pickSmartWaiterAmong(level, idleWaiters, counterPos, endPos, 24, machinePos);
@@ -232,13 +220,10 @@ public class DeliveryBridge {
         // 直接复用操作台归属的打单机（counterToMachine 按水平24/垂直±8建立，与打包同源），
         // 不再用三维8格独立扫描，避免操作台落在8~24格时打包正常、配送却被误拦。
         // 无归属或归属机器未激活时本轮不派，下周期(20tick≈1s)归属重建后自动重试。
-        BlockPos machinePos = manager.getCounterToMachine().get(counterPos);
+        BlockPos machinePos = manager.getCounterToMachine(level).get(counterPos);
         if (machinePos == null || !OrderBridge.isActivated(level, machinePos)) return false;
         if (!ProgressionManager.isDeliveryUnlocked(level, machinePos)) return false;
         if (!MaidUtils.isScheduleBoardEnabled(level, machinePos, MaidUtils.SCHED_AUTO_DELIVERY)) return false;
-
-        int boundCount = MaidUtils.getWorkerCountForMachine(machinePos);
-        if (boundCount > 0 && !MaidUtils.isMaidBoundToMachine(maid.getUUID(), machinePos)) return false;
 
         if (!MaidUtils.canAcceptWorker(level, machinePos)) return false;
 
@@ -300,10 +285,6 @@ public class DeliveryBridge {
 
         // TaskManager心跳更新
         TaskManager.getInstance().heartbeat(maid.getUUID(), manager.getTickCounter());
-
-        // 详细调试日志：每20tick输出一次女仆状态
-        if (maid.tickCount % 20 == 0) {
-        }
 
         // 目标消失检测：操作台是否还存在
         if (!(level.getBlockEntity(counterPos) instanceof TakeoutBoxBlockEntity)) {
@@ -402,9 +383,6 @@ public class DeliveryBridge {
             BlockPos customerPos = customer.blockPosition();
             BlockPos targetPos = findSafeDeliveryPos(level, customerPos);
             double dist = maid.distanceToSqr(targetPos.getX() + 0.5, targetPos.getY(), targetPos.getZ() + 0.5);
-            // 详细调试日志：每20tick输出一次
-            if (maid.tickCount % 20 == 0) {
-            }
             if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST * 2.25) {
                 deliverToCustomer(level, maid, customer, counterPos, manager);
             } else {
@@ -435,11 +413,10 @@ public class DeliveryBridge {
             double dist = maid.distanceToSqr(stationPos.getX() + 0.5, stationPos.getY(), stationPos.getZ() + 0.5);
             if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
                 // 到达速递站，放入外卖袋
-                BlockPos machinePos = manager.getCounterToMachine().get(counterPos);
+                BlockPos machinePos = manager.getCounterToMachine(level).get(counterPos);
                 boolean success = deliverToStation(level, maid, station, machinePos);
                 if (success) {
-                    manager.getActiveOrders().remove(counterPos);
-                    manager.getCounterToMachine().remove(counterPos);
+                    manager.getCounterToMachine(level).remove(counterPos);
                     finishDelivery(maid, true);
                 } else {
                     MaidRestaurantBusiness.LOGGER.warn("放入速递站失败，结束任务");
@@ -475,16 +452,18 @@ public class DeliveryBridge {
                 boolean ok = PlayerOrderManager.placePackageAt(level, pkg, target);
                 if (ok) {
                     // 玩家订单不经过速递站，送达成功后在此补一次包装货架补皮革检查（与普通外卖放入速递站等价）
-                    BlockPos machinePos = manager.getCounterToMachine().get(counterPos);
-                    manager.getActiveOrders().remove(counterPos);
-                    manager.getCounterToMachine().remove(counterPos);
+                    BlockPos machinePos = manager.getCounterToMachine(level).get(counterPos);
+                    manager.getCounterToMachine(level).remove(counterPos);
                     finishDelivery(maid, true);
                     try {
                         if (machinePos != null) RestockBridge.requestCheck(level, machinePos);
                     } catch (Throwable t) {}
                 } else {
-                    // 送餐点被占 / 容器满：半退结算，失效包裹掉落到世界由玩家拾取
-                    PlayerOrderManager.handleDeliveryFailure(level, pkg, maid);
+                    // 上一单外卖袋没拿、送餐点被它挡住：不算送达失败。包裹还是原来那一个，
+                    // 没超时也没消失，托管保持有效，掉在女仆脚边供玩家拾取后正常拆包。
+                    // 只有容器满/找不到送餐点等真失败才半退并作废。
+                    boolean blockedByOldPackage = PlayerOrderManager.isBlockedByUncollectedPackage(level, target);
+                    PlayerOrderManager.handleDeliveryFailure(level, pkg, maid, !blockedByOldPackage);
                     finishDelivery(maid, false);
                 }
             } else {
@@ -567,8 +546,7 @@ public class DeliveryBridge {
         InteractionResult result = TakeoutBagItem.trySubmitDineInFromEntityUse((ServerLevel) level, (Player) deliverPlayer, (ItemStack) plateStack.copy(), (Entity) customer);
         if (result.consumesAction()) {
             inv.extractItem(plateSlot, 1, false);
-            manager.getActiveOrders().remove(counterPos);
-            manager.getCounterToMachine().remove(counterPos);
+            manager.getCounterToMachine(level).remove(counterPos);
             // 好感度收益加成
             applyFavorabilityBonus(level, maid, plateStack, deliverPlayer);
             // 显示送餐完成气泡
@@ -588,8 +566,7 @@ public class DeliveryBridge {
                         completeDelivery.setAccessible(true);
                         completeDelivery.invoke(null, level, deliverPlayer, plateStack, nbt, (Entity) customer);
                         inv.extractItem(plateSlot, 1, false);
-                        manager.getActiveOrders().remove(counterPos);
-                        manager.getCounterToMachine().remove(counterPos);
+                        manager.getCounterToMachine(level).remove(counterPos);
                         // 好感度收益加成
                         applyFavorabilityBonus(level, maid, plateStack, deliverPlayer);
                         // 显示送餐完成气泡
@@ -602,8 +579,7 @@ public class DeliveryBridge {
                         MaidRestaurantBusiness.LOGGER.warn("送餐: 无法找到completeDelivery方法，手动发放收益");
                         manuallyGiveReward(level, deliverPlayer, plateStack, nbt);
                         inv.extractItem(plateSlot, 1, false);
-                        manager.getActiveOrders().remove(counterPos);
-                        manager.getCounterToMachine().remove(counterPos);
+                        manager.getCounterToMachine(level).remove(counterPos);
                         // 好感度收益加成
                         applyFavorabilityBonus(level, maid, plateStack, deliverPlayer);
                         finishDelivery(maid, true);
@@ -621,8 +597,7 @@ public class DeliveryBridge {
                         MaidRestaurantBusiness.LOGGER.warn("送餐: 反射失败，手动发放收益");
                         manuallyGiveReward(level, deliverPlayer, plateStack, nbt);
                         inv.extractItem(plateSlot, 1, false);
-                        manager.getActiveOrders().remove(counterPos);
-                        manager.getCounterToMachine().remove(counterPos);
+                        manager.getCounterToMachine(level).remove(counterPos);
                         // 好感度收益加成
                         applyFavorabilityBonus(level, maid, plateStack, deliverPlayer);
                     }
@@ -688,7 +663,7 @@ public class DeliveryBridge {
         }
         
         // 防卡死：强制重置女仆状态（确保不会因为任务失败而卡住）
-        TaskSafetyUtils.resetMaidState(maid);
+        MaidUtils.resetMaidState(maid);
         
         // 验证状态是否已清除
     }
@@ -904,14 +879,9 @@ public class DeliveryBridge {
         BlockPos nearest = null;
         double nearestDist = Double.MAX_VALUE;
 
-        if (debugTickCounter % 100 == 0) {
-        }
-
         // 先尝试使用TaskManager的中心化检索缓存
         List<BlockPos> countersWithPlates = TaskManager.getInstance().getCachedCountersWithPlates(level);
         if (countersWithPlates != null && !countersWithPlates.isEmpty()) {
-            if (debugTickCounter % 100 == 0) {
-            }
             for (BlockPos counterPos : countersWithPlates) {
                 double dist = counterPos.distSqr((Vec3i) maidPos);
                 if (dist > 256.0) continue; // 16格范围内

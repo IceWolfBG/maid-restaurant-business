@@ -1,5 +1,6 @@
 package com.icewolf.maidrestaurant.business.core;
 
+import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.InteractionResult;
@@ -35,6 +36,7 @@ public class PlayerPackageInteractHandler {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onRightClickBlock(PlayerInteractEvent.RightClickBlock event) {
+        // 非潜行的手持餐盘放置由 DineInPlateHandler 接管（堂食相关的交互集中在那一个类里）
         if (tryUnpack(event)) {
             event.setCanceled(true);
             event.setCancellationResult(InteractionResult.SUCCESS);
@@ -54,6 +56,12 @@ public class PlayerPackageInteractHandler {
      * 返回 true 表示应取消原始交互（含进食），客户端仅拦截、不执行拆包。
      */
     private static boolean tryUnpack(PlayerInteractEvent event) {
+        // 玩家订单本身也带 PlayerPackage 标记；等单侍者交单时不能先被当成包裹拆掉结算。
+        if (event instanceof PlayerInteractEvent.EntityInteract ei
+                && ei.getTarget() instanceof EntityMaid maid
+                && maid.getPersistentData().contains("BusinessBellMachine")) {
+            return false;
+        }
         Player player = event.getEntity();
         ItemStack stack = event.getItemStack();
         if (stack.isEmpty()) return false;
@@ -62,7 +70,12 @@ public class PlayerPackageInteractHandler {
         if (!isPkg) return false;
         if (!player.isShiftKeyDown()) return false;
         if (!player.level().isClientSide) {
-            PlayerOrderManager.unpack(player.level(), player, stack);
+            // 堂食餐盘：给食物+脏盘+结算；外卖袋：原样拆包
+            if (PlayerOrderManager.isDineInPlateItem(stack)) {
+                PlayerOrderManager.unpackDineInPlate(player.level(), player, stack);
+            } else {
+                PlayerOrderManager.unpack(player.level(), player, stack);
+            }
         }
         return true;
     }

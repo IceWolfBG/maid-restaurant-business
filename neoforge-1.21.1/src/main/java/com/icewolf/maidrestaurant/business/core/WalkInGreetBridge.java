@@ -208,9 +208,8 @@ public class WalkInGreetBridge {
             if (!ProgressionManager.isAutoOrderUnlocked(level, machine)) {
                 continue;
             }
-            // 绑定检查：该机器若有绑定女仆，只有绑定者能接
-            int boundCount = MaidUtils.getWorkerCountForMachine(machine);
-            if (boundCount > 0 && !MaidUtils.isMaidBoundToMachine(maid.getUUID(), machine)) {
+            // 店名闸门：不同餐厅的女仆不接待本店顾客
+            if (!RestaurantOwner.canServe(level, maid, machine)) {
                 continue;
             }
             // 员工上限
@@ -663,7 +662,7 @@ public class WalkInGreetBridge {
         data.remove(TAG_ORDER_ID);
         data.remove(TAG_WAIT_SINCE);
         data.remove(TAG_START);
-        TaskSafetyUtils.resetMaidState(maid);
+        MaidUtils.resetMaidState(maid);
     }
 
     /** 女仆随身背包是否至少有一个空槽。 */

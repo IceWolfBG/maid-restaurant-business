@@ -38,12 +38,14 @@ import net.minecraftforge.items.ItemHandlerHelper;
  *       直接把挂单夹上的订单传送到操作台槽 0（夹→台，不经过背包、不落地）；放台失败则回滚到原夹。</li>
  * </ul>
  *
- * <p><b>派单门槛按来源区分：</b>打单机订单仍要求操作台 / 冰箱里已有满足 FoodList 的成品（复用
- * {@link OrderBridge#hasReadyFood}）才送台；<b>挂单夹订单不再卡成品</b>——只要有空操作台就转台占台等菜，
- * 由烹饪主链现做。候选排序：成品已齐能立即出餐的单优先，同为未齐的夹单按订单剩余时间（ExpiryTick）升序，
- * PRESTIGE 模式再按声望降序。“打单机槽 / 挂单夹 / 空闲台”这些轻量状态每 10tick 随调度检测，而“成品是否
- * 齐全”这一需要遍历操作台 + 冰箱的重检测，对每台激活打单机做 200tick（10s）冷却缓存，在打单机刷新订单、
- * 侍者夹单、厨师取单成功时立即失效；缓存只用于产生候选，打单机单真正放台入槽 0 前还会实时复核一次（夹单不复核成品）。</p>
+ * <p><b>派单门槛按来源区分：</b>打单机（顾客已付款 / 外送）订单仍然要求
+ * 「操作台 + 冰箱里已有满足 FoodList 的成品」（{@link OrderBridge#hasReadyFood}）才搬上操作台——
+ * 出餐台不该摆一张还做不出来的付款单；成品由预烹饪备货线与库存提供。<b>挂单夹（到店）订单不卡成品</b>：
+ * 有空操作台就转台占台等菜，由烹饪主链现做（到店顾客本来就等现做的）。候选排序：成品已齐能立即出餐的
+ * 单优先，同为待处理按订单剩余时间（ExpiryTick）升序，PRESTIGE 模式再按声望降序。
+ * “打单机槽 / 挂单夹 / 空闲台”这些轻量状态每 10tick 随调度检测，而“成品是否齐全”这一需要遍历
+ * 操作台 + 冰箱的重检测，对每台激活打单机做 200tick（10s）冷却缓存，在打单机刷新订单、侍者夹单、
+ * 厨师取单成功时立即失效；打单机单真正放台入槽 0 前还会实时复核一次（夹单不复核成品）。</p>
  *
  * <p>每台激活打单机每轮最多派一个取单任务；订单按 orderId（打单机）或挂单夹坐标（夹）锁定，
  * 防止多女仆 / 多轮重复处理。堂食打单机订单放台成功后才生成顾客（沿用旧逻辑）；挂单夹上的
@@ -191,10 +193,8 @@ public class OrderFetchBridge {
         if (inFlight > 0) {
             return;
         }
-        // 同时处理订单上限：台里在制订单 + 在途取单
-        long activeCount = manager.getActiveOrders().values().stream()
-                .filter(o -> o.machinePos.equals(machine)).count();
-        if (activeCount + inFlight >= GameplayConfig.maxPendingOrders) {
+        // 同时处理订单上限：在途取单已占满名额就不再派
+        if (inFlight >= GameplayConfig.maxPendingOrders) {
             return;
         }
 
@@ -219,7 +219,7 @@ public class OrderFetchBridge {
                     MaidRestaurantBusiness.LOGGER.warn("取单入台: 订单锁 {}tick 未释放，判定僵尸锁并重新派单: {}", lockAge, lockKey);
                 }
             }
-            // 派单前实时复核：打单机单维持“成品齐才送台”；挂单夹（到店）单有空台即转、成品未齐也放行
+            // 派单前实时复核成品：打单机（已付款）单必须成品齐才送台；挂单夹（到店）单有空台即转、占台等菜
             if (!cand.fromClip && !OrderBridge.hasReadyFood(level, machine, cand.nbt)) {
                 continue;
             }
@@ -310,13 +310,17 @@ public class OrderFetchBridge {
                     if (delivery && !AutomationConfig.acceptDelivery) {
                         continue;
                     }
+                    // 打单机订单（外送 / 已付款）必须先有成品才搬上操作台：
+                    // 顾客已经付钱，不能把「半成品订单」摆到出餐台上等——成品来自预烹饪备货（进冰箱）
+                    // 与操作台/冰箱里已有的存货。缺的菜由挂单夹预烹饪线补齐，不靠这张单驱动。
                     if (!OrderBridge.hasReadyFood(level, machine, nbt)) {
                         continue;
                     }
+                    boolean ready = true;
                     String orderId = nbt.getString("OrderId");
                     long machineExpiry = nbt.contains("ExpiryTick") ? nbt.getLong("ExpiryTick") : Long.MAX_VALUE;
                     list.add(new Candidate(false, slot, 0L, orderId, delivery,
-                            nbt.getInt("Prestige"), nbt.copy(), true, machineExpiry));
+                            nbt.getInt("Prestige"), nbt.copy(), ready, machineExpiry));
                 }
             }
         }
@@ -335,7 +339,10 @@ public class OrderFetchBridge {
                 continue;
             }
             boolean delivery = nbt.getBoolean("Delivery");
-            if (delivery && !AutomationConfig.acceptDelivery) {
+            // 玩家通过菜单下单、由点单铃侍者夹上挂单夹的订单必须能转台：
+            // 它天生带 Delivery=true，但已经付过款，不能因为全局「接收外卖」关闭就永远卡在夹里。
+            if (delivery && !AutomationConfig.acceptDelivery
+                    && !nbt.getBoolean(PlayerOrderManager.PLAYER_ORDER)) {
                 continue;
             }
             // 挂单夹（到店）单不再要求成品齐：有空台即转台、占台等菜；成品齐的单在排序中优先立即出餐
@@ -459,7 +466,7 @@ public class OrderFetchBridge {
             return;
         }
 
-        // 放台前实时复核成品：仅打单机单要求成品齐；挂单夹（到店）单有空台即放、占台等菜，不在此卡成品
+        // 放台前实时复核成品：打单机（已付款）单要求成品齐；挂单夹（到店）单有空台即放、占台等菜，不在此卡成品
         if (!fromClip && !OrderBridge.hasReadyFood(level, machine, nbt)) {
             if (waitOrGiveUp(level, maid, data, "成品备齐")) {
                 return;
@@ -656,9 +663,12 @@ public class OrderFetchBridge {
                                           BlockPos... reachTargets) {
         EntityMaid best = null;
         double bestDist = Double.MAX_VALUE;
-        int boundCount = MaidUtils.getWorkerCountForMachine(machine);
         for (EntityMaid maid : allMaids) {
             if (!MaidUtils.isCookMaid(maid)) {
+                continue;
+            }
+            // 店名闸门：执照店名与打单机店名不一致的厨师，不参与本机取单
+            if (!RestaurantOwner.canServe(level, maid, machine)) {
                 continue;
             }
             CompoundTag d = maid.getPersistentData();
@@ -674,9 +684,6 @@ public class OrderFetchBridge {
                 } else {
                     continue;
                 }
-            }
-            if (boundCount > 0 && !MaidUtils.isMaidBoundToMachine(maid.getUUID(), machine)) {
-                continue;
             }
             if (!MaidUtils.canAcceptWorker(level, machine)) {
                 continue;
@@ -766,6 +773,6 @@ public class OrderFetchBridge {
         data.remove(F_START);
         data.remove(F_WAIT_SINCE);
         data.remove(F_LOCK);
-        TaskSafetyUtils.resetMaidState(maid);
+        MaidUtils.resetMaidState(maid);
     }
 }

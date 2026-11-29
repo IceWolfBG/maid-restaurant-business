@@ -58,8 +58,13 @@ public class DishwashingBridge {
     private static final int STATE_GO_TO_RACK = 6;
     private static final int STATE_PUT_TO_RACK = 7;
     private static final int MAX_PLATES_PER_WASH = 16;
-    private static final Map<BlockPos, DishTask> dishTasks = new HashMap<BlockPos, DishTask>();
-    private static final Map<BlockPos, CollectPlateTask> collectTasks = new HashMap<BlockPos, CollectPlateTask>();
+    // 键 = 维度@目标坐标：任务表是全局的，多维度同坐标不能互相顶掉；tick 时只处理本维度的键。
+    private static final Map<String, DishTask> dishTasks = new HashMap<String, DishTask>();
+    private static final Map<String, CollectPlateTask> collectTasks = new HashMap<String, CollectPlateTask>();
+
+    private static String taskKey(ServerLevel level, BlockPos pos) {
+        return level.dimension().location() + "@" + pos.asLong();
+    }
 
     /** 服务器启动时清空洗碗/收盘流程任务（见 {@link RuntimeState}）。 */
     public static void clearRuntimeState() {
@@ -150,9 +155,11 @@ public class DishwashingBridge {
     }
 
     private static void tickCollectTasks(ServerLevel level) {
-        Iterator<Map.Entry<BlockPos, CollectPlateTask>> it = collectTasks.entrySet().iterator();
+        String prefix = level.dimension().location() + "@";
+        Iterator<Map.Entry<String, CollectPlateTask>> it = collectTasks.entrySet().iterator();
         while (it.hasNext()) {
-            Map.Entry<BlockPos, CollectPlateTask> entry = it.next();
+            Map.Entry<String, CollectPlateTask> entry = it.next();
+            if (!entry.getKey().startsWith(prefix)) continue;
             CollectPlateTask task = entry.getValue();
             EntityMaid maid = (EntityMaid)task.maidRef.get();
             if (maid == null) {
@@ -214,9 +221,11 @@ public class DishwashingBridge {
     }
 
     private static void tickDishTasks(ServerLevel level) {
-        Iterator<Map.Entry<BlockPos, DishTask>> it = dishTasks.entrySet().iterator();
+        String prefix = level.dimension().location() + "@";
+        Iterator<Map.Entry<String, DishTask>> it = dishTasks.entrySet().iterator();
         while (it.hasNext()) {
-            Map.Entry<BlockPos, DishTask> entry = it.next();
+            Map.Entry<String, DishTask> entry = it.next();
+            if (!entry.getKey().startsWith(prefix)) continue;
             DishTask task = entry.getValue();
             EntityMaid maid = (EntityMaid)task.maidRef.get();
             if (maid == null) {
@@ -252,10 +261,6 @@ public class DishwashingBridge {
                 task.cleanup();
                 it.remove();
                 continue;
-            }
-            
-            // 每100tick输出一次任务状态debug日志，方便排查卡住问题
-            if (now % 100L == 0L) {
             }
             
             switch (task.state) {
@@ -691,7 +696,7 @@ public class DishwashingBridge {
         
         // 为每个脏盘子创建收盘子任务
         for (BlockPos platePos : dirtyPlates) {
-            if (collectTasks.containsKey(platePos)) continue;
+            if (collectTasks.containsKey(taskKey(level, platePos))) continue;
             
             BlockPos nearestMachine = findNearestActivatedMachine(level, platePos, manager);
             EntityMaid maid = MaidUtils.findWaiterMaidSmart(level, platePos, scanRange, nearestMachine);
@@ -709,7 +714,7 @@ public class DishwashingBridge {
             // TaskManager集成
             String taskId = TaskManager.getInstance().createTask(TaskManager.TYPE_COLLECT_PLATE, platePos, nearestMachine);
             if (taskId != null) {
-                collectTasks.put(platePos, new CollectPlateTask(platePos, maid, nearestMachine));
+                collectTasks.put(taskKey(level, platePos), new CollectPlateTask(platePos, maid, nearestMachine));
                 TaskManager.getInstance().assignTask(maid.getUUID(), TaskManager.TYPE_COLLECT_PLATE, level);
             }
             break; // 每次只分配一个收盘子任务，避免多个女仆抢
@@ -749,10 +754,8 @@ public class DishwashingBridge {
                 // 只处理侍者职业的女仆
                 if (!MaidUtils.TASK_WAITER.equals(MaidUtils.getTaskUid(maid))) continue;
                 
-                // 检查女仆是否绑定到该打单机（如果有绑定的话）
-                if (MaidUtils.getWorkerCountForMachine(machinePos) > 0) {
-                    if (!MaidUtils.isMaidBoundToMachine(maid.getUUID(), machinePos)) continue;
-                }
+                // 店名闸门：不同餐厅的侍者不洗本店的盘子
+                if (!RestaurantOwner.canServe(level, maid, machinePos)) continue;
                 
                 // 任务冲突检查
                 if (TaskManager.getInstance().hasMaidTask(maid.getUUID())) continue;
@@ -774,12 +777,12 @@ public class DishwashingBridge {
                         }
                     }
                     
-                    if (nearestDw != null && !dishTasks.containsKey(nearestDw)) {
+                    if (nearestDw != null && !dishTasks.containsKey(taskKey(level, nearestDw))) {
                         
                         // TaskManager集成
                         String taskId = TaskManager.getInstance().createTask(TaskManager.TYPE_DISHWASHING, nearestDw, machinePos);
                         if (taskId != null) {
-                            dishTasks.put(nearestDw, new DishTask(nearestDw, maid, machinePos));
+                            dishTasks.put(taskKey(level, nearestDw), new DishTask(nearestDw, maid, machinePos));
                             TaskManager.getInstance().assignTask(maid.getUUID(), TaskManager.TYPE_DISHWASHING, level);
                         }
                     }
@@ -833,10 +836,10 @@ public class DishwashingBridge {
             EntityMaid maid = (EntityMaid)this.maidRef.get();
             if (maid != null) {
                 try {
-                    // 调用TaskSafetyUtils彻底重置女仆状态
-                    TaskSafetyUtils.resetMaidState(maid);
+                    // 调用 MaidUtils.resetMaidState 彻底重置女仆状态
+                    MaidUtils.resetMaidState(maid);
                 } catch (Throwable t) {
-                    MaidRestaurantBusiness.LOGGER.warn("收盘子任务清理时TaskSafetyUtils.resetMaidState失败", t);
+                    MaidRestaurantBusiness.LOGGER.warn("收盘子任务清理时MaidUtils.resetMaidState 失败", t);
                     // 回退：手动清理
                     try {
                         maid.getNavigation().stop();
@@ -877,10 +880,10 @@ public class DishwashingBridge {
             EntityMaid maid = (EntityMaid)this.maidRef.get();
             if (maid != null) {
                 try {
-                    // 调用TaskSafetyUtils彻底重置女仆状态
-                    TaskSafetyUtils.resetMaidState(maid);
+                    // 调用 MaidUtils.resetMaidState 彻底重置女仆状态
+                    MaidUtils.resetMaidState(maid);
                 } catch (Throwable t) {
-                    MaidRestaurantBusiness.LOGGER.warn("洗碗任务清理时TaskSafetyUtils.resetMaidState失败", t);
+                    MaidRestaurantBusiness.LOGGER.warn("洗碗任务清理时MaidUtils.resetMaidState 失败", t);
                     // 回退：手动清理
                     try {
                         maid.getNavigation().stop();

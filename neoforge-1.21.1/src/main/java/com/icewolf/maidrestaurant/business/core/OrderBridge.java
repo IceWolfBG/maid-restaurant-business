@@ -15,6 +15,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
@@ -46,30 +47,66 @@ import net.neoforged.neoforge.items.IItemHandler;
  */
 public class OrderBridge {
     // 记录每个打单机的订单刷新时间（key: machinePos.asLong(), value: 刷新时的游戏tick）
-    private static final Map<Long, Long> orderRefreshTimes = new HashMap<>();
+    /** 维度@打单机坐标 → 最近一次观察到「新增订单」的 gameTime（跨维度坐标会撞，必须带维度）。 */
+    private static final Map<String, Long> orderRefreshTimes = new HashMap<>();
+
+    /**
+     * 打单机上一次观察到的在架订单号集合。
+     *
+     * <p>替代原先注入 OTC {@code refreshOrders} 的 Mixin：香草纪元是 Forge + Fabric 版 OTC 经 Connector 运行，
+     * Forge 的 Mixin 注入不进 Connector 独立类加载器里的 OTC 类，那条路在目标环境里恒不生效。
+     * 改为在既有的 10 tick 调度里轮询订单号变化，两条环境行为一致。
+     */
+    private static final Map<String, Set<String>> machineOrderIds = new HashMap<String, Set<String>>();
+
+    /**
+     * 维度 → 上一轮判定为「已激活」的打单机。
+     *
+     * <p>只用来<b>产生</b>「刚激活 / 刚停用」事件（对比前后两轮），不当作激活状态源——
+     * 真正的状态在 {@link ActivationCache}。分维度存放，避免同坐标的机器在两个维度互相顶掉。
+     */
+    private static final Map<String, Set<BlockPos>> notifiedActivated = new HashMap<String, Set<BlockPos>>();
 
     // 以打单机为中心局部圆扫附近操作台，替代全局扫描。
     // 半径/垂直与 OTC 的 ModConstants 一致（水平24圆形、垂直±8），按机器缓存1秒，
     // 运行时新放/拆除操作台最迟1秒被识别；key = 维度@打单机坐标。
-    private static final Map<String, List<BlockPos>> counterScanCache = new HashMap<>();
-    private static final Map<String, Long> counterScanTick = new HashMap<>();
     private static final long COUNTER_SCAN_INTERVAL = 20L;
+
+    /**
+     * 丢弃某个维度的运行时索引（维度卸载时调用）。
+     *
+     * <p>激活播报账本必须一起清：否则维度重载后账本还记着旧状态，真正的第一次状态变化
+     * 会被当成「没变」吞掉；订单刷新时间指向旧 gameTime 也会让 acceptDelay 判定错乱。
+     * 局部扫描缓存同理——方块可能已经被搬走了。
+     */
+    public static void clearLevel(ServerLevel level) {
+        if (level == null) return;
+        String dim = level.dimension().location().toString();
+        String prefix = dim + "@";
+        notifiedActivated.remove(dim);
+        machineOrderIds.remove(dim);
+        orderRefreshTimes.keySet().removeIf(k -> k.startsWith(prefix));
+        stationCache.keySet().removeIf(k -> k.startsWith(prefix));
+        stationScanTick.keySet().removeIf(k -> k.startsWith(prefix));
+    }
 
     /** 服务器启动时清空订单刷新时间与操作台扫描缓存（见 {@link RuntimeState}）。 */
     public static void clearRuntimeState() {
         orderRefreshTimes.clear();
-        counterScanCache.clear();
-        counterScanTick.clear();
+        machineOrderIds.clear();
+        notifiedActivated.clear();
+        stationCache.clear();
+        stationScanTick.clear();
     }
     private static final int COUNTER_SCAN_RADIUS = 24;
     private static final int COUNTER_SCAN_VERTICAL = 8;
 
     /**
-     * 由 Mixin 调用，记录订单刷新时间；同时令取单入台的成品候选缓存立即失效。
+     * 记录订单刷新时间；同时令取单入台的成品候选缓存立即失效。
      */
     public static void onOrderMachineRefreshed(Level level, BlockPos pos) {
         if (level != null && !level.isClientSide) {
-            long key = pos.asLong();
+            String key = level.dimension().location() + "@" + pos.asLong();
             long now = level.getGameTime();
             orderRefreshTimes.put(key, now);
             if (level instanceof ServerLevel serverLevel) {
@@ -78,8 +115,57 @@ public class OrderBridge {
         }
     }
 
+    /**
+     * 轮询打单机在架订单，出现新的订单号即视为一次「刷新」（等价于原 Mixin 注入 {@code refreshOrders}）。
+     *
+     * <p>只认「新增订单号」：顾客/女仆取走订单导致的集合缩小不算刷新，否则每接走一单都会重新等
+     * {@code acceptDelay}，主厨会周期性地「发呆」。首次观察只记快照、不触发延迟，与旧行为
+     * （从未记录刷新时间就视为已过延迟）保持一致。
+     */
+    private static void pollOrderRefresh(ServerLevel level, BlockPos machinePos) {
+        BlockEntity be = level.getBlockEntity(machinePos);
+        if (be == null) return;
+        IItemHandler inv = OrderBridge.getItemHandler(be);
+        if (inv == null) return;
+        Set<String> current = new HashSet<String>();
+        for (int slot = 0; slot < inv.getSlots(); slot++) {
+            ItemStack stack = inv.getStackInSlot(slot);
+            if (stack.isEmpty()) continue;
+            CompoundTag tag = com.icewolf.maidrestaurant.business.util.ItemStackUtils.getTag(stack);
+            String id = tag == null ? "" : tag.getString(cn.breezeth.ordertocook.core.ModConstants.NBT_ORDER_ID);
+            if (id.isEmpty()) continue; // 没有订单号的堆叠不是订单，不参与刷新判定
+            current.add(id);
+        }
+        String key = level.dimension().location() + "@" + machinePos.asLong();
+        Set<String> previous = machineOrderIds.put(key, current);
+        if (previous == null) return;
+        for (String id : current) {
+            if (!previous.contains(id)) {
+                OrderBridge.onOrderMachineRefreshed(level, machinePos);
+                return;
+            }
+        }
+    }
+
     public static void tickOrders(ServerLevel level, BusinessManager manager) {
-        List<BlockPos> machines = WorldScanner.scan(level, OrderMachineBlockEntity.class);
+        // 打单机候选 = 方块实体索引 ∪ 已激活集合。
+        // 只信 WorldScanner 会出事：索引是「区块加载事件」快照，一旦漏了（服务器热重载/区块早于事件加载），
+        // tickOrders 会在下面直接 return，counterToMachine 永远是空表 → 打包/配送/洗碗全部找不到操作台，
+        // 表现为“整店女仆都不干活”。已激活集合由排班表落盘状态推导，更可靠，必须并入。
+        List<BlockPos> machines = new ArrayList<BlockPos>();
+        try {
+            List<BlockPos> scanned = WorldScanner.scan(level, OrderMachineBlockEntity.class);
+            if (scanned != null) {
+                machines.addAll(scanned);
+            }
+        } catch (Throwable t) {
+            MaidRestaurantBusiness.LOGGER.error("tickOrders: 扫描打单机失败", t);
+        }
+        for (BlockPos active : ActivationCache.getActivatedMachines(level)) {
+            if (active != null && !machines.contains(active)) {
+                machines.add(active);
+            }
+        }
         if (machines.isEmpty()) {
             return;
         }
@@ -91,6 +177,11 @@ public class OrderBridge {
         HashMap<BlockPos, Double> nearestDistByCounter = new HashMap<BlockPos, Double>();
         for (BlockPos machinePos : machines) {
             liveScanKeys.add(dimPrefix + machinePos.asLong());
+            try {
+                OrderBridge.pollOrderRefresh(level, machinePos);
+            } catch (Throwable t) {
+                MaidRestaurantBusiness.LOGGER.error("tickOrders: 轮询订单刷新失败 {}", machinePos, t);
+            }
             List<BlockPos> localCounters = OrderBridge.scanCountersAround(level, machinePos);
             for (BlockPos counterPos : localCounters) {
                 double d = counterPos.distSqr((Vec3i) machinePos);
@@ -102,10 +193,10 @@ public class OrderBridge {
             }
         }
         // 清理已拆除打单机遗留的扫描缓存（仅本维度）
-        counterScanCache.keySet().removeIf(k -> k.startsWith(dimPrefix) && !liveScanKeys.contains(k));
-        counterScanTick.keySet().removeIf(k -> k.startsWith(dimPrefix) && !liveScanKeys.contains(k));
-        manager.getCounterToMachine().clear();
-        manager.getCounterToMachine().putAll(newMapping);
+        stationCache.keySet().removeIf(k -> k.startsWith(dimPrefix) && !liveScanKeys.contains(k));
+        stationScanTick.keySet().removeIf(k -> k.startsWith(dimPrefix) && !liveScanKeys.contains(k));
+        manager.getCounterToMachine(level).clear();
+        manager.getCounterToMachine(level).putAll(newMapping);
         HashSet<BlockPos> currentActivated = new HashSet<BlockPos>();
         for (BlockPos machinePos : machines) {
             try {
@@ -115,19 +206,13 @@ public class OrderBridge {
                 MaidRestaurantBusiness.LOGGER.error("Error checking activation at {}", machinePos, t);
             }
         }
+        // 激活态同步：逐台交给 notifyActivation 处理，由它按账本去重（状态没变不会播报）。
+        // 这里不再自己比快照——否则即时路径播报过的机器在轮询里又被判成“刚变化”，一次开关出两条消息。
         for (BlockPos pos : machines) {
-            boolean wasActive = manager.getActivatedMachines().contains(pos);
-            boolean isActive = currentActivated.contains(pos);
-            if (isActive && !wasActive) {
-                OrderBridge.notifyActivation(level, pos, true);
-                manager.getActivatedMachines().add(pos);
-                continue;
-            }
-            if (isActive || !wasActive) continue;
-            OrderBridge.notifyActivation(level, pos, false);
-            manager.getActivatedMachines().remove(pos);
+            OrderBridge.notifyActivation(level, pos, currentActivated.contains(pos));
         }
-        manager.getActivatedMachines().retainAll(currentActivated);
+        notifiedActivated.computeIfAbsent(level.dimension().location().toString(),
+                k -> new HashSet<BlockPos>()).retainAll(currentActivated);
         // 自动接单（厨师取单入台）已改为厨师真实寻路完成，见 OrderFetchBridge（由 BusinessManager 每 10tick 调度）。
         // tickOrders 现在只负责维护打单机激活态与“操作台→打单机”归属映射，供其它桥复用。
     }
@@ -136,11 +221,36 @@ public class OrderBridge {
      * 打单机内订单是否已过“刷新延迟”（acceptDelay）。供 OrderFetchBridge 判断打单机来源候选。
      */
     static boolean isPastAcceptDelay(ServerLevel level, BlockPos machinePos) {
-        Long refreshTime = orderRefreshTimes.get(machinePos.asLong());
+        Long refreshTime = orderRefreshTimes.get(level.dimension().location() + "@" + machinePos.asLong());
         if (refreshTime == null) {
-            return false;
+            // 从未记录到刷新（服务器刚启动 / 热重载后还没轮询到）时不能判「还没到时间」，
+            // 否则打单机订单一律进不了取单候选 → 永远搬不上操作台 → 主厨永远没活干。
+            return true;
         }
         return level.getGameTime() - refreshTime >= (long) GameplayConfig.acceptDelay;
+    }
+
+    /**
+     * 离 {@code pos} 最近的已激活打单机；{@code maxDistSqr} 之外返回 null。
+     * 用于「调用方没拿到操作台→打单机映射」时做归属兜底（白名单语义不变，仍要求店名可判定）。
+     */
+    public static BlockPos nearestActivatedMachine(ServerLevel level, BlockPos pos, double maxDistSqr) {
+        if (level == null || pos == null) {
+            return null;
+        }
+        BlockPos best = null;
+        double bestDist = maxDistSqr <= 0 ? Double.MAX_VALUE : maxDistSqr;
+        for (BlockPos machine : ActivationCache.getActivatedMachines(level)) {
+            if (machine == null) {
+                continue;
+            }
+            double d = machine.distSqr(pos);
+            if (d <= bestDist) {
+                bestDist = d;
+                best = machine;
+            }
+        }
+        return best;
     }
 
     /**
@@ -153,54 +263,51 @@ public class OrderBridge {
             return false;
         }
         CompoundTag foodList = orderNbt.getCompound("FoodList");
-        HashMap<String, Integer> available = new HashMap<String, Integer>();
+        Map<String, Integer> available = availableFoodCounts(level, machinePos);
+        for (String key : foodList.getAllKeys()) {
+            int required = foodList.getInt(key);
+            int have = available.getOrDefault(key, 0);
+            if (have < required) {
+                return false;
+            }
+        }
+        return true;
+    }
 
-        for (BlockPos check : TaskManager.getInstance().getCachedCountersAndFridges(machinePos)) {
+    /**
+     * 统计某台打单机周围「OTC 打包时真正会取用」的成品数量（物品注册名 -&gt; 数量）。
+     *
+     * <p>口径与 {@link #hasReadyFood} 完全一致：只认 OTC 操作台与冰箱，位置来自
+     * {@link TaskManager#getCachedCountersAndFridges} 的中心化缓存（每 10tick 更新）。
+     * 烹饪派发器复用它来算「还缺几份」。
+     */
+    public static Map<String, Integer> availableFoodCounts(ServerLevel level, BlockPos center) {
+        Map<String, Integer> available = new HashMap<String, Integer>();
+        if (level == null || center == null) {
+            return available;
+        }
+        for (BlockPos check : TaskManager.getInstance().getCachedCountersAndFridges(level, center)) {
             try {
                 BlockEntity be = level.getBlockEntity(check);
                 if (be == null) continue;
-
-                // 只处理操作台和冰箱
-                boolean isTarget = be instanceof TakeoutBoxBlockEntity
-                        || be.getClass().getSimpleName().equals("RefrigeratorBlockEntity");
-                if (!isTarget) continue;
-
+                boolean isCounter = be instanceof TakeoutBoxBlockEntity;
+                boolean isFridge = be.getClass().getSimpleName().equals("RefrigeratorBlockEntity");
+                if (!isCounter && !isFridge) continue;
                 if (be instanceof net.minecraft.world.Container) {
                     net.minecraft.world.Container container = (net.minecraft.world.Container) be;
                     for (int i = 0; i < container.getContainerSize(); ++i) {
-                        ItemStack stack = container.getItem(i);
-                        if (stack.isEmpty()) continue;
-                        String id = Objects.requireNonNull(BuiltInRegistries.ITEM.getKey(stack.getItem())).toString();
-                        available.merge(id, stack.getCount(), Integer::sum);
+                        mergeFoodCount(available, container.getItem(i));
                     }
-                } else if (be.getClass().getSimpleName().equals("RefrigeratorBlockEntity")) {
-                    // 冰箱没有直接实现Container接口，用反射访问upperInventory和lowerInventory
+                } else if (isFridge) {
+                    // 冰箱不实现 Container，内部是 upperInventory / lowerInventory 两个 NonNullList
                     try {
                         java.lang.reflect.Field upperField = be.getClass().getDeclaredField("upperInventory");
                         java.lang.reflect.Field lowerField = be.getClass().getDeclaredField("lowerInventory");
                         upperField.setAccessible(true);
                         lowerField.setAccessible(true);
-                        Object upperInv = upperField.get(be);
-                        Object lowerInv = lowerField.get(be);
-                        if (upperInv instanceof NonNullList) {
-                            @SuppressWarnings("unchecked")
-                            NonNullList<ItemStack> items = (NonNullList<ItemStack>) upperInv;
-                            for (ItemStack stack : items) {
-                                if (stack.isEmpty()) continue;
-                                String id = Objects.requireNonNull(BuiltInRegistries.ITEM.getKey(stack.getItem())).toString();
-                                available.merge(id, stack.getCount(), Integer::sum);
-                            }
-                        }
-                        if (lowerInv instanceof NonNullList) {
-                            @SuppressWarnings("unchecked")
-                            NonNullList<ItemStack> items = (NonNullList<ItemStack>) lowerInv;
-                            for (ItemStack stack : items) {
-                                if (stack.isEmpty()) continue;
-                                String id = Objects.requireNonNull(BuiltInRegistries.ITEM.getKey(stack.getItem())).toString();
-                                available.merge(id, stack.getCount(), Integer::sum);
-                            }
-                        }
-                    } catch (Throwable t) {
+                        mergeInventoryList(available, upperField.get(be));
+                        mergeInventoryList(available, lowerField.get(be));
+                    } catch (Throwable ignored) {
                         // 反射失败，静默跳过
                     }
                 }
@@ -211,15 +318,82 @@ public class OrderBridge {
                 }
             }
         }
+        return available;
+    }
 
-        for (String key : foodList.getAllKeys()) {
-            int required = foodList.getInt(key);
-            int have = available.getOrDefault(key, 0);
-            if (have < required) {
-                return false;
+    /**
+     * <b>按台统计</b>：某台操作台「成品格」（槽 1..末，槽 0 是订单本身）里的成品数量。
+     *
+     * <p>烹饪派发器不再用「打单机为中心的全局成品总数」判断缺口——那样多张订单会共用同一个数字
+     * （跨台串味，两台台各缺 1 份时谁都判成“够了”）。改成每台分别统计后，缺口才算得准。
+     */
+    public static Map<String, Integer> foodInCounter(ServerLevel level, BlockPos pos) {
+        Map<String, Integer> out = new HashMap<String, Integer>();
+        if (level == null || pos == null) {
+            return out;
+        }
+        BlockEntity be = level.getBlockEntity(pos);
+        if (!(be instanceof TakeoutBoxBlockEntity box)) {
+            return out;
+        }
+        NonNullList<ItemStack> items = box.getItems();
+        if (items == null) {
+            return out;
+        }
+        for (int i = OtcStorages.ORDER_SLOT + 1; i < items.size(); ++i) {
+            mergeFoodCount(out, items.get(i));
+        }
+        return out;
+    }
+
+    /** 单台冰箱的成品统计（OTC 冰箱可能不实现 Container，需读 upper/lower 两个内部清单）。 */
+    public static Map<String, Integer> foodInFridge(ServerLevel level, BlockPos pos) {
+        Map<String, Integer> out = new HashMap<String, Integer>();
+        if (level == null || pos == null) {
+            return out;
+        }
+        try {
+            BlockEntity be = level.getBlockEntity(pos);
+            if (be == null || !"RefrigeratorBlockEntity".equals(be.getClass().getSimpleName())) {
+                return out;
+            }
+            if (be instanceof net.minecraft.world.Container container) {
+                for (int i = 0; i < container.getContainerSize(); ++i) {
+                    mergeFoodCount(out, container.getItem(i));
+                }
+                return out;
+            }
+            Field upper = be.getClass().getDeclaredField("upperInventory");
+            Field lower = be.getClass().getDeclaredField("lowerInventory");
+            upper.setAccessible(true);
+            lower.setAccessible(true);
+            mergeInventoryList(out, upper.get(be));
+            mergeInventoryList(out, lower.get(be));
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private static void mergeInventoryList(Map<String, Integer> available, Object inventory) {
+        if (!(inventory instanceof NonNullList)) {
+            return;
+        }
+        for (Object element : (NonNullList<?>) inventory) {
+            if (element instanceof ItemStack) {
+                mergeFoodCount(available, (ItemStack) element);
             }
         }
-        return true;
+    }
+
+    private static void mergeFoodCount(Map<String, Integer> available, ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return;
+        }
+        net.minecraft.resources.ResourceLocation id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+        if (id == null) {
+            return;
+        }
+        available.merge(id.toString(), stack.getCount(), Integer::sum);
     }
 
     public static boolean isActivated(ServerLevel level, BlockPos pos) {
@@ -248,6 +422,31 @@ public class OrderBridge {
     }
 
     public static void notifyActivation(ServerLevel level, BlockPos pos, boolean activated) {
+        // 唯一的播报出口：即时路径（开关/绑定/拆除/方块加载）与 10 tick 轮询路径都走这里，
+        // 账本按维度记住“上一次播报的状态”，状态没变就直接返回。
+        // 历史实现是两本各算各的账（即时路径无条件发、轮询路径只比自己的快照），
+        // 一次开关会连出两条提示——从没进过账本的新维度（如下界餐厅）最明显。
+        Set<BlockPos> broadcast = notifiedActivated.computeIfAbsent(
+                level.dimension().location().toString(), k -> new HashSet<BlockPos>());
+        if (activated == broadcast.contains(pos)) {
+            return;
+        }
+        if (activated) {
+            broadcast.add(pos);
+        } else {
+            broadcast.remove(pos);
+        }
+        broadcastActivation(level, pos, activated);
+    }
+
+    /**
+     * 只负责发提示与音效，不动账本。
+     *
+     * <p>按营业时间（白天/黑天）自动开关打单机时用它：那不是「排班表总开关」的变化，
+     * 写进 {@link #notifiedActivated} 会让 10 tick 轮询把 ActivationCache 的状态误判成「刚变化」，
+     * 反而补发一条方向相反的提示。
+     */
+    public static void broadcastActivation(ServerLevel level, BlockPos pos, boolean activated) {
         MutableComponent msg;
         if (activated) {
             int rl = ProgressionManager.getRestaurantLevel(level, pos);
@@ -272,14 +471,58 @@ public class OrderBridge {
      * 运行时新放/拆除操作台最迟1秒被识别。
      */
     static List<BlockPos> scanCountersAround(ServerLevel level, BlockPos machinePos) {
+        return scanStationsAround(level, machinePos).counters;
+    }
+
+    /** 打单机周边一站式的“出餐/储存/挂单”落点集合（同一轮扫描，避免重复遍历）。 */
+    public static final class NearbyStations {
+        /** OTC 操作台（TakeoutBox）：顾客下单的出餐台。 */
+        public final List<BlockPos> counters = new ArrayList<BlockPos>();
+        /** OTC 冰箱：没有操作台时的回退落点 / 无顾客订单的储存点。 */
+        public final List<BlockPos> fridges = new ArrayList<BlockPos>();
+        /** 本 mod 的挂单夹：玩家手动挂上来的订单。 */
+        public final List<BlockPos> clips = new ArrayList<BlockPos>();
+
+        /** 离 center 最近的操作台，没有返回 null。 */
+        public BlockPos nearestCounter(BlockPos center) {
+            return nearest(counters, center);
+        }
+
+        /** 离 center 最近的冰箱，没有返回 null。 */
+        public BlockPos nearestFridge(BlockPos center) {
+            return nearest(fridges, center);
+        }
+
+        private static BlockPos nearest(List<BlockPos> list, BlockPos center) {
+            BlockPos best = null;
+            double bestDist = Double.MAX_VALUE;
+            for (BlockPos pos : list) {
+                double d = pos.distSqr(center);
+                if (d < bestDist) {
+                    bestDist = d;
+                    best = pos;
+                }
+            }
+            return best;
+        }
+    }
+
+    private static final Map<String, NearbyStations> stationCache = new HashMap<String, NearbyStations>();
+    private static final Map<String, Long> stationScanTick = new HashMap<String, Long>();
+
+    /**
+     * 一次扫描同时收集操作台 / 冰箱 / 挂单夹，按机器缓存 {@link #COUNTER_SCAN_INTERVAL}。
+     * 半径与垂直范围沿用 OTC 的常量口径（水平24圆形、垂直±8）。
+     */
+    public static NearbyStations scanStationsAround(ServerLevel level, BlockPos machinePos) {
         String key = level.dimension().location().toString() + "@" + machinePos.asLong();
         long now = level.getGameTime();
-        List<BlockPos> cached = counterScanCache.get(key);
-        Long last = counterScanTick.get(key);
+        NearbyStations cached = stationCache.get(key);
+        Long last = stationScanTick.get(key);
         if (cached != null && last != null && now - last < COUNTER_SCAN_INTERVAL) {
             return cached;
         }
-        List<BlockPos> found = new ArrayList<BlockPos>();
+        NearbyStations found = new NearbyStations();
         BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
         int cx = machinePos.getX();
         int cy = machinePos.getY();
@@ -295,15 +538,28 @@ public class OrderBridge {
                     if (y < minY || y >= maxY) continue;
                     m.set(cx + dx, y, cz + dz);
                     if (!level.getBlockState(m).hasBlockEntity()) continue;
-                    if (level.getBlockEntity(m) instanceof TakeoutBoxBlockEntity) {
-                        found.add(m.immutable());
+                    BlockEntity be = level.getBlockEntity(m);
+                    if (be == null) continue;
+                    if (be instanceof TakeoutBoxBlockEntity) {
+                        found.counters.add(m.immutable());
+                    } else if (be.getClass().getSimpleName().equals("RefrigeratorBlockEntity")) {
+                        found.fridges.add(m.immutable());
+                    } else if (be instanceof com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity) {
+                        found.clips.add(m.immutable());
                     }
                 }
             }
         }
-        counterScanCache.put(key, found);
-        counterScanTick.put(key, now);
+        stationCache.put(key, found);
+        stationScanTick.put(key, now);
         return found;
+    }
+
+    /** 清掉某台机器的站点缓存（放置/破坏容器后立刻重新扫描）。 */
+    public static void invalidateStations(ServerLevel level, BlockPos machinePos) {
+        String key = level.dimension().location().toString() + "@" + machinePos.asLong();
+        stationCache.remove(key);
+        stationScanTick.remove(key);
     }
 
     static BlockPos findNearestFreeCounter(ServerLevel level, BlockPos machinePos, List<BlockPos> counters, BusinessManager manager) {
@@ -317,7 +573,6 @@ public class OrderBridge {
                     || (inv = OrderBridge.getItemHandler(be)) == null
                     || !inv.getStackInSlot(0).isEmpty()
                     || !level.getBlockState(counterPos.above()).isAir()
-                    || manager.getActiveOrders().containsKey(counterPos)
                     || !((dist = counterPos.distSqr((Vec3i) machinePos)) < nearestDist)) continue;
             nearestDist = dist;
             nearest = counterPos.immutable();
@@ -326,8 +581,12 @@ public class OrderBridge {
     }
 
     /**
-     * 操作台当前是否空闲、可直接放入一张订单：是 TakeoutBox、订单槽（槽0）为空、
-     * 台上（above）是空气、且没有在制活跃订单。侍者直接放台与厨师取单入台共用同一判定口径。
+     * 操作台当前是否空闲、可直接放入一张订单：是 TakeoutBox、订单槽（槽0）为空、台上（above）是空气。
+     * 侍者直接放台与厨师取单入台共用同一判定口径。
+     *
+     * <p>「是否有在制订单」由槽 0 是否为空表达（订单就是槽 0 的物品），
+     * 不再额外维护订单表——那张表从未被写入过，判定恒为「没有」。
+     * {@code manager} 参数保留是为了不改动 10 处调用点。
      */
     public static boolean isCounterFree(ServerLevel level, BlockPos counter, BusinessManager manager) {
         if (counter == null || !(level.getBlockEntity(counter) instanceof TakeoutBoxBlockEntity)) {
@@ -340,7 +599,7 @@ public class OrderBridge {
         if (!level.getBlockState(counter.above()).isAir()) {
             return false;
         }
-        return manager == null || !manager.getActiveOrders().containsKey(counter);
+        return true;
     }
 
     /**

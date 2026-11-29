@@ -105,6 +105,9 @@ public class CommandHandler {
                     .then(Commands.literal("minPlatesToWash").then(Commands.argument("value", IntegerArgumentType.integer(1, 10)).executes(ctx -> setInt(ctx, "minPlatesToWash"))))
                     .then(Commands.literal("levelBasedProgression").then(Commands.argument("value", BoolArgumentType.bool()).executes(ctx -> setBool(ctx, "levelBasedProgression"))))
                 )
+                .then(Commands.literal("cookinfo").executes(CommandHandler::showCookInfo))
+                .then(Commands.literal("diag").executes(CommandHandler::showDiag))
+                .then(Commands.literal("clearcook").executes(CommandHandler::clearCookRequests))
                 .then(Commands.literal("reload").executes(CommandHandler::reloadConfig))
         );
     }
@@ -209,6 +212,61 @@ public class CommandHandler {
         } catch (Exception e) {
             MaidRestaurantBusiness.LOGGER.error("CommandHandler.setInt 执行失败, key=" + key, e);
             ctx.getSource().sendFailure(Component.literal("命令执行失败: " + e.getMessage()));
+            return 0;
+        }
+    }
+
+    /** 调试：打印每台激活打单机的店名/执照匹配结果，以及订单缺什么、会展开成什么配方树。 */
+    private static int showCookInfo(CommandContext<CommandSourceStack> ctx) {
+        try {
+            net.minecraft.server.level.ServerLevel level = ctx.getSource().getLevel();
+            java.util.Set<net.minecraft.core.BlockPos> machines = ActivationCache.getActivatedMachines(level);
+            if (machines.isEmpty()) {
+                ctx.getSource().sendSuccess(() -> Component.literal("\u00a7e当前维度没有已激活的打单机"), false);
+                return 0;
+            }
+            for (net.minecraft.core.BlockPos pos : machines) {
+                String text = CookingDispatcher.describe(level, pos);
+                ctx.getSource().sendSuccess(() -> Component.literal(
+                        "\u00a7e=== " + pos.toShortString() + " ===\n\u00a7f" + text), false);
+            }
+            return 1;
+        } catch (Throwable t) {
+            ctx.getSource().sendFailure(Component.literal("cookinfo 失败: " + t));
+            return 0;
+        }
+    }
+
+    /** 整条流水线体检：归属 / 映射 / 闸门 / 请求池 / 候选筛选一次打完。 */
+    /** 调试：清空本店烹饪请求池（清掉旧版本遗留的重复请求）。 */
+    private static int clearCookRequests(CommandContext<CommandSourceStack> ctx) {
+        try {
+            net.minecraft.server.level.ServerLevel level = ctx.getSource().getLevel();
+            java.util.Set<net.minecraft.core.BlockPos> machines = ActivationCache.getActivatedMachines(level);
+            if (machines.isEmpty()) {
+                ctx.getSource().sendSuccess(() -> Component.literal("\u00a7e当前维度没有已激活的打单机"), false);
+                return 0;
+            }
+            for (net.minecraft.core.BlockPos pos : machines) {
+                String text = CookingDispatcher.clearRequests(level, pos);
+                ctx.getSource().sendSuccess(() -> Component.literal(
+                        "\u00a7a" + pos.toShortString() + "：" + text), false);
+            }
+            return 1;
+        } catch (Throwable t) {
+            ctx.getSource().sendFailure(Component.literal("clearcook 失败: " + t));
+            return 0;
+        }
+    }
+
+    private static int showDiag(CommandContext<CommandSourceStack> ctx) {
+        try {
+            net.minecraft.server.level.ServerLevel level = ctx.getSource().getLevel();
+            String text = PipelineDiagnostics.describe(level);
+            ctx.getSource().sendSuccess(() -> Component.literal("\u00a7e" + text), false);
+            return 1;
+        } catch (Throwable t) {
+            ctx.getSource().sendFailure(Component.literal("diag 失败: " + t));
             return 0;
         }
     }

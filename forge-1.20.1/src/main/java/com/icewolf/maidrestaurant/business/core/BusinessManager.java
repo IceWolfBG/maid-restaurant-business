@@ -2,162 +2,141 @@ package com.icewolf.maidrestaurant.business.core;
 
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
-import com.icewolf.maidrestaurant.business.config.GameplayConfig;
-import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
-import com.icewolf.maidrestaurant.business.core.ActiveOrder;
-import com.icewolf.maidrestaurant.business.core.CookingBridge;
-import com.icewolf.maidrestaurant.business.core.DeliveryBridge;
-import com.icewolf.maidrestaurant.business.core.DishwashingBridge;
-import com.icewolf.maidrestaurant.business.core.OrderBridge;
-import com.icewolf.maidrestaurant.business.core.PackagingBridge;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.Iterator;
 import java.util.Map;
-import java.util.Set;
+import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 
+/**
+ * 自动化总调度：按固定节奏驱动各个 Bridge。
+ *
+ * <p><b>调度口径</b>：所有「每 N tick 跑一次」的判定都在<b>维度循环之外</b>做一次，命中后
+ * 再遍历所有维度。历史实现把 {@code lastXTick = tickCounter} 写在维度循环<b>内部</b>，
+ * 于是第一个维度跑完就把时间戳推到当前 tick，后面维度永远判定「间隔不足」——
+ * 表现为<b>主世界餐厅一切正常，下界/自定义维度里的餐厅完全不动，且没有任何日志</b>。
+ *
+ * <p>每 tick 必须推进的部分（任务超时、点单铃 WALK_TARGET 续约）在维度循环里逐个维度走，
+ * 各 Bridge 内部按维度隔离自己的状态。
+ */
 public class BusinessManager {
     private final MinecraftServer server;
     private long tickCounter = 0L;
-    private static final long DELAY_ORDER = 200L;
+    /** 各类自动化的调度间隔（tick）。 */
     private static final long DELAY_COOKING = 10L;
     private static final long DELAY_PACKAGING = 10L;
     private static final long DELAY_DELIVERY = 10L;
     private static final long DELAY_DISHWASH = 10L;
-    private static final long ACTIVE_ORDER_TIMEOUT = 1200L;
-    private long lastOrderTick = -200L;
-    private long lastCookingTick = -10L;
-    private long lastPackagingTick = -10L;
-    private long lastDeliveryTick = -10L;
-    private long lastDishwashTick = -10L;
-    private long lastGreetTick = -10L;
-    private long lastFetchTick = -10L;
-    private long lastStaleCleanupTick = -1200L;
-    private final Map<BlockPos, Long> orderCooldowns = new HashMap<BlockPos, Long>();
-    private final Map<BlockPos, BlockPos> counterToMachine = new HashMap<BlockPos, BlockPos>();
-    private final Map<BlockPos, ActiveOrder> activeOrders = new HashMap<BlockPos, ActiveOrder>();
-    private final Set<BlockPos> activatedMachines = new HashSet<BlockPos>();
+    private static final long DELAY_GREET = 10L;
+    private static final long DELAY_FETCH = 10L;
+    /** 女仆卡住自愈间隔（5 秒）。 */
+    private static final long DELAY_STUCK_CHECK = 100L;
+    private static final int STUCK_TASK_TIMEOUT = 300;
+
+    private long lastCookingTick = -DELAY_COOKING;
+    private long lastPackagingTick = -DELAY_PACKAGING;
+    private long lastDeliveryTick = -DELAY_DELIVERY;
+    private long lastDishwashTick = -DELAY_DISHWASH;
+    private long lastGreetTick = -DELAY_GREET;
+    private long lastFetchTick = -DELAY_FETCH;
+    private long lastStuckCheckTick = -DELAY_STUCK_CHECK;
+
+    /**
+     * 维度 → 「操作台 → 归属打单机」。由 OrderBridge 每 10 tick 整体重建。
+     *
+     * <p><b>必须按维度分开</b>：重建是 {@code clear() + putAll(本维度结果)}，共用一张表时
+     * 每个维度都会把别的维度刚建好的归属擦掉，只有一个维度能留下。
+     */
+    private final Map<String, Map<BlockPos, BlockPos>> counterToMachineByDim =
+            new HashMap<String, Map<BlockPos, BlockPos>>();
 
     public BusinessManager(MinecraftServer server) {
         this.server = server;
-        // 设置TaskManager的BusinessManager引用，用于自动接单等功能
         TaskManager.getInstance().setBusinessManager(this);
+    }
+
+    /** 取某维度的「操作台 → 打单机」映射（不存在时创建空表，供重建方直接 clear+putAll）。 */
+    public Map<BlockPos, BlockPos> getCounterToMachine(ServerLevel level) {
+        return this.counterToMachineByDim.computeIfAbsent(
+                level.dimension().location().toString(), k -> new HashMap<BlockPos, BlockPos>());
     }
 
     public void tick(MinecraftServer server) {
         ++this.tickCounter;
-        for (ServerLevel level : server.getAllLevels()) {
-            try {
-                this.cleanupExpiredOrders(level);
-                // 定期清理残留烹饪任务（每1200tick=60秒）
-                if (this.tickCounter - this.lastStaleCleanupTick >= 1200L) {
-                    CookingBridge.cleanupStaleTasks(level, this.activeOrders.keySet());
-                    this.lastStaleCleanupTick = this.tickCounter;
-                }
-                // TaskManager超时检测和异常处理（每10tick=0.5秒检测一次）
-                TaskManager.getInstance().tick(this.tickCounter, level);
-                // 女仆卡住自愈检测（每100tick=5秒检测一次）
-                if (this.tickCounter % 100L == 0L) {
-                    // 主动从女仆饰品栏维护绑定关系（不依赖饰品的onTick）
-                    MaidUtils.updateBindingsFromBaubles(level);
-                    
-                    // 检测正在执行任务但卡住的女仆（超时300tick=15秒）
-                    int resetCount = MaidUtils.checkAndResetStuckMaids(level, this.tickCounter, 300, 1.0);
-                    // 检测被标记为不忙碌但AI状态卡住的女仆（任务清理不彻底导致的）
-                    int idleStuckCount = MaidUtils.checkAndResetIdleStuckMaids(level);
-                    if (resetCount > 0 || idleStuckCount > 0) {
-                    }
-                    // 绑定关系统计调试（每100tick=5秒输出一次）
-                    for (BlockPos machinePos : this.getActivatedMachines()) {
-                        int boundCount = MaidUtils.getWorkerCountForMachine(machinePos);
-                        int maxWorkers = ProgressionManager.getMaxWorkers(level, machinePos);
-                    }
-                }
-                // 自动接单已集成到TaskManager中，每10tick检查一次，这里不需要单独调用了
-                // TaskManager.tick会调用OrderBridge.tickOrders，少一次监测，提高性能
-                if (this.tickCounter - this.lastCookingTick >= 10L) {
-                    // 厨具状态已集成到TaskManager中，每10tick自动更新
-                    CookingBridge.tickCooking(level, this);
-                    this.lastCookingTick = this.tickCounter;
-                }
-                if (AutomationConfig.autoPack && this.tickCounter - this.lastPackagingTick >= 10L) {
-                    PackagingBridge.tickPackaging(level, this);
-                    this.lastPackagingTick = this.tickCounter;
-                }
-                if (AutomationConfig.waiterDeliver && this.tickCounter - this.lastDeliveryTick >= 10L) {
-                    DeliveryBridge.tickDelivery(level, this);
-                    this.lastDeliveryTick = this.tickCounter;
-                }
-                if (AutomationConfig.autoAccept && this.tickCounter - this.lastGreetTick >= 10L) {
-                    WalkInGreetBridge.tickGreet(level, this);
-                    this.lastGreetTick = this.tickCounter;
-                }
-                if (AutomationConfig.autoAccept && this.tickCounter - this.lastFetchTick >= 10L) {
-                    OrderFetchBridge.tickFetch(level, this);
-                    this.lastFetchTick = this.tickCounter;
-                }
-                if (!AutomationConfig.autoWash || this.tickCounter - this.lastDishwashTick < 10L) continue;
+        final long t = this.tickCounter;
+
+        // 每 tick 必须推进：任务超时检测（含自动接单）+ 点单铃召唤（WALK_TARGET 需要每 tick 续约）
+        forEachLevel(server, "每tick", level -> {
+            TaskManager.getInstance().tick(t, level);
+            PlayerOrderBellBridge.tickActive(level);
+        });
+
+        // 每 5 秒：女仆卡住自愈（检测到就清，返回值只用于统计，不再留空 if）
+        if (t - this.lastStuckCheckTick >= DELAY_STUCK_CHECK) {
+            this.lastStuckCheckTick = t;
+            forEachLevel(server, "卡住自愈", level -> {
+                MaidUtils.checkAndResetStuckMaids(level, t, STUCK_TASK_TIMEOUT, 1.0);
+                MaidUtils.checkAndResetIdleStuckMaids(level);
+            });
+        }
+
+        // 每 0.5 秒：各自动化阶段。判定一次、遍历全部维度。
+        if (t - this.lastCookingTick >= DELAY_COOKING) {
+            this.lastCookingTick = t;
+            forEachLevel(server, "烹饪", level -> CookingBridge.tickCooking(level, this));
+        }
+        if (AutomationConfig.autoPack && t - this.lastPackagingTick >= DELAY_PACKAGING) {
+            this.lastPackagingTick = t;
+            forEachLevel(server, "打包", level -> PackagingBridge.tickPackaging(level, this));
+        }
+        if (AutomationConfig.waiterDeliver && t - this.lastDeliveryTick >= DELAY_DELIVERY) {
+            this.lastDeliveryTick = t;
+            forEachLevel(server, "配送", level -> DeliveryBridge.tickDelivery(level, this));
+        }
+        if (AutomationConfig.autoAccept && t - this.lastGreetTick >= DELAY_GREET) {
+            this.lastGreetTick = t;
+            forEachLevel(server, "到店接待", level -> WalkInGreetBridge.tickGreet(level, this));
+        }
+        if (AutomationConfig.autoAccept && t - this.lastFetchTick >= DELAY_FETCH) {
+            this.lastFetchTick = t;
+            forEachLevel(server, "取单入台", level -> OrderFetchBridge.tickFetch(level, this));
+        }
+        if (AutomationConfig.autoWash && t - this.lastDishwashTick >= DELAY_DISHWASH) {
+            this.lastDishwashTick = t;
+            forEachLevel(server, "洗碗/补货", level -> {
                 DishwashingBridge.tickDishwashing(level, this);
                 RestockBridge.tickRestock(level, this);
-                this.lastDishwashTick = this.tickCounter;
-            }
-            catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.error("Business tick error in dimension {}", level.dimension().location(), t);
-            }
+            });
         }
 
-        // 玩家订单托管：仅在主世界统一扫描超时、退款（全局唯一，不按维度重复）
+        // 玩家订单托管：全局唯一账本，只在主世界统一扫描超时、退款
         try {
-            ServerLevel ow = server.overworld();
-            PlayerOrderEscrow.get(server).tick(server, ow);
-        } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("Escrow tick error", t);
+            PlayerOrderEscrow.get(server).tick(server, server.overworld());
+        } catch (Throwable t2) {
+            MaidRestaurantBusiness.LOGGER.error("Escrow tick error", t2);
         }
     }
 
-    public Map<BlockPos, Long> getOrderCooldowns() {
-        return this.orderCooldowns;
-    }
-
-    public Map<BlockPos, BlockPos> getCounterToMachine() {
-        return this.counterToMachine;
-    }
-
-    public Map<BlockPos, ActiveOrder> getActiveOrders() {
-        return this.activeOrders;
-    }
-
-    public Set<BlockPos> getActivatedMachines() {
-        return this.activatedMachines;
+    /**
+     * 遍历全部维度执行一段逻辑：单维度异常只影响该维度，不打断其它维度与本 tick 的后续阶段。
+     */
+    private void forEachLevel(MinecraftServer server, String phase, Consumer<ServerLevel> action) {
+        for (ServerLevel level : server.getAllLevels()) {
+            try {
+                action.accept(level);
+            } catch (Throwable t) {
+                MaidRestaurantBusiness.LOGGER.error("Business tick error in dimension {} ({})",
+                        level.dimension().location(), phase, t);
+            }
+        }
     }
 
     public MinecraftServer getServer() {
         return this.server;
     }
-    
+
     public long getTickCounter() {
         return this.tickCounter;
-    }
-
-    private void cleanupExpiredOrders(ServerLevel level) {
-        if (this.activeOrders.isEmpty()) {
-            return;
-        }
-        Iterator<Map.Entry<BlockPos, ActiveOrder>> it = this.activeOrders.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<BlockPos, ActiveOrder> entry = it.next();
-            ActiveOrder order = entry.getValue();
-            if (this.tickCounter - order.createdTick > ACTIVE_ORDER_TIMEOUT) {
-                try {
-                    CookingBridge.cancelCookRequestsForCounter(level, entry.getKey());
-                } catch (Throwable t) {
-                    MaidRestaurantBusiness.LOGGER.warn("Failed to cancel cooking tasks for expired order", t);
-                }
-                it.remove();
-            }
-        }
     }
 }
