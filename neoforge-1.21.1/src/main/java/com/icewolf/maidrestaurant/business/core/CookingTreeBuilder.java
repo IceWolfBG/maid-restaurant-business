@@ -5,12 +5,15 @@ import com.mastermarisa.maid_restaurant.api.ICookCapability;
 import com.mastermarisa.maid_restaurant.capability.CapabilityRegistry;
 import com.mastermarisa.maid_restaurant.core.recipe.IngredientStack;
 import com.mastermarisa.maid_restaurant.core.recipe.RecipeCacheBuilder;
+import com.mastermarisa.maid_restaurant.core.tree.ExecutionNode;
 import com.mastermarisa.maid_restaurant.core.tree.RecipeNode;
 import com.mastermarisa.maid_restaurant.core.tree.RecipeStep;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.Recipe;
@@ -96,6 +99,21 @@ public final class CookingTreeBuilder {
     public static Plan plan(ServerLevel level, ItemStack output, int count,
                             KitchenStock.CookStock stock, EntityMaid cook,
                             java.util.Set<Long> coveredSupplies) {
+        return plan(level, output, count, stock, cook, coveredSupplies, null);
+    }
+
+    /**
+     * @param reserved 这位厨师<b>已经被占用</b>的材料（物品 -&gt; 份数）。
+     *                 来源有二：① 他池子里还没做完的在途请求（本体请求树的直接输入）；
+     *                 ② 本次派发刚刚派给他的其它菜。判「材料够不够」时按此扣减，
+     *                 避免一张单里的三道菜共用同一种材料时把料算三遍、最后两条注定做不出来。
+     *                 <b>必须是一位厨师自己的预约</b>：{@link KitchenStock.CookStock#count} 只统计
+     *                 他本人随身 + 他执照储存区，用全店合计去扣减会误伤储存区互不相交的厨师。
+     *                 可为 null（表示不做材料预约，行为与 0.3.0 一致）。
+     */
+    public static Plan plan(ServerLevel level, ItemStack output, int count,
+                            KitchenStock.CookStock stock, EntityMaid cook,
+                            java.util.Set<Long> coveredSupplies, Map<Item, Integer> reserved) {
         if (level == null || output == null || output.isEmpty() || count <= 0) {
             return null;
         }
@@ -108,7 +126,7 @@ public final class CookingTreeBuilder {
         if (fromStock > 0) {
             return fetchPlan(output, count, fromStock);
         }
-        Pick pick = pickRecipe(level, output, count, stock, cook);
+        Pick pick = pickRecipe(level, output, count, stock, cook, reserved);
         if (pick == null || pick.best == null) {
             return null;
         }
@@ -116,7 +134,7 @@ public final class CookingTreeBuilder {
         // 这一轮最多只能做「这位厨师材料够的量」；再按零头对齐（余数留给下一轮补）
         int serveCap = best.maxCraft * best.resultCount;
         int want = serveCap > 0 ? Math.min(count, serveCap) : count;
-        int serve = alignedServe(level, want, best, pick.candidates, stock, cook);
+        int serve = alignedServe(level, want, best, pick.candidates, stock, cook, reserved);
         int craftTimes = (serve + best.resultCount - 1) / best.resultCount;
         int totalOutput = craftTimes * best.resultCount;
         int waste = Math.max(0, totalOutput - count);
@@ -182,7 +200,8 @@ public final class CookingTreeBuilder {
      * 需求 3 份 + 只有产出 9 的配方时：{@code rc > count}，直接按 3 份请求（本体只开火 1 次）。
      */
     private static int alignedServe(ServerLevel level, int count, Choice best, List<Choice> candidates,
-                                    KitchenStock.CookStock stock, EntityMaid cook) {
+                                    KitchenStock.CookStock stock, EntityMaid cook,
+                                    Map<Item, Integer> reserved) {
         int rc = best.resultCount;
         if (rc <= 1 || count <= rc) {
             return count;
@@ -200,7 +219,8 @@ public final class CookingTreeBuilder {
                 continue;
             }
             // 零头也要真能开火，否则订单会少交付一份——那比多做一份更糟
-            int ready = countReadyInputs(level, c.capability, c.recipe, c.inputs, remainder, stock, cook);
+            int ready = countReadyInputs(level, c.capability, c.recipe, c.inputs, remainder, stock, cook,
+                    reserved);
             if (ready >= c.inputs.size()) {
                 return aligned;
             }
@@ -214,7 +234,8 @@ public final class CookingTreeBuilder {
     }
 
     private static Pick pickRecipe(ServerLevel level, ItemStack output, int count,
-                                   KitchenStock.CookStock stock, EntityMaid cook) {
+                                   KitchenStock.CookStock stock, EntityMaid cook,
+                                   Map<Item, Integer> reserved) {
         List<Choice> candidates = new ArrayList<Choice>();
         for (ICookCapability capability : CapabilityRegistry.getAll()) {
             List<net.minecraft.world.item.crafting.RecipeHolder<?>> recipes;
@@ -270,7 +291,10 @@ public final class CookingTreeBuilder {
                             ++readyInputs;
                             continue;
                         }
-                        int avail = stock.count(level, cook, input.getIngredient());
+                        // 扣掉已被这位厨师其它在途/本轮已派的菜占用的量，
+                        // 否则同一张单里共用同一种材料的两道菜都会以为自己够料
+                        int avail = Math.max(0, stock.count(level, cook, input.getIngredient())
+                                - reservedOf(reserved, input.getIngredient()));
                         if (avail >= need) {
                             ++readyInputs;
                         } else {
@@ -336,7 +360,8 @@ public final class CookingTreeBuilder {
     /** 该配方有几样输入是「够开火 1 次」的（只看这位厨师自己的库存）。 */
     private static int countReadyInputs(ServerLevel level, ICookCapability capability, Recipe<?> recipe,
                                         List<IngredientStack> inputs, int count,
-                                        KitchenStock.CookStock stock, EntityMaid cook) {
+                                        KitchenStock.CookStock stock, EntityMaid cook,
+                                        Map<Item, Integer> reserved) {
         int ready = 0;
         for (IngredientStack input : inputs) {
             try {
@@ -345,13 +370,101 @@ public final class CookingTreeBuilder {
                     ready++;
                     continue;
                 }
-                if (stock != null && stock.count(level, cook, input.getIngredient()) >= need) {
+                if (stock != null && stock.count(level, cook, input.getIngredient())
+                        - reservedOf(reserved, input.getIngredient()) >= need) {
                     ready++;
                 }
             } catch (Throwable ignored) {
             }
         }
         return ready;
+    }
+
+    // ---------------- 材料预约（同一张单的多道菜共用材料时不重复计数） ----------------
+
+    /**
+     * 这位厨师已经被占用的材料量：查询时把该 {@link Ingredient} 能匹配到的所有物品的预约量相加。
+     * 预约只记在 {@code getItems()[0]} 上（见 {@link #reserveTree(Map, RecipeNode)}），
+     * 所以同一条 {@code Ingredient} 只会被扣一次，不会因为标签里有 3 个物品就扣 3 倍。
+     */
+    private static int reservedOf(Map<Item, Integer> reserved, Ingredient ingredient) {
+        if (reserved == null || reserved.isEmpty() || ingredient == null || ingredient.isEmpty()) {
+            return 0;
+        }
+        try {
+            int total = 0;
+            for (ItemStack stack : ingredient.getItems()) {
+                if (stack == null || stack.isEmpty()) {
+                    continue;
+                }
+                Integer amount = reserved.get(stack.getItem());
+                if (amount != null && amount > 0) {
+                    total += amount;
+                }
+            }
+            return total;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** 把「这份计划会消耗的材料」记进这位厨师的预约表（直接输入 = 根节点的子节点）。 */
+    public static void reserveTree(Map<Item, Integer> reserved, RecipeNode node) {
+        if (reserved == null || node == null) {
+            return;
+        }
+        try {
+            List<RecipeNode> children = node.getChildren();
+            if (children == null) {
+                return;
+            }
+            for (RecipeNode child : children) {
+                if (child == null) {
+                    continue;
+                }
+                reserve(reserved, child.getIngredient(), child.getCount());
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 同上，用于池里在途请求的 {@link ExecutionNode} 树（烘焙前也能读到直接输入与份数）。 */
+    public static void reserveTree(Map<Item, Integer> reserved, ExecutionNode root) {
+        if (reserved == null || root == null) {
+            return;
+        }
+        try {
+            List<ExecutionNode> children = root.getChildren();
+            if (children == null) {
+                return;
+            }
+            for (ExecutionNode child : children) {
+                if (child == null) {
+                    continue;
+                }
+                reserve(reserved, child.getIngredient(), child.getCount());
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 记一笔材料预约。只记到 {@code ingredient.getItems()[0]}：
+     * 标签型原料如果每个匹配物品都记一遍，{@link #reservedOf} 求和时会变成 3 倍扣减，
+     * 把本来能做出来的菜误判成缺料。记第一个物品足以让「同一条 Ingredient 再查一次」扣对。
+     */
+    private static void reserve(Map<Item, Integer> reserved, Ingredient ingredient, int amount) {
+        if (ingredient == null || ingredient.isEmpty() || amount <= 0) {
+            return;
+        }
+        try {
+            ItemStack[] items = ingredient.getItems();
+            if (items == null || items.length == 0 || items[0] == null || items[0].isEmpty()) {
+                return;
+            }
+            reserved.merge(items[0].getItem(), amount, Integer::sum);
+        } catch (Throwable ignored) {
+        }
     }
 
     /**

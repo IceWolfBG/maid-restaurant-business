@@ -292,6 +292,63 @@ public final class CookingDispatcher {
         }
 
         /**
+         * 每位厨师<b>已经被占用</b>的材料：物品 → 份数，供「材料够不够」判定扣减。
+         *
+         * <p>来源是池里所有<b>已绑定 owner</b> 的在途请求，取其请求树（{@code ExecutionNode}）的直接输入。
+         * 这样「同一位厨师身上排着两道都要猪肉的菜」不会把同一批猪肉算两遍。
+         *
+         * <p>未绑定 owner 的请求不记：它们还没落到具体厨师头上，硬摊到所有人会误伤
+         * 「储存区互不相交」的其它厨师（{@code CookStock.count} 只统计厨师自己的随身 + 储存区）。
+         */
+        Map<UUID, Map<Item, Integer>> reservedByCook(BlockPos machine) {
+            Map<UUID, Map<Item, Integer>> out = new HashMap<UUID, Map<Item, Integer>>();
+            CookingRequestBus b = bus();
+            RestaurantKey key = keyOf(machine);
+            if (b == null || key == null) {
+                return out;
+            }
+            try {
+                RequestPool<CookingRequest> pool = b.pool(key);
+                if (pool == null) {
+                    return out;
+                }
+                for (Object raw : pool.getEntries()) {
+                    RequestPool.Entry entry = (RequestPool.Entry) raw;
+                    UUID owner = entry.getOwner();
+                    if (owner == null) {
+                        continue;
+                    }
+                    Object request = entry.getRequest();
+                    if (request instanceof CookingRequest cooking && cooking.root != null) {
+                        CookingTreeBuilder.reserveTree(mapFor(out, owner), cooking.root);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            return out;
+        }
+
+        /** 这位厨师当前的预约表（没有就返回 null，判定时按「没有预约」处理）。 */
+        Map<Item, Integer> reservedFor(Map<UUID, Map<Item, Integer>> reservedByCook, UUID cookId) {
+            if (reservedByCook == null || cookId == null) {
+                return null;
+            }
+            return reservedByCook.get(cookId);
+        }
+
+        /** 这道菜派给某位厨师后，立刻把他的材料占用记进预约表（同单的后续菜据此扣减）。 */
+        void reserveFor(Map<UUID, Map<Item, Integer>> reservedByCook, Dish dish) {
+            if (reservedByCook == null || dish == null || dish.cook == null || dish.plan == null) {
+                return;
+            }
+            CookingTreeBuilder.reserveTree(mapFor(reservedByCook, dish.cook.getUUID()), dish.plan.node);
+        }
+
+        private static Map<Item, Integer> mapFor(Map<UUID, Map<Item, Integer>> reservedByCook, UUID cookId) {
+            return reservedByCook.computeIfAbsent(cookId, k -> new HashMap<Item, Integer>());
+        }
+
+        /**
          * 这条请求<b>是否已经真的开工</b>（能不能撤的判据）。
          *
          * <p><b>不能用 {@code owner != null}</b>：派发时我们为了「不让做不了的厨师抢走」会<b>预绑定</b>
@@ -448,6 +505,9 @@ public final class CookingDispatcher {
             for (BlockPos fridgePos : stations.fridges) {
                 coveredSupplies.add(fridgePos.asLong());
             }
+            // 材料预约：池里在途请求已经占掉的料，按「它的 owner」记到该厨师名下；
+            // 之后本轮每派出一道菜，立刻把它的直接输入也记进去（见下方 dishes.add 处）
+            Map<UUID, Map<Item, Integer>> reservedByCook = reservedByCook(machine);
             int published = 0;
             int orders = 0;
             int cancelled = 0;
@@ -516,7 +576,8 @@ public final class CookingDispatcher {
                     // 选一位「确实能做这道菜」的厨师；没人能做就不派（旧版的先算后派）
                     // 本台也在排除集里：它自己的成品已经算进 local，直取会取回同一份
                     coveredSupplies.add(counter.asLong());
-                    Dish chosen = pickDish(counter, id, missing, item, stocks, busy, coveredSupplies);
+                    Dish chosen = pickDish(counter, id, missing, item, stocks, busy, coveredSupplies,
+                            reservedByCook);
                     if (chosen == null) {
                         ++unpickable;
                         continue;
@@ -527,6 +588,8 @@ public final class CookingDispatcher {
                     // 反例（0.3.0 的 bug）：先收集全部 dish 再统一入池，收集期间 busy 没变，
                     // 三道菜全被判给同一位厨师，另一位从头到尾不动。
                     busy.add(chosen.cook.getUUID());
+                    // 同样立刻占住他这份材料：否则同单里共用材料的下一道菜会再算一遍同样的料
+                    reserveFor(reservedByCook, chosen);
                 }
                 if (dishes.isEmpty()) {
                     continue;
@@ -608,6 +671,8 @@ public final class CookingDispatcher {
             for (BlockPos coveredFridge : stations.fridges) {
                 coveredSupplies.add(coveredFridge.asLong());
             }
+            // 材料预约口径与操作台一致（挂单夹同样是一张单多道菜共用料）
+            Map<UUID, Map<Item, Integer>> reservedByCook = reservedByCook(machine);
             int published = 0;
             int cancelled = 0;
             int unpickable = 0;
@@ -664,7 +729,8 @@ public final class CookingDispatcher {
                             BLOCKED_UNTIL.put(failKey, now + COOK_FAIL_COOLDOWN);
                             continue;
                         }
-                        Dish chosen = pickDish(clipPos, id, missing, item, stocks, busy, coveredSupplies);
+                        Dish chosen = pickDish(clipPos, id, missing, item, stocks, busy, coveredSupplies,
+                                reservedByCook);
                         if (chosen == null) {
                             ++unpickable;
                             continue;
@@ -673,6 +739,7 @@ public final class CookingDispatcher {
                         dishes.add(chosen);
                         // 与操作台同一条：立刻占住，避免同一张单的菜全堆给同一位厨师
                         busy.add(chosen.cook.getUUID());
+                        reserveFor(reservedByCook, chosen);
                     }
                     if (dishes.isEmpty()) {
                         continue;
@@ -725,7 +792,7 @@ public final class CookingDispatcher {
          */
         Dish pickDish(BlockPos counter, String itemId, int missing, Item item,
                       List<KitchenStock.CookStock> stocks, Set<UUID> busy,
-                      Set<Long> coveredSupplies) {
+                      Set<Long> coveredSupplies, Map<UUID, Map<Item, Integer>> reservedByCook) {
             if (stocks == null || stocks.isEmpty()) {
                 lastSkipReason = "没有可用主厨（执照没绑定/店名不符）";
                 return null;
@@ -762,8 +829,9 @@ public final class CookingDispatcher {
                 }
                 ++alive;
                 // 先查这位厨师自己的储存区有没有成品（本体 NodePlanner 的 fetch 优先），没有才找配方开火
+                // 材料预约按厨师分开传：他的在途请求 + 本轮已派给他的菜占掉的料，必须先扣掉
                 CookingTreeBuilder.Plan plan = CookingTreeBuilder.plan(level, new ItemStack(item),
-                        missing, cs, maid, coveredSupplies);
+                        missing, cs, maid, coveredSupplies, reservedFor(reservedByCook, cs.id));
                 if (plan == null) {
                     // 这位厨师既没成品也没配方。不能立刻 return —— 别的厨师储存区可能正好有这道菜的成品
                     //（本体的 fetch 通路压根不需要配方，OTC 里确实有这种菜）。
