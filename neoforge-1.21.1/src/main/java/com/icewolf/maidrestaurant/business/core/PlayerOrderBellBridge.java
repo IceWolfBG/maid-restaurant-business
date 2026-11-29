@@ -12,12 +12,14 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
@@ -33,7 +35,12 @@ import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemHandlerHelper;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 /**
  * 玩家订单点单铃召唤侍者（玩家自动接单扩展）。
@@ -69,6 +76,19 @@ public final class PlayerOrderBellBridge {
 
     // 女仆 PersistentData 键（与 WalkInGreetBridge / OrderFetchBridge 完全隔离）
     private static final String TAG_MACHINE = "BusinessBellMachine";
+
+    /**
+     * 正在执行点单铃流程的侍者：uuid → 所在维度。
+     *
+     * <p>原来每 tick 调 {@code MaidUtils.getLoadedMaids(level)}（即 {@code getAllEntities()} 全量快照），
+     * 只为在几百个实体里找身上带 {@link #TAG_MACHINE} 的那一两个侍者。改成注册表后每 tick 只查表里的
+     * uuid；另每 5 秒按当前维度兜底重扫一次，覆盖「服务端重启 / 维度重载后静态表为空、但女仆身上
+     * 还带着任务标记」的情况。
+     */
+    private static final Map<UUID, ResourceKey<Level>> ACTIVE = new LinkedHashMap<UUID, ResourceKey<Level>>();
+    private static final Map<ResourceKey<Level>, Long> LAST_RESCAN = new HashMap<ResourceKey<Level>, Long>();
+    private static final long RESCAN_INTERVAL = 100L;
+
     private static final String TAG_BELL = "BusinessBellBellPos";
     private static final String TAG_STAGE = "BusinessBellStage";
     private static final String TAG_START = "BusinessBellStart";
@@ -225,8 +245,23 @@ public final class PlayerOrderBellBridge {
     public static void tickActive(ServerLevel level) {
         try {
             BusinessManager manager = MaidRestaurantBusiness.getManager();
-            for (EntityMaid maid : MaidUtils.getLoadedMaids(level)) {
-                if (!maid.isAlive() || !maid.getPersistentData().contains(TAG_MACHINE)) {
+            ResourceKey<Level> dim = level.dimension();
+            // 兜底重扫：静态表为空（刚启动 / 维度重载）或女仆被外部塞了标记时补回注册表
+            long now = level.getGameTime();
+            Long last = LAST_RESCAN.get(dim);
+            if (last == null || now - last.longValue() >= RESCAN_INTERVAL) {
+                LAST_RESCAN.put(dim, Long.valueOf(now));
+                rescanActive(level);
+            }
+            // 快照迭代：process 收尾会走 clearState → ACTIVE.remove，直接迭代会 CME
+            for (Map.Entry<UUID, ResourceKey<Level>> entry : new ArrayList<>(ACTIVE.entrySet())) {
+                if (!dim.equals(entry.getValue())) {
+                    continue;
+                }
+                Entity entity = level.getEntity(entry.getKey());
+                if (!(entity instanceof EntityMaid maid) || !maid.isAlive()
+                        || !maid.getPersistentData().contains(TAG_MACHINE)) {
+                    ACTIVE.remove(entry.getKey());
                     continue;
                 }
                 try {
@@ -239,6 +274,25 @@ public final class PlayerOrderBellBridge {
         } catch (Throwable t) {
             MaidRestaurantBusiness.LOGGER.error("[点单铃] tickActive 异常", t);
         }
+    }
+
+    /** 按当前维度兜底重扫：把身上带 {@link #TAG_MACHINE} 的侍者补进注册表，并清掉已失效的条目。 */
+    private static void rescanActive(ServerLevel level) {
+        ResourceKey<Level> dim = level.dimension();
+        for (Entity entity : level.getAllEntities()) {
+            if (entity instanceof EntityMaid maid && maid.getPersistentData().contains(TAG_MACHINE)) {
+                ACTIVE.put(maid.getUUID(), dim);
+            }
+        }
+        ACTIVE.entrySet().removeIf(entry -> dim.equals(entry.getValue())
+                && !(level.getEntity(entry.getKey()) instanceof EntityMaid maid
+                     && maid.getPersistentData().contains(TAG_MACHINE)));
+    }
+
+    /** 服务端启动时清空注册表：新服务端的 uuid 集合与旧存档无关。 */
+    public static void clearRuntimeState() {
+        ACTIVE.clear();
+        LAST_RESCAN.clear();
     }
 
     /** TaskManager 的 heartbeat 用的字段是它自己的 currentTick，这里传一个明确值便于未来排查。 */
@@ -407,6 +461,7 @@ public final class PlayerOrderBellBridge {
         data.remove(TAG_WAIT_SINCE);
         data.remove(TAG_ORDER_ID);
 
+        ACTIVE.put(maid.getUUID(), level.dimension());
         MaidUtils.setOccupied(maid, true);
         MaidUtils.startTask(maid, machine, "bell_order", tick);
         // 立刻标成 IN_PROGRESS：走路 + 5s 等待期间由每 tick 心跳续命，
@@ -529,6 +584,7 @@ public final class PlayerOrderBellBridge {
     }
 
     private static void clearState(EntityMaid maid) {
+        ACTIVE.remove(maid.getUUID());
         CompoundTag data = maid.getPersistentData();
         data.remove(TAG_MACHINE);
         data.remove(TAG_BELL);

@@ -4,7 +4,6 @@ import cn.breezeth.ordertocook.block.entity.DishwasherBlockEntity;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper;
-import com.icewolf.maidrestaurant.business.config.AutomationConfig;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.core.BusinessManager;
@@ -24,9 +23,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
-import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
@@ -45,7 +42,6 @@ import net.neoforged.neoforge.common.util.FakePlayer;
 import net.neoforged.neoforge.common.util.FakePlayerFactory;
 import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemHandlerHelper;
-import net.neoforged.neoforge.server.ServerLifecycleHooks;
 
 public class DishwashingBridge {
     private static final int STATE_GO_TO_PLATE = 0;
@@ -108,11 +104,10 @@ public class DishwashingBridge {
             return false;
         }
         try {
-            Object prop = state.getProperties().stream().filter(p -> p.getName().equals("stage")).findFirst().orElse(null);
-            if (prop instanceof IntegerProperty) {
-                IntegerProperty intProp = (IntegerProperty)prop;
-                int stage = (Integer)state.getValue(intProp);
-                return (Boolean)isDirtyStageMethod.invoke(null, stage);
+            IntegerProperty intProp = WorldScan.intProperty(state, "stage");
+            if (intProp != null) {
+                int stage = (Integer) state.getValue(intProp);
+                return (Boolean) isDirtyStageMethod.invoke(null, stage);
             }
         }
         catch (Throwable t) {

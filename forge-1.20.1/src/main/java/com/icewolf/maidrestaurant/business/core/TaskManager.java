@@ -7,16 +7,12 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
-import com.icewolf.maidrestaurant.business.block.OrderClipBlock;
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
-import com.icewolf.maidrestaurant.business.config.AutomationConfig;
-import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.AABB;
 
 import java.util.*;
@@ -194,8 +190,8 @@ public class TaskManager {
     // 各类检索缓存的重建间隔（tick）
     private static final long MAID_CACHE_INTERVAL = 10L;
     private static final long PLATE_CACHE_INTERVAL = 10L;
-    private static final long DISH_CACHE_INTERVAL = 10L;
-    private static final long CLIP_CACHE_INTERVAL = 10L;
+    /** 区域扫描间隔：一趟遍历同时重建脏盘/洗碗机/盘子架与挂单夹缓存。 */
+    private static final long SCAN_INTERVAL = 10L;
     private static final int CLIP_Y_RANGE = 8; // 挂单夹归属的垂直搜索范围
 
     /**
@@ -218,10 +214,10 @@ public class TaskManager {
         Map<Long, List<BlockPos>> dirtyPlates = new HashMap<>();
         Map<Long, List<BlockPos>> dishwashers = new HashMap<>();
         Map<Long, List<BlockPos>> plateRacks = new HashMap<>();
-        long dishTick = 0L;
+        /** 区域扫描时间戳：脏盘/洗碗机/盘子架/挂单夹共用一次遍历。 */
+        long scanTick = 0L;
         Map<Long, List<BlockPos>> emptyClips = new HashMap<>();
         Map<Long, List<BlockPos>> clipsWithOrder = new HashMap<>();
-        long clipTick = 0L;
     }
 
     private final Map<String, DimCache> caches = new HashMap<>();
@@ -564,11 +560,12 @@ public class TaskManager {
             }
         }
 
-        // 挂单夹缓存：即使暂无侍者/厨师任务也保持更新，使空夹/有单夹被即时识别
+        // 区域扫描：一趟立方遍历同时重建脏盘/洗碗机/盘子架与挂单夹缓存，
+        // 替代历史上两个方法各自把同一片区域再走一遍。
         try {
-            ensureClipCaches(level);
+            scanMachineArea(level);
         } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.error("TaskManager: 挂单夹缓存更新异常", e);
+            MaidRestaurantBusiness.LOGGER.error("TaskManager: 区域扫描异常", e);
         }
 
         // 清理ASSIGNED状态超时的任务（女仆未开始交互，自动失败重新分配）
@@ -788,67 +785,127 @@ public class TaskManager {
     }
 
     /**
-     * 重建洗碗相关缓存（脏盘 + 洗碗机），每10tick一次、按本维度激活打单机隔离。
-     * 一次立方扫描同时收集脏盘与洗碗机，替代 DishwashingBridge 原先每台机器两次立方扫描，
-     * 并改用按维度分桶的 ActivationCache，避免跨维度空转。
+     * 打单机周围区域扫描：<b>一趟</b>立方遍历同时重建脏盘 / 洗碗机 / 盘子架与挂单夹缓存。
+     *
+     * <p>历史实现是 {@code ensureDishCaches} 与 {@code ensureClipCaches} 各自
+     * {@code BlockPos.betweenClosed} 一遍同一片水平区域（垂直范围 4 与 8），
+     * 同一格要读两次 {@code BlockState}，且每格都伴随 {@code getClass().getName().contains(...)}。
+     * 合并后空气直接跳过、普通方块不取 BlockEntity，方块分类与整数属性走 {@link WorldScan} 的
+     * Block 级缓存。挂单夹仍按「先收集候选、再归给水平最近的机器」两步，保证一个夹只属于一台机器。
      */
-    private void ensureDishCaches(ServerLevel level) {
+    private void scanMachineArea(ServerLevel level) {
         DimCache c = cache(level);
-        if (currentTick - c.dishTick < DISH_CACHE_INTERVAL) return;
-        c.dishTick = currentTick;
+        if (currentTick - c.scanTick < SCAN_INTERVAL) return;
+        c.scanTick = currentTick;
         try {
-            int scanRange = PerformanceConfig.dishScanRange;
+            final int flatRange = PerformanceConfig.dishScanRange;
+            final int plateY = 4;
+            final int vRange = Math.max(plateY, CLIP_Y_RANGE);
+
             Set<BlockPos> active = ActivationCache.getActivatedMachines(level);
             Set<Long> activeKeys = new HashSet<>();
             for (BlockPos m : active) activeKeys.add(m.asLong());
             c.dirtyPlates.keySet().retainAll(activeKeys);
             c.dishwashers.keySet().retainAll(activeKeys);
             c.plateRacks.keySet().retainAll(activeKeys);
+            c.emptyClips.keySet().retainAll(activeKeys);
+            c.clipsWithOrder.keySet().retainAll(activeKeys);
+
+            Map<Long, List<BlockPos>> emptyMap = new HashMap<>();
+            Map<Long, List<BlockPos>> filledMap = new HashMap<>();
+            for (BlockPos m : active) {
+                emptyMap.put(m.asLong(), new ArrayList<>());
+                filledMap.put(m.asLong(), new ArrayList<>());
+            }
+            Set<BlockPos> clipCandidates = new HashSet<>();
+
             for (BlockPos machinePos : active) {
                 long key = machinePos.asLong();
                 List<BlockPos> dirty = new ArrayList<>();
                 List<BlockPos> washers = new ArrayList<>();
                 List<BlockPos> racks = new ArrayList<>();
+
                 for (BlockPos pos : BlockPos.betweenClosed(
-                        machinePos.offset(-scanRange, -4, -scanRange),
-                        machinePos.offset(scanRange, 4, scanRange))) {
-                    try {
-                        BlockState state = level.getBlockState(pos);
-                        String blockClass = state.getBlock().getClass().getName();
-                        if (blockClass.contains("FoodPlateBlock")
-                                && DishwashingBridge.isDirtyStage(state)) {
-                            dirty.add(pos.immutable());
+                        machinePos.offset(-flatRange, -vRange, -flatRange),
+                        machinePos.offset(flatRange, vRange, flatRange))) {
+                    // 先按偏移判定这格参与哪份缓存：垂直 5~8 层只对挂单夹有意义，
+                    // 超出两份缓存范围的格连 BlockState 都不读。
+                    int dx = Math.abs(pos.getX() - machinePos.getX());
+                    int dy = Math.abs(pos.getY() - machinePos.getY());
+                    int dz = Math.abs(pos.getZ() - machinePos.getZ());
+                    boolean inDish = dx <= flatRange && dz <= flatRange && dy <= plateY;
+                    boolean inClip = dx <= flatRange && dz <= flatRange && dy <= CLIP_Y_RANGE;
+                    if (!inDish && !inClip) continue;
+
+                    BlockState state = level.getBlockState(pos);
+                    // 空气占绝大多数格：直接跳过
+                    if (state.isAir()) continue;
+
+                    // 没有方块实体的方块不必走区块的 BE 查找
+                    BlockEntity be = state.hasBlockEntity() ? level.getBlockEntity(pos) : null;
+
+                    if (inDish) {
+                        int kind = WorldScan.kind(state.getBlock());
+                        if (kind == WorldScan.KIND_FOOD_PLATE) {
+                            if (DishwashingBridge.isDirtyStage(state)) dirty.add(pos.immutable());
+                        } else if (kind == WorldScan.KIND_PLATE_SHELF) {
+                            if (isPlateRackAvailable(state)) racks.add(pos.immutable());
                         }
-                        // 顺带收集可放干净盘子的盘子架（未满），替代女仆各自±12立方扫描
-                        if (blockClass.contains("PlateShelf") && isPlateRackAvailable(state)) {
-                            racks.add(pos.immutable());
-                        }
-                    } catch (Exception ignore) {}
-                    try {
-                        if (level.getBlockEntity(pos) instanceof DishwasherBlockEntity) {
-                            washers.add(pos.immutable());
-                        }
-                    } catch (Exception ignore) {}
+                        if (be instanceof DishwasherBlockEntity) washers.add(pos.immutable());
+                    }
+                    if (inClip && be instanceof OrderClipBlockEntity) {
+                        clipCandidates.add(pos.immutable());
+                    }
                 }
+
                 c.dirtyPlates.put(key, dirty);
                 c.dishwashers.put(key, washers);
                 c.plateRacks.put(key, racks);
             }
+
+            // 每个夹归给合格范围内水平距离最近的机器（一个夹只归一台，不跨店重复挂单）
+            for (BlockPos clipPos : clipCandidates) {
+                if (!(level.getBlockEntity(clipPos) instanceof OrderClipBlockEntity clip)) continue;
+                BlockPos nearest = null;
+                double bestDist = Double.MAX_VALUE;
+                for (BlockPos m : active) {
+                    int dx = Math.abs(clipPos.getX() - m.getX());
+                    int dy = Math.abs(clipPos.getY() - m.getY());
+                    int dz = Math.abs(clipPos.getZ() - m.getZ());
+                    if (dx > flatRange || dz > flatRange || dy > CLIP_Y_RANGE) continue;
+                    double dist = (double) dx * dx + (double) dz * dz;
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        nearest = m;
+                    }
+                }
+                if (nearest == null) continue;
+                if (clip.isEmpty()) {
+                    emptyMap.get(nearest.asLong()).add(clipPos);
+                } else {
+                    filledMap.get(nearest.asLong()).add(clipPos);
+                }
+            }
+
+            c.emptyClips.clear();
+            c.emptyClips.putAll(emptyMap);
+            c.clipsWithOrder.clear();
+            c.clipsWithOrder.putAll(filledMap);
         } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.error("TaskManager: 洗碗缓存更新异常", e);
+            MaidRestaurantBusiness.LOGGER.error("TaskManager: 区域扫描异常", e);
         }
     }
 
     /** 获取指定打单机周围缓存的脏盘位置（中心化检索，10tick更新） */
     public List<BlockPos> getCachedDirtyPlates(ServerLevel level, BlockPos machinePos) {
-        ensureDishCaches(level);
+        scanMachineArea(level);
         List<BlockPos> r = cache(level).dirtyPlates.get(machinePos.asLong());
         return r != null ? r : java.util.Collections.emptyList();
     }
 
     /** 获取指定打单机周围缓存的洗碗机位置（中心化检索，10tick更新） */
     public List<BlockPos> getCachedDishwashers(ServerLevel level, BlockPos machinePos) {
-        ensureDishCaches(level);
+        scanMachineArea(level);
         List<BlockPos> r = cache(level).dishwashers.get(machinePos.asLong());
         return r != null ? r : java.util.Collections.emptyList();
     }
@@ -856,10 +913,9 @@ public class TaskManager {
     /** 判断盘子架是否还能放干净盘子（plates 属性<18；无该属性视为可放），与原实时扫描判定一致 */
     private static boolean isPlateRackAvailable(BlockState state) {
         try {
-            net.minecraft.world.level.block.state.properties.Property<?> prop =
-                state.getProperties().stream().filter(p -> p.getName().equals("plates")).findFirst().orElse(null);
-            if (prop instanceof net.minecraft.world.level.block.state.properties.IntegerProperty ip) {
-                return state.getValue(ip) < 18;
+            net.minecraft.world.level.block.state.properties.IntegerProperty plates = WorldScan.intProperty(state, "plates");
+            if (plates != null) {
+                return ((Integer) state.getValue(plates)).intValue() < 18;
             }
             return true;
         } catch (Throwable t) {
@@ -872,7 +928,7 @@ public class TaskManager {
      * 范围与原 DishwashingBridge.findNearestDirtyPlate 完全一致；缓存未覆盖返回null，由调用方回退原扫描兜底。
      */
     public BlockPos getNearestCachedDirtyPlate(ServerLevel level, EntityMaid maid) {
-        ensureDishCaches(level);
+        scanMachineArea(level);
         BlockPos center = maid.blockPosition();
         double mx = maid.getX(), my = maid.getY(), mz = maid.getZ();
         BlockPos nearest = null;
@@ -897,7 +953,7 @@ public class TaskManager {
      * 范围与原 DishwashingBridge.findNearestPlateRack 一致；缓存未覆盖返回null，由调用方回退原扫描兜底。
      */
     public BlockPos getNearestCachedPlateRack(ServerLevel level, EntityMaid maid) {
-        ensureDishCaches(level);
+        scanMachineArea(level);
         BlockPos center = maid.blockPosition();
         double mx = maid.getX(), my = maid.getY(), mz = maid.getZ();
         BlockPos nearest = null;
@@ -917,90 +973,16 @@ public class TaskManager {
         return nearest;
     }
 
-    /**
-     * 重建挂单夹缓存（空夹 / 有单夹），每 10tick 一次、按本维度激活打单机隔离。
-     * 先按各机器范围立方扫描收集候选夹（去重），再把每个夹归给水平距离最近、
-     * 且确实落在水平 {@code dishScanRange}、垂直 {@link #CLIP_Y_RANGE} 内的机器，
-     * 保证一个夹只属于一台机器，不会跨店重复挂单。
-     */
-    private void ensureClipCaches(ServerLevel level) {
-        DimCache c = cache(level);
-        if (currentTick - c.clipTick < CLIP_CACHE_INTERVAL) return;
-        c.clipTick = currentTick;
-        try {
-            int range = PerformanceConfig.dishScanRange;
-            Set<BlockPos> active = ActivationCache.getActivatedMachines(level);
-            Set<Long> activeKeys = new HashSet<>();
-            for (BlockPos m : active) activeKeys.add(m.asLong());
-            c.emptyClips.keySet().retainAll(activeKeys);
-            c.clipsWithOrder.keySet().retainAll(activeKeys);
-
-            Map<Long, List<BlockPos>> emptyMap = new HashMap<>();
-            Map<Long, List<BlockPos>> filledMap = new HashMap<>();
-            for (BlockPos m : active) {
-                emptyMap.put(m.asLong(), new ArrayList<>());
-                filledMap.put(m.asLong(), new ArrayList<>());
-            }
-
-            // 趟1：收集所有激活机器范围内的挂单夹（去重）；先用方块类型过滤，避免逐方块取 BlockEntity
-            Set<BlockPos> candidates = new HashSet<>();
-            for (BlockPos machinePos : active) {
-                for (BlockPos pos : BlockPos.betweenClosed(
-                        machinePos.offset(-range, -CLIP_Y_RANGE, -range),
-                        machinePos.offset(range, CLIP_Y_RANGE, range))) {
-                    try {
-                        if (level.getBlockState(pos).getBlock() instanceof OrderClipBlock
-                                && level.getBlockEntity(pos) instanceof OrderClipBlockEntity) {
-                            candidates.add(pos.immutable());
-                        }
-                    } catch (Exception ignore) {}
-                }
-            }
-
-            // 趟2：每个夹归给合格范围内水平距离最近的机器
-            for (BlockPos clipPos : candidates) {
-                if (!(level.getBlockEntity(clipPos) instanceof OrderClipBlockEntity clip)) continue;
-                BlockPos nearest = null;
-                double bestDist = Double.MAX_VALUE;
-                for (BlockPos m : active) {
-                    int dx = Math.abs(clipPos.getX() - m.getX());
-                    int dy = Math.abs(clipPos.getY() - m.getY());
-                    int dz = Math.abs(clipPos.getZ() - m.getZ());
-                    if (dx > range || dz > range || dy > CLIP_Y_RANGE) continue;
-                    double dist = (double) dx * dx + (double) dz * dz;
-                    if (dist < bestDist) {
-                        bestDist = dist;
-                        nearest = m;
-                    }
-                }
-                if (nearest == null) continue;
-                long key = nearest.asLong();
-                if (clip.isEmpty()) {
-                    emptyMap.get(key).add(clipPos.immutable());
-                } else {
-                    filledMap.get(key).add(clipPos.immutable());
-                }
-            }
-
-            c.emptyClips.clear();
-            c.emptyClips.putAll(emptyMap);
-            c.clipsWithOrder.clear();
-            c.clipsWithOrder.putAll(filledMap);
-        } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.error("TaskManager: 挂单夹缓存更新异常", e);
-        }
-    }
-
     /** 获取指定打单机周围缓存的空挂单夹位置（可夹新订单，10tick更新） */
     public List<BlockPos> getCachedEmptyClips(ServerLevel level, BlockPos machinePos) {
-        ensureClipCaches(level);
+        scanMachineArea(level);
         List<BlockPos> r = cache(level).emptyClips.get(machinePos.asLong());
         return r != null ? r : java.util.Collections.emptyList();
     }
 
     /** 获取指定打单机周围缓存的、已夹订单待取走入台的挂单夹位置（10tick更新） */
     public List<BlockPos> getCachedClipsWithOrder(ServerLevel level, BlockPos machinePos) {
-        ensureClipCaches(level);
+        scanMachineArea(level);
         List<BlockPos> r = cache(level).clipsWithOrder.get(machinePos.asLong());
         return r != null ? r : java.util.Collections.emptyList();
     }

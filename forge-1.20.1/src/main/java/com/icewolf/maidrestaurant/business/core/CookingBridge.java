@@ -4,7 +4,6 @@ import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
@@ -90,6 +89,9 @@ public class CookingBridge {
                 for (int dz = -radius; dz <= radius; ++dz) {
                     if (dx * dx + dy * dy + dz * dz > radiusSq) continue;
                     cursor.set(origin.getX() + dx, origin.getY() + dy, origin.getZ() + dz);
+                    // 半径 24 的球体约 5.8 万格，绝大多数是空气/无 BE 方块：先挡掉再去查方块实体。
+                    net.minecraft.world.level.block.state.BlockState state = level.getBlockState(cursor);
+                    if (state.isAir() || !state.hasBlockEntity()) continue;
                     BlockEntity fbe = level.getBlockEntity(cursor);
                     if (fbe != null && fbe.getClass().getSimpleName().equals("RefrigeratorBlockEntity")) {
                         positions.add(cursor.immutable());

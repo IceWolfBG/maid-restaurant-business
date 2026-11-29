@@ -2,7 +2,6 @@ package com.icewolf.maidrestaurant.business.core;
 
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
-import com.icewolf.maidrestaurant.business.config.AutomationConfig;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper;
@@ -29,7 +28,6 @@ import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.IntegerProperty;
-import net.minecraft.world.level.block.state.properties.Property;
 import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemHandlerHelper;
 
@@ -121,6 +119,8 @@ public class RestockBridge {
         for (BlockPos pos : BlockPos.betweenClosed(machinePos.offset(-range, -4, -range),
                                                    machinePos.offset(range, 4, range))) {
             BlockState state = level.getBlockState(pos);
+            // 空气直接跳过：立方扫描里绝大多数格是空气
+            if (state.isAir()) continue;
             IntegerProperty prop = papersProperty(state);
             if (prop == null) continue;
             int papers = (Integer) state.getValue(prop);
@@ -219,6 +219,8 @@ public class RestockBridge {
             if (h < 0) h = 0;
             Ingredient leather = leatherIngredient();
             for (BlockPos pos : BlockPos.betweenClosed(center.offset(-h, -2, -h), center.offset(h, 2, h))) {
+                // 先挡空气：StorageRegistry.tryGetAt 会逐个存储类型跑 isValid，空气格没有任何意义。
+                if (level.getBlockState(pos).isAir()) continue;
                 IMaidStorage storage = storageAt(level, pos);
                 if (storage == null) continue;
                 if (countLeather(storage, level, pos, leather) > 0) {
@@ -440,11 +442,10 @@ public class RestockBridge {
 
     /** 若是 OTC 包装货架（ShelfBlock，含 papers 整数属性）返回该属性，否则 null（同时排除盘子架）。 */
     private static IntegerProperty papersProperty(BlockState state) {
-        if (state == null || state.getBlock() == null) return null;
-        String simple = state.getBlock().getClass().getSimpleName();
-        if (!"ShelfBlock".equals(simple)) return null; // PlateShelfBlock 不叫 ShelfBlock
-        Property<?> p = state.getProperties().stream().filter(x -> x.getName().equals("papers")).findFirst().orElse(null);
-        return (p instanceof IntegerProperty ip) ? ip : null;
+        if (state == null) return null;
+        // 货架判定与 papers 属性都走 Block 级缓存：这行在立方扫描里每格都要走一次。
+        if (WorldScan.kind(state.getBlock()) != WorldScan.KIND_SHELF) return null; // PlateShelfBlock 不算货架
+        return WorldScan.intProperty(state, "papers");
     }
 
     /** 把女仆背包里的皮革放进货架（写 papers 属性），照搬放回盘子架的逻辑，返回放入数量。 */

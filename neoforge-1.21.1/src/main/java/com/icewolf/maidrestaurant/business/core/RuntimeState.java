@@ -27,6 +27,8 @@ public final class RuntimeState {
         RestockBridge.clearRuntimeState();
         OrderFetchBridge.clearRuntimeState();
         OrderBridge.clearRuntimeState();
+        PlayerOrderBellBridge.clearRuntimeState();
+        WorldScan.clearRuntimeState();
         RestaurantOwner.clearRuntimeState();
         MaidUtils.clearRuntimeState();
         // 3) 区块级方块实体索引按 ServerLevel 分桶，旧世界整体清空，新区块加载时重建
