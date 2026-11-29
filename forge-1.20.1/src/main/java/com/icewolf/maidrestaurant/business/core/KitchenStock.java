@@ -20,6 +20,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
 
 /**
@@ -242,6 +244,154 @@ public final class KitchenStock {
             }
             return Math.min(total, cap);
         }
+
+        /**
+         * 扣掉「按容器记账的在途占用」后，这位厨师<b>实际还能拿到</b>多少份 {@code ingredient}。
+         *
+         * <p>遍历顺序与 {@link #countExcept} 完全一致（本体 {@code MaidSupplySource#find} 的 target 顺序
+         * = 女仆真的会按这个顺序取料），区别只是<b>每个容器各自扣自己的占用</b>：
+         * <pre>可用 = Σ max(0, 该容器现有 - 该容器已被占)</pre>
+         *
+         * <p><b>为什么必须逐桶扣、不能按总量扣</b>：两位厨师的储存区常常部分重合
+         * （A = 冰箱1+冰箱2，B = 冰箱2+冰箱3）。若按「相交就全额扣」，
+         * A 用了冰箱1 的 3 个猪肉，B 会被凭空扣 3 个——哪怕冰箱2、冰箱3 里一个猪肉都没有，
+         * 算出负数，补料也补不回来。逐桶扣后：A 用冰箱1 → 只有冰箱1 的账变了，B 一分不扣；
+         * A 用冰箱2（真正共用）→ B 才扣。
+         *
+         * @param reservedByBucket 桶键 → (材料 → 已占份数)，键见 {@link #bucketOf}/{@link #bucketOfHeld}
+         * @param excluded         已经作为成品计过的容器（同 {@link #countExcept}），可为 null
+         * @param cap              最多数到多少份（取够即停，只为省遍历）
+         */
+        public int countAvailable(ServerLevel level, EntityMaid cook, Ingredient ingredient,
+                                  Map<String, Map<Item, Integer>> reservedByBucket,
+                                  Set<Long> excluded, int cap) {
+            if (ingredient == null || ingredient.isEmpty() || cap <= 0) {
+                return 0;
+            }
+            int total = 0;
+            boolean supplyOk = false;
+            if (cook != null) {
+                try {
+                    MaidSupplySource source = MaidSupplySource.of(level, cook);
+                    if (source != null) {
+                        // <b>cap 必须加上「已被占掉的量」再传给 find</b>：本体 find 是按
+                        // 「每个容器 min(available, cap)」截断的。若某个容器有 10 份、已被占 5 份，
+                        // 用 cap=need(3) 会拿到 available=3，3-5 变 0 → 明明还剩 5 份却判缺料。
+                        long findCap = (long) cap + reservedTotal(reservedByBucket, ingredient);
+                        List<SupplyTarget> targets = source.find(ingredient,
+                                (int) Math.min(Integer.MAX_VALUE, findCap));
+                        if (targets != null) {
+                            for (SupplyTarget target : targets) {
+                                if (target == null) {
+                                    continue;
+                                }
+                                if (excluded != null && target.pos() != null
+                                        && excluded.contains(target.pos().asLong())) {
+                                    continue;
+                                }
+                                int avail = Math.max(0, target.available())
+                                        - reservedAt(reservedByBucket, bucketOf(target.pos()), ingredient);
+                                total += Math.max(0, avail);
+                                if (total >= cap) {
+                                    return cap;
+                                }
+                            }
+                        }
+                        supplyOk = true;
+                    }
+                } catch (Throwable ignored) {
+                    supplyOk = false;
+                }
+            }
+            if (!supplyOk) {
+                // 读不到本体供给源（升级改名 / 没划储存区）：退回自己盘出来的容器。
+                // 这里只能按「整个容器」扣——StorageRegistry 不提供逐槽视图。
+                for (BlockPos pos : containers) {
+                    if (excluded != null && excluded.contains(pos.asLong())) {
+                        continue;
+                    }
+                    try {
+                        IMaidStorage storage = StorageRegistry.tryGetAt(level, pos);
+                        if (storage != null) {
+                            int avail = storage.count(level, pos, ingredient)
+                                    - reservedAt(reservedByBucket, bucketOf(pos), ingredient);
+                            total += Math.max(0, avail);
+                            if (total >= cap) {
+                                return cap;
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (cook != null) {
+                // 随身背包：独立成桶（"h"+uuid），只有本人能看到、被扣
+                try {
+                    int avail = MaidWorldView.of(cook).held(ingredient)
+                            - reservedAt(reservedByBucket, bucketOfHeld(cook.getUUID()), ingredient);
+                    total += Math.max(0, avail);
+                } catch (Throwable ignored) {
+                }
+            }
+            return Math.min(total, cap);
+        }
+    }
+
+    /** 材料账本的桶键：一个储存容器。 */
+    public static String bucketOf(BlockPos pos) {
+        return pos == null ? null : "c" + pos.asLong();
+    }
+
+    /** 材料账本的桶键：厨师随身背包（仅本人可见）。 */
+    public static String bucketOfHeld(UUID cookId) {
+        return cookId == null ? null : "h" + cookId;
+    }
+
+    /**
+     * 某个桶里已经被占掉的某种材料份数。
+     *
+     * <p>按 {@link Ingredient} 的<b>全部候选物品</b>求和，与 {@code CookingTreeBuilder.reserve}
+     * 只记 {@code getItems()[0]} 的口径配套：预约只落一个键，所以求和不会把标签型原料算成 3 倍。
+     */
+    public static int reservedAt(Map<String, Map<Item, Integer>> byBucket, String bucket,
+                                 Ingredient ingredient) {
+        if (byBucket == null || byBucket.isEmpty() || bucket == null) {
+            return 0;
+        }
+        return reservedIn(byBucket.get(bucket), ingredient);
+    }
+
+    /** 整张桶表里这条材料被占了多少（跨所有容器 + 随身）。 */
+    public static int reservedTotal(Map<String, Map<Item, Integer>> byBucket, Ingredient ingredient) {
+        if (byBucket == null || byBucket.isEmpty()) {
+            return 0;
+        }
+        int sum = 0;
+        for (Map<Item, Integer> table : byBucket.values()) {
+            sum += reservedIn(table, ingredient);
+        }
+        return sum;
+    }
+
+    /** 一张「材料 → 份数」表里，这条 {@link Ingredient} 已被占掉多少份。 */
+    public static int reservedIn(Map<Item, Integer> table, Ingredient ingredient) {
+        if (table == null || table.isEmpty() || ingredient == null || ingredient.isEmpty()) {
+            return 0;
+        }
+        int sum = 0;
+        try {
+            for (ItemStack stack : ingredient.getItems()) {
+                if (stack == null || stack.isEmpty()) {
+                    continue;
+                }
+                Integer v = table.get(stack.getItem());
+                if (v != null && v > 0) {
+                    sum += v;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return sum;
     }
 
     /** 读（带缓存）某台打单机的厨房盘点；不是打单机/无厨师时返回一个空快照（不是 null）。 */

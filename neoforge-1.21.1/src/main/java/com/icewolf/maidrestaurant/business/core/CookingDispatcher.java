@@ -8,10 +8,15 @@ import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
 import com.icewolf.maidrestaurant.business.util.ItemStackUtils;
+import com.mastermarisa.maid_restaurant.core.plan.MaidSupplySource;
+import com.mastermarisa.maid_restaurant.core.plan.SupplyTarget;
 import com.mastermarisa.maid_restaurant.core.request.CookingRequest;
 import com.mastermarisa.maid_restaurant.core.request.CookingRequestBus;
 import com.mastermarisa.maid_restaurant.core.request.RequestPool;
+import com.mastermarisa.maid_restaurant.core.tree.ExecutionNode;
 import com.mastermarisa.maid_restaurant.core.tree.Progress;
+import com.mastermarisa.maid_restaurant.core.tree.RecipeNode;
+import com.mastermarisa.maid_restaurant.core.world.MaidWorldView;
 import com.mastermarisa.maid_restaurant.data.restaurant.RestaurantKey;
 import com.mastermarisa.maid_restaurant.uitls.ChatBubbleUtil;
 import java.util.ArrayList;
@@ -31,7 +36,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -139,84 +143,50 @@ public final class CookingDispatcher {
             new HashMap<String, Map<UUID, Reserved>>();
 
     /**
-     * 一条已派出请求的材料占用。
+     * 一条已派出请求的材料占用，<b>按容器分桶</b>记账：料在哪个箱子，就记在哪个箱子上。
      *
-     * <p>不按「储存组」做键，而是记下<b>占用人自己的容器坐标集合</b>：判定时只要有
-     * <b>交集</b>就把这份材料从对方库存里扣掉。
+     * <p>桶键见 {@link KitchenStock#bucketOf}/{@link KitchenStock#bucketOfHeld}。
      *
-     * <p><b>为什么不能要求「集合完全相同」</b>：两位厨师的储存区常常是部分重合的
-     * （A = 冰箱1+冰箱2，B = 冰箱1+冰箱2+冰箱3）。拓扑不同 → 键不同 → 同一批猪肉
-     * 被各算一遍，于是「一共 6 个猪肉、三道菜要 10 个」照样全派出去：第一道拿走 3 个，
-     * 第二道按「我还有 6 个」判定（需要 4 个的那道也过），真到取料时只拿到 3 个 →
-     * 卡在缺一件上，第三道更没有料。
+     * <p><b>为什么不再按「厨师」或「储存区集合」记账</b>：
+     * <ul>
+     *   <li>按厨师分表 → 两位厨师共用同一片储存区时各算一遍；</li>
+     *   <li>按「容器集合完全相同」分组 → 储存区只是<b>部分重合</b>时仍各算一遍；</li>
+     *   <li>按「有交集就全额扣」→ A 用了冰箱1 的料，B 哪怕只有冰箱2、冰箱3（里面一个猪肉都没有）
+     *       也会被凭空扣掉，可算成负数；补了新料仍抵不过旧账，一直派不出去。</li>
+     * </ul>
      *
-     * <p>相交即共享是<b>刻意保守</b>的口径：A={1,2}、B={1,3} 时哪怕 A 实际只动冰箱2，
-     * 也会同时扣 B 的账，最多「少派一点、等料补上再派」；反过来（漏扣）就是派了做不出来，
-     * 女仆当场卡住，代价大得多。
+     * <p>按容器记就没有这些近似：判定时厨师只查<b>自己看得见的容器</b>，
+     * 每个容器取 {@code max(0, 现有 - 已占)} 再求和——
+     * A 用冰箱1 → 只有冰箱1 的账变了；A 用冰箱2（真共用）→ B 才扣；补料给冰箱3 → 立刻生效。
      */
     private static final class Reserved {
-        /** 占用人；随身材料只属于他本人，所以要记 uuid。 */
-        final UUID cookId;
-        /** 占用人储存区的容器坐标（升序去重）；空数组 = 纯随身，不与任何人共享。 */
-        final long[] containers;
-        final Map<Item, Integer> items;
+        /** 桶键 → (材料 → 份数)。 */
+        final Map<String, Map<Item, Integer>> byBucket;
 
-        Reserved(UUID cookId, long[] containers, Map<Item, Integer> items) {
-            this.cookId = cookId;
-            this.containers = containers == null ? new long[0] : containers;
-            this.items = items;
+        Reserved(Map<String, Map<Item, Integer>> byBucket) {
+            this.byBucket = byBucket == null ? new HashMap<String, Map<Item, Integer>>() : byBucket;
+        }
+    }
+
+    /**
+     * 一条材料需求（哪种材料、要几份）。
+     *
+     * <p>把 {@code RecipeNode}（我们新建的计划）与 {@code ExecutionNode}（池里在途请求的树）
+     * 归一化成同一个形状，分配逻辑就只需要写一份。
+     */
+    private static final class Demand {
+        final Ingredient ingredient;
+        final int count;
+
+        Demand(Ingredient ingredient, int count) {
+            this.ingredient = ingredient;
+            this.count = count;
         }
     }
 
     /** 维度@坐标：静态表一律用带维度的键，否则下界与主世界同坐标会互相顶掉。 */
     static String machineKey(ServerLevel level, BlockPos machine) {
         return level.dimension().location() + "@" + machine.asLong();
-    }
-
-    /**
-     * 这位厨师储存区的容器坐标（升序去重），用于判断「两份占用是否落在同一批材料上」。
-     *
-     * <p>{@link KitchenStock.CookStock#count} 统计的是「本人随身 + 本人执照储存区」，
-     * 不含别人储存区里的东西；所以两张容器集合只要<b>有交集</b>，交集里的材料就是
-     * 同一批实物，必须互相扣减。没有容器的厨师（纯靠随身）返回空数组，与谁都不共享。
-     */
-    static long[] containersOf(KitchenStock.CookStock cs) {
-        if (cs == null || cs.containers == null || cs.containers.isEmpty()) {
-            return new long[0];
-        }
-        long[] keys = new long[cs.containers.size()];
-        for (int i = 0; i < keys.length; i++) {
-            keys[i] = cs.containers.get(i).asLong();
-        }
-        java.util.Arrays.sort(keys);
-        int n = 0;
-        for (int i = 0; i < keys.length; i++) {
-            if (n == 0 || keys[n - 1] != keys[i]) {
-                keys[n++] = keys[i];
-            }
-        }
-        return n == keys.length ? keys : java.util.Arrays.copyOf(keys, n);
-    }
-
-    /** 这笔占用是否应该从这位厨师的库存里扣（自己 / 储存区有交集）。 */
-    static boolean sharesStorage(Reserved r, KitchenStock.CookStock cs) {
-        if (r == null || cs == null) {
-            return false;
-        }
-        if (r.cookId != null && r.cookId.equals(cs.id)) {
-            // 自己的占用：不论走随身还是储存区，都得扣
-            return true;
-        }
-        if (r.containers.length == 0 || cs.containers == null || cs.containers.isEmpty()) {
-            // 任一方是纯随身 → 材料不重叠
-            return false;
-        }
-        for (BlockPos p : cs.containers) {
-            if (java.util.Arrays.binarySearch(r.containers, p.asLong()) >= 0) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /** 诊断：派发主循环被真正执行的次数（≥1 才说明链路在跑）。 */
@@ -387,17 +357,18 @@ public final class CookingDispatcher {
         }
 
         /**
-         * 本机当前<b>已被占用</b>的材料，每条占用自带「谁的、哪片储存区」。
+         * 本机当前<b>已被占用</b>的材料，逐条列出（每条自带「料在哪个容器」的桶表，见 {@link Reserved}）。
          *
          * <p>两个来源合在一起：
          * <ol>
          *   <li>{@link #COMMITTED}：我们自己派出去的请求（含还没被认领的），跨 tick 保留；
          *       请求从池里消失（完成/撤销/过期）就丢掉。</li>
-         *   <li>池里别人建的在途请求（比如升级前留下的、或本体自己发的）：按 owner → 该厨师的储存区记账。</li>
+         *   <li>池里别人建的在途请求（比如升级前留下的、或本体自己发的）：
+         *       按 owner 的厨房盘点把用量落到具体容器后记账。</li>
          * </ol>
          *
-         * <p>返回的是<b>逐条</b>列表而不是按组归并好的表：判定时要按「与这位厨师容器集合是否有交集」
-         * 逐条筛（见 {@link #sharesStorage}），归并了就再也分不出是哪个容器被占了。
+         * <p>保留<b>逐条</b>而不是先合并成一张表：日志要能单独排除「本轮刚派出去的这一条」
+         * （{@link Dish#self}），合并后就分不出来了。
          */
         List<Reserved> reservedOutstanding(BlockPos machine, List<KitchenStock.CookStock> stocks) {
             List<Reserved> out = new ArrayList<Reserved>();
@@ -414,7 +385,7 @@ public final class CookingDispatcher {
                 }
                 out.addAll(committed.values());
             }
-            // 池里不归我们记账的在途请求：能认出 owner 就按他的储存区记账
+            // 池里不归我们记账的在途请求：能认出 owner 就按他的库存分配落桶
             if (canPrune) {
                 try {
                     RequestPool<CookingRequest> pool = b.pool(key);
@@ -426,15 +397,18 @@ public final class CookingDispatcher {
                                 continue;
                             }
                             Object request = entry.getRequest();
-                            if (request instanceof CookingRequest cooking && cooking.root != null) {
-                                Map<Item, Integer> items = new HashMap<Item, Integer>();
-                                CookingTreeBuilder.reserveTree(items, cooking.root);
-                                if (items.isEmpty()) {
-                                    continue;
-                                }
-                                KitchenStock.CookStock cs = stockOf(owner, stocks);
-                                out.add(new Reserved(owner,
-                                        cs == null ? new long[0] : CookingDispatcher.containersOf(cs), items));
+                            if (!(request instanceof CookingRequest cooking) || cooking.root == null) {
+                                continue;
+                            }
+                            KitchenStock.CookStock cs = stockOf(owner, stocks);
+                            EntityMaid ownerMaid = maidOf(owner);
+                            List<Demand> demands = demandsOf(cooking.root);
+                            if (cs == null || ownerMaid == null || demands.isEmpty()) {
+                                continue;
+                            }
+                            Reserved r = allocate(ownerMaid, cs, demands, mergeAll(out, null));
+                            if (!r.byBucket.isEmpty()) {
+                                out.add(r);
                             }
                         }
                     }
@@ -445,57 +419,234 @@ public final class CookingDispatcher {
         }
 
         /**
-         * 这位厨师当前被占用的材料（与他的容器集合有交集的全算上；没有就返回 null）。
+         * 把「这道菜会消耗的材料」按本体取料顺序<b>落到具体容器</b>上，返回这条请求的桶表。
          *
-         * <p>相交即共享是刻意的保守口径，见 {@link Reserved} 的说明。
+         * <p>顺序与 {@link KitchenStock.CookStock#countAvailable} 一致（{@code MaidSupplySource#find}
+         * 的 target 顺序 = 女仆真的会按这个顺序取料），所以「记在哪个桶」≈「实际从哪个箱子拿」。
+         * 容器不够就依次从随身补；还不够就把剩余记到<b>自己的随身桶</b>——
+         * 宁可少算自己的可用量，也不要记到别人看得见的容器上（那会误伤别的厨师）。
+         *
+         * @param already 已经存在的占用（跨 tick 的 + 本轮已派的），用来算「还剩多少空位」
          */
-        Map<Item, Integer> reservedFor(List<Reserved> outstanding, KitchenStock.CookStock cs) {
-            if (outstanding == null || outstanding.isEmpty() || cs == null) {
-                return null;
+        Reserved allocate(EntityMaid cook, KitchenStock.CookStock stock, List<Demand> demands,
+                          Map<String, Map<Item, Integer>> already) {
+            Map<String, Map<Item, Integer>> out = new HashMap<String, Map<Item, Integer>>();
+            if (cook == null || stock == null || demands == null || demands.isEmpty()) {
+                return new Reserved(out);
             }
-            Map<Item, Integer> out = null;
-            for (Reserved r : outstanding) {
-                if (!CookingDispatcher.sharesStorage(r, cs) || r.items == null || r.items.isEmpty()) {
+            for (Demand demand : demands) {
+                if (demand == null || demand.ingredient == null || demand.ingredient.isEmpty()
+                        || demand.count <= 0) {
                     continue;
                 }
-                if (out == null) {
-                    out = new HashMap<Item, Integer>();
+                int left = takeFromContainers(cook, demand.ingredient, demand.count, already, out);
+                if (left > 0) {
+                    left = takeFromHeld(cook, demand.ingredient, left, already, out);
                 }
-                for (Map.Entry<Item, Integer> e : r.items.entrySet()) {
-                    if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
-                        out.merge(e.getKey(), e.getValue(), Integer::sum);
+                if (left > 0) {
+                    add(out, KitchenStock.bucketOfHeld(cook.getUUID()), demand.ingredient, left);
+                }
+            }
+            return new Reserved(out);
+        }
+
+        /** 按容器顺序取料，取满 {@code amount} 为止；返回还差多少。 */
+        private int takeFromContainers(EntityMaid cook, Ingredient ingredient, int amount,
+                                       Map<String, Map<Item, Integer>> already,
+                                       Map<String, Map<Item, Integer>> self) {
+            int left = amount;
+            try {
+                MaidSupplySource source = MaidSupplySource.of(level, cook);
+                if (source == null) {
+                    return left;
+                }
+                // cap 要给「本次需求 + 已占」：find 是按剩余份数截断的，给少了会以为容器里就这么点
+                int cap = amount + KitchenStock.reservedTotal(already, ingredient)
+                        + KitchenStock.reservedTotal(self, ingredient);
+                List<SupplyTarget> targets = source.find(ingredient, cap);
+                if (targets == null) {
+                    return left;
+                }
+                for (SupplyTarget target : targets) {
+                    if (target == null) {
+                        continue;
+                    }
+                    String bucket = KitchenStock.bucketOf(target.pos());
+                    int free = Math.max(0, target.available())
+                            - KitchenStock.reservedAt(already, bucket, ingredient)
+                            - KitchenStock.reservedAt(self, bucket, ingredient);
+                    int take = Math.min(Math.max(0, free), left);
+                    if (take <= 0) {
+                        continue;
+                    }
+                    add(self, bucket, ingredient, take);
+                    left -= take;
+                    if (left <= 0) {
+                        return 0;
                     }
                 }
+            } catch (Throwable ignored) {
+            }
+            return left;
+        }
+
+        /** 储存区不够时从随身背包补；返回还差多少。 */
+        private int takeFromHeld(EntityMaid cook, Ingredient ingredient, int amount,
+                                 Map<String, Map<Item, Integer>> already,
+                                 Map<String, Map<Item, Integer>> self) {
+            String bucket = KitchenStock.bucketOfHeld(cook.getUUID());
+            int held;
+            try {
+                held = MaidWorldView.of(cook).held(ingredient);
+            } catch (Throwable t) {
+                return amount;
+            }
+            int free = Math.max(0, held)
+                    - KitchenStock.reservedAt(already, bucket, ingredient)
+                    - KitchenStock.reservedAt(self, bucket, ingredient);
+            int take = Math.min(Math.max(0, free), amount);
+            if (take <= 0) {
+                return amount;
+            }
+            add(self, bucket, ingredient, take);
+            return amount - take;
+        }
+
+        /** 往桶表里记一笔。key 只记 {@code getItems()[0]}（与 {@code reserve} 同口径，避免标签型原料翻倍）。 */
+        private static void add(Map<String, Map<Item, Integer>> buckets, String bucket,
+                                Ingredient ingredient, int amount) {
+            if (buckets == null || bucket == null || ingredient == null || ingredient.isEmpty()
+                    || amount <= 0) {
+                return;
+            }
+            try {
+                ItemStack[] items = ingredient.getItems();
+                if (items == null || items.length == 0 || items[0] == null || items[0].isEmpty()) {
+                    return;
+                }
+                buckets.computeIfAbsent(bucket, k -> new HashMap<Item, Integer>())
+                        .merge(items[0].getItem(), amount, Integer::sum);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        /** 把多条占用合并成一张桶表（{@code exclude} 可排除某一条，比如本轮刚派的自己）。 */
+        static Map<String, Map<Item, Integer>> mergeAll(List<Reserved> list, Reserved exclude) {
+            Map<String, Map<Item, Integer>> out = new HashMap<String, Map<Item, Integer>>();
+            if (list == null) {
+                return out;
+            }
+            for (Reserved r : list) {
+                if (r == null || r == exclude) {
+                    continue;
+                }
+                mergeInto(out, r.byBucket);
             }
             return out;
         }
 
-        /** 本轮刚派出的菜：立刻记进本轮的在途表（同单/同批的后续菜据此扣减）。 */
-        void reserveLocal(List<Reserved> outstanding, Dish dish) {
-            if (outstanding == null || dish == null || dish.stock == null || dish.plan == null) {
+        private static void mergeInto(Map<String, Map<Item, Integer>> into,
+                                      Map<String, Map<Item, Integer>> from) {
+            if (into == null || from == null || from.isEmpty()) {
                 return;
             }
-            Map<Item, Integer> items = CookingTreeBuilder.materials(dish.plan.node);
-            if (!items.isEmpty()) {
-                Reserved r = new Reserved(dish.stock.id,
-                        CookingDispatcher.containersOf(dish.stock), items);
-                dish.self = r;
+            for (Map.Entry<String, Map<Item, Integer>> e : from.entrySet()) {
+                if (e.getKey() == null || e.getValue() == null || e.getValue().isEmpty()) {
+                    continue;
+                }
+                Map<Item, Integer> table = into.computeIfAbsent(e.getKey(), k -> new HashMap<Item, Integer>());
+                for (Map.Entry<Item, Integer> m : e.getValue().entrySet()) {
+                    if (m.getKey() != null && m.getValue() != null && m.getValue() > 0) {
+                        table.merge(m.getKey(), m.getValue(), Integer::sum);
+                    }
+                }
+            }
+        }
+
+        /**
+         * 交给 {@link CookingTreeBuilder} 的可用量查询：按容器扣掉在途占用。
+         *
+         * <p>{@code exclude} 用于「打印日志时排除本轮刚派出去的自己」，避免把自己的占用也算进去。
+         */
+        CookingTreeBuilder.StockQuery queryOf(List<Reserved> outstanding, Reserved exclude) {
+            Map<String, Map<Item, Integer>> buckets = mergeAll(outstanding, exclude);
+            return (lv, cook, stock, ingredient, cap) -> stock == null ? 0
+                    : stock.countAvailable(lv, cook, ingredient, buckets, null, cap);
+        }
+
+        /** 本轮刚派出的菜：立刻把料按容器落桶（同单/同批的后续菜据此扣减）。 */
+        void reserveLocal(List<Reserved> outstanding, Dish dish) {
+            if (outstanding == null || dish == null || dish.stock == null || dish.plan == null
+                    || dish.cook == null) {
+                return;
+            }
+            Reserved r = allocate(dish.cook, dish.stock, demandsOf(dish.plan.node),
+                    mergeAll(outstanding, null));
+            dish.self = r;
+            if (!r.byBucket.isEmpty()) {
                 outstanding.add(r);
+            }
+        }
+
+        /** 入池失败等场景下撤回 {@link #reserveLocal} 记下的占用（按引用移除，精确到这一条）。 */
+        void releaseLocal(List<Reserved> outstanding, Dish dish) {
+            if (outstanding != null && dish != null && dish.self != null) {
+                outstanding.remove(dish.self);
+                dish.self = null;
             }
         }
 
         /** 入池成功后落到 {@link #COMMITTED}：跨 tick 也要能查到这个占用（未认领也不丢）。 */
         void commit(BlockPos machine, UUID requestId, Dish dish) {
-            if (requestId == null || dish == null || dish.stock == null || dish.plan == null) {
-                return;
-            }
-            Map<Item, Integer> items = CookingTreeBuilder.materials(dish.plan.node);
-            if (items.isEmpty()) {
+            if (requestId == null || dish == null || dish.self == null || dish.self.byBucket.isEmpty()) {
                 return;
             }
             COMMITTED.computeIfAbsent(machineKey(level, machine), k -> new HashMap<UUID, Reserved>())
-                    .put(requestId, new Reserved(dish.stock.id,
-                            CookingDispatcher.containersOf(dish.stock), items));
+                    .put(requestId, dish.self);
+        }
+
+        /** 从 plan 树取「直接输入」（= 这道菜真正消耗的材料与份数）。 */
+        private static List<Demand> demandsOf(RecipeNode node) {
+            List<Demand> out = new ArrayList<Demand>();
+            if (node == null) {
+                return out;
+            }
+            try {
+                List<RecipeNode> children = node.getChildren();
+                if (children == null) {
+                    return out;
+                }
+                for (RecipeNode child : children) {
+                    if (child == null) {
+                        continue;
+                    }
+                    out.add(new Demand(child.getIngredient(), child.getCount()));
+                }
+            } catch (Throwable ignored) {
+            }
+            return out;
+        }
+
+        /** 同上，用于池里别人的 {@link ExecutionNode} 请求树。 */
+        private static List<Demand> demandsOf(ExecutionNode root) {
+            List<Demand> out = new ArrayList<Demand>();
+            if (root == null) {
+                return out;
+            }
+            try {
+                List<ExecutionNode> children = root.getChildren();
+                if (children == null) {
+                    return out;
+                }
+                for (ExecutionNode child : children) {
+                    if (child == null) {
+                        continue;
+                    }
+                    out.add(new Demand(child.getIngredient(), child.getCount()));
+                }
+            } catch (Throwable ignored) {
+            }
+            return out;
         }
 
         /** 按 uuid 找本轮盘点里的这位厨师（找不到就返回 null）。 */
@@ -509,6 +660,19 @@ public final class CookingDispatcher {
                 }
             }
             return null;
+        }
+
+        /** 按 uuid 取当前维度的女仆（用于给池里的旧请求做分配）。 */
+        private EntityMaid maidOf(UUID id) {
+            if (id == null) {
+                return null;
+            }
+            try {
+                Entity entity = level.getEntity(id);
+                return entity instanceof EntityMaid maid ? maid : null;
+            } catch (Throwable t) {
+                return null;
+            }
         }
 
         /**
@@ -740,7 +904,7 @@ public final class CookingDispatcher {
                     // 本台也在排除集里：它自己的成品已经算进 local，直取会取回同一份
                     coveredSupplies.add(counter.asLong());
                     Dish chosen = pickDish(counter, id, missing, item, stocks, busy, coveredSupplies,
-                            outstanding);
+                            queryOf(outstanding, null));
                     if (chosen == null) {
                         ++unpickable;
                         continue;
@@ -771,8 +935,10 @@ public final class CookingDispatcher {
                         // 跨 tick 记账：池里还没认领（owner=null）时也要能查到这份材料占用
                         commit(machine, requestId, dish);
                     } else {
-                        // 入池失败 → 把占用还回去，下一道菜还能用这位厨师
+                        // 入池失败 → 厨师与材料占用都要还回去，否则这道菜的料会被白占，
+                        // 同一轮的后续菜 / 下一轮都会被它卡住（注释早就这么写，之前只还了 busy）
                         busy.remove(dish.cook.getUUID());
+                        releaseLocal(outstanding, dish);
                     }
                 }
             }
@@ -897,7 +1063,7 @@ public final class CookingDispatcher {
                             continue;
                         }
                         Dish chosen = pickDish(clipPos, id, missing, item, stocks, busy, coveredSupplies,
-                                outstanding);
+                                queryOf(outstanding, null));
                         if (chosen == null) {
                             ++unpickable;
                             continue;
@@ -924,6 +1090,7 @@ public final class CookingDispatcher {
                             commit(machine, requestId, dish);
                         } else {
                             busy.remove(dish.cook.getUUID());
+                            releaseLocal(outstanding, dish);
                         }
                     }
                 } catch (Throwable t) {
@@ -962,7 +1129,7 @@ public final class CookingDispatcher {
          */
         Dish pickDish(BlockPos counter, String itemId, int missing, Item item,
                       List<KitchenStock.CookStock> stocks, Set<UUID> busy,
-                      Set<Long> coveredSupplies, List<Reserved> outstanding) {
+                      Set<Long> coveredSupplies, CookingTreeBuilder.StockQuery query) {
             if (stocks == null || stocks.isEmpty()) {
                 lastSkipReason = "没有可用主厨（执照没绑定/店名不符）";
                 return null;
@@ -1001,9 +1168,9 @@ public final class CookingDispatcher {
                 }
                 ++alive;
                 // 先查这位厨师自己的储存区有没有成品（本体 NodePlanner 的 fetch 优先），没有才找配方开火
-                // 材料预约按厨师逐条筛：与他的储存区有交集（或他本人）的在途占用必须先扣掉
+                // 材料可用量按容器扣（他自己看得见的箱子里，已被别的在途请求占掉多少）
                 CookingTreeBuilder.Plan plan = CookingTreeBuilder.plan(level, new ItemStack(item),
-                        missing, cs, maid, coveredSupplies, reservedFor(outstanding, cs));
+                        missing, cs, maid, coveredSupplies, query);
                 if (plan == null) {
                     // 这位厨师既没成品也没配方。不能立刻 return —— 别的厨师储存区可能正好有这道菜的成品
                     //（本体的 fetch 通路压根不需要配方，OTC 里确实有这种菜）。
@@ -1248,22 +1415,24 @@ public final class CookingDispatcher {
                     return "-";
                 }
                 StringBuilder sb = new StringBuilder();
+                // 打印「扣掉在途占用之后」的可用量：否则日志写着「有 6」而判定说不够，
+                // 排查时会以为是库存读错（0.3.0 实测踩过）。扣除按容器算，与判定同一口径。
+                CookingTreeBuilder.StockQuery query = queryOf(outstanding, dish.self);
                 for (var child : dish.plan.node.getChildren()) {
                     if (child == null || child.getIngredient() == null || child.getIngredient().isEmpty()) {
                         continue;
                     }
                     int need = child.getCount();
                     int have = dish.stock.count(level, dish.cook, child.getIngredient());
-                    // 打印「扣掉在途占用之后」的可用量：否则日志写着「有 6」而判定说不够，
-                    // 排查时会以为是库存读错（0.3.0 实测踩过）
-                    int reserved = reservedOf(outstanding, dish, child.getIngredient());
+                    int usable = query.available(level, dish.cook, dish.stock,
+                            child.getIngredient(), Math.max(1, have));
                     if (sb.length() > 0) {
                         sb.append(' ');
                     }
                     sb.append(child.getIngredient().getItems()[0].getHoverName().getString())
                       .append(' ').append(have);
-                    if (reserved > 0) {
-                        sb.append('-').append(reserved).append('=').append(Math.max(0, have - reserved));
+                    if (usable < have) {
+                        sb.append("->").append(usable);
                     }
                     sb.append('/').append(need);
                 }
@@ -1271,33 +1440,6 @@ public final class CookingDispatcher {
             } catch (Throwable t) {
                 return "-";
             }
-        }
-
-        /** 这位厨师的储存区被在途请求占掉的某种材料份数（口径与派发判定完全一致）。 */
-        private int reservedOf(List<Reserved> outstanding, Dish dish, Ingredient ing) {
-            if (outstanding == null || outstanding.isEmpty() || dish == null || dish.stock == null
-                    || ing == null || ing.isEmpty()) {
-                return 0;
-            }
-            // 与 CookingTreeBuilder.reserve 同一口径：只认 getItems()[0]，否则标签型原料会 3 倍扣减
-            ItemStack[] candidates = ing.getItems();
-            if (candidates == null || candidates.length == 0 || candidates[0] == null
-                    || candidates[0].isEmpty()) {
-                return 0;
-            }
-            Item first = candidates[0].getItem();
-            int sum = 0;
-            for (Reserved r : outstanding) {
-                if (r == dish.self || r.items == null
-                        || !CookingDispatcher.sharesStorage(r, dish.stock)) {
-                    continue;
-                }
-                Integer v = r.items.get(first);
-                if (v != null) {
-                    sum += v;
-                }
-            }
-            return sum;
         }
 
         private UUID enqueue(BlockPos machine, RestaurantKey key, BlockPos source, BlockPos landing,
