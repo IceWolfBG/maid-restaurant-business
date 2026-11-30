@@ -173,7 +173,8 @@ public final class CookingTreeBuilder {
             return 0;
         }
         try {
-            int have = stock.countExcept(level, cook, Ingredient.of(output), coveredSupplies, count);
+            // 只数储存区容器：本体 fetch 只认供给源，女仆背包里的成品它取不到
+            int have = stock.countStoredExcept(level, cook, Ingredient.of(output), coveredSupplies, count);
             return Math.max(0, Math.min(count, have));
         } catch (Throwable t) {
             return 0;
@@ -191,6 +192,35 @@ public final class CookingTreeBuilder {
         node.setCount(serve);
         return new Plan(node, demand, true, 0, true, 1, false, serve, 0, 0, null,
                 new ArrayList<Missing>(), true);
+    }
+
+    /**
+     * 该材料是不是「可重复使用的工具」。
+     *
+     * <p>本体的厨具兼容层会把炒锅 / 砧板 / 筛子要用的<b>工具</b>（锅铲、菜刀、面粉筛）也塞进
+     * {@code getRequiredIngredients}，但它们是<b>拿着开火用的，不会被消耗</b>；而它们又确实出现在
+     * 请求树里（本体要靠它去 {@code MaidGatherMaterialTask} 里取一次）。
+     *
+     * <p>如果按普通材料记账，同一批的第二道菜就会把「第一道菜占着的那把锅铲」当成已用掉，
+     * 判定 {@code 锅铲 0/1} → 气泡喊缺锅铲，女仆跑去要第二把（1.21.1 实测）。
+     * 所以：<b>工具不参与按份数的材料占用，只要求「凑得到 1 个」</b>。
+     *
+     * <p>判据用「有耐久」：这些工具都是 {@code ShovelItem} / {@code SwordItem} 子类，
+     * 而食材、油、碗等真正被消耗的材料都没有耐久。比写死物品 id 更耐跨模组。
+     */
+    public static boolean isReusableTool(Ingredient ingredient) {
+        if (ingredient == null || ingredient.isEmpty()) {
+            return false;
+        }
+        try {
+            for (ItemStack stack : ingredient.getItems()) {
+                if (!stack.isEmpty() && stack.isDamageableItem()) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     /**
@@ -296,16 +326,27 @@ public final class CookingTreeBuilder {
                             ++readyInputs;
                             continue;
                         }
-                        // 扣掉已被其它在途/本轮已派的菜占用的量（按容器扣，见 StockQuery）。
-                        // 上限取「开火次数 × 每次用量」：超过这一单需要的部分数了也没用
-                        int avail = Math.max(0, availOf(level, cook, stock, input.getIngredient(),
-                                Math.max(need, craftTimes * need), query));
+                        // 工具（锅铲/菜刀/面粉筛）不消耗：不扣在途占用，只看「现在凑不凑得到 1 个」。
+                        // 否则同批第二道菜会看到锅铲被第一道占掉，误判缺工具、喊着要第二把。
+                        int avail;
+                        if (isReusableTool(input.getIngredient())) {
+                            avail = stock == null ? 0 : stock.count(level, cook, input.getIngredient());
+                            // 关键：工具不能参与「最多能开几次火」的压制。锅铲只有 1 把、每次「要 1 把」，
+                            // 一旦写成 maxCraft = min(maxCraft, 1/1) 就会把这一单钉死成 1 份：
+                            // 缺口 6 份 → 每轮派 1 条请求 → 池里堆 6 条同菜任务（玩家看到的「超额任务」）。
+                        } else {
+                            // 扣掉已被其它在途/本轮已派的菜占用的量（按容器扣，见 StockQuery）。
+                            // 上限取「开火次数 × 每次用量」：超过这一单需要的部分数了也没用
+                            avail = Math.max(0, availOf(level, cook, stock, input.getIngredient(),
+                                    Math.max(need, craftTimes * need), query));
+                            // 只有真正被消耗的材料才限制产能
+                            maxCraft = Math.min(maxCraft, avail / need);
+                        }
                         if (avail >= need) {
                             ++readyInputs;
                         } else {
                             missing.add(new Missing(input.getIngredient(), need, avail));
                         }
-                        maxCraft = Math.min(maxCraft, avail / need);
                     }
                     if (maxCraft < 0) {
                         maxCraft = 0;

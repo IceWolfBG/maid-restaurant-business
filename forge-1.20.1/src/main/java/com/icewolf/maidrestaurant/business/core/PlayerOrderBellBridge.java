@@ -1,10 +1,13 @@
 package com.icewolf.maidrestaurant.business.core;
 
+import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import cn.breezeth.ordertocook.core.ModConstants;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
+import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.util.LogThrottle;
 import com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper;
 import net.minecraft.ChatFormatting;
@@ -96,11 +99,33 @@ public final class PlayerOrderBellBridge {
     private static final String TAG_WAIT_SINCE = "BusinessBellWaitSince";
     private static final String TAG_ORDER_ID = "BusinessBellOrderId";
     private static final String TAG_TARGET = "BusinessBellTarget";
-    private static final String TAG_TARGET_COUNTER = "BusinessBellTargetIsCounter";
+    /** 没有空操作台时锁定的空挂单夹；有空台时为 null。 */
+    private static final String TAG_CLIP = "BusinessBellClip";
 
     private static final int STAGE_TO_BELL = 0;
     private static final int STAGE_WAIT = 1;
     private static final int STAGE_PLACE = 2;
+
+    // 落单阶段的返回值：与 WalkInGreetBridge 同口径，不能把「改走另一台」当成失败。
+    private static final int PLACE_DONE = 0;
+    private static final int PLACE_NO_ORDER = 1;
+    private static final int PLACE_REPATH = 2;
+    private static final int PLACE_WAIT = 3;
+    private static final long PLACE_WAIT_TICKS = 200L;
+
+    /**
+     * 落点组合：寻路目标永远是操作台；只有「没有空操作台」时才锁一个空挂单夹兜底。
+     * 这与接 NPC 到店顾客的单完全一致——夹单也要先走到操作台。
+     */
+    private static final class Landing {
+        final BlockPos counter;
+        final BlockPos clip;
+
+        Landing(BlockPos counter, BlockPos clip) {
+            this.counter = counter;
+            this.clip = clip;
+        }
+    }
 
     // ===== 1. 右键点单铃：三闸门 + 单选侍者 + 召唤 =====
 
@@ -149,8 +174,7 @@ public final class PlayerOrderBellBridge {
         }
 
         BusinessManager manager = MaidRestaurantBusiness.getManager();
-        boolean[] isCounter = new boolean[1];
-        BlockPos landing = findLandingTarget(serverLevel, machine, manager, isCounter);
+        Landing landing = findLandingTarget(serverLevel, machine, manager);
         if (landing == null) {
             // 召唤前就满：直接拒绝，避免女仆白跑一趟
             actionBar(player, "message.business.bell.full", ChatFormatting.RED);
@@ -162,7 +186,7 @@ public final class PlayerOrderBellBridge {
             actionBar(player, "message.business.bell.no_waiter", ChatFormatting.RED);
             return;
         }
-        if (!summon(serverLevel, maid, bell, machine, landing, isCounter[0])) {
+        if (!summon(serverLevel, maid, bell, machine, landing)) {
             actionBar(player, "message.business.bell.no_waiter", ChatFormatting.RED);
             return;
         }
@@ -206,8 +230,7 @@ public final class PlayerOrderBellBridge {
             return;
         }
 
-        boolean[] isCounter = new boolean[1];
-        BlockPos landing = findLandingTarget(serverLevel, machine, MaidRestaurantBusiness.getManager(), isCounter);
+        Landing landing = findLandingTarget(serverLevel, machine, MaidRestaurantBusiness.getManager());
         if (landing == null) {
             actionBar(player, "message.business.bell.full", ChatFormatting.RED);
             // 交单失败即结束本次等待，订单仍在玩家手里
@@ -232,11 +255,24 @@ public final class PlayerOrderBellBridge {
         }
         held.shrink(1);
 
+        // 与接 NPC 到店顾客的单一致：交单后不直接操作 BlockEntity，
+        // 而是进入落单阶段走到操作台；即使最终夹进挂单夹，寻路目标也仍是操作台。
         data.putInt(TAG_STAGE, STAGE_PLACE);
-        data.putLong(TAG_TARGET, landing.asLong());
-        data.putBoolean(TAG_TARGET_COUNTER, isCounter[0]);
+        data.putLong(TAG_TARGET, landing.counter.asLong());
+        if (landing.clip != null) {
+            data.putLong(TAG_CLIP, landing.clip.asLong());
+        } else {
+            data.remove(TAG_CLIP);
+        }
         data.putString(TAG_ORDER_ID, orderTag != null ? orderTag.getString(ModConstants.NBT_ORDER_ID) : "");
         data.remove(TAG_WAIT_SINCE);
+        // 玩家可能站在这里等了几十秒才交单：交单后重新给落单阶段计满 90 秒，
+        // 否则「全程 1800tick」会在她走向操作台的路上到期，订单被当成 abandoned 掉回铃边。
+        data.putLong(TAG_START, serverLevel.getGameTime());
+        if (PerformanceConfig.debugPerformance) {
+            MaidRestaurantBusiness.LOGGER.debug("[点单铃] 玩家交单成功 侍者={} 订单={} 寻路操作台={} 兜底挂单夹={}",
+                    maid.getName().getString(), data.getString(TAG_ORDER_ID), landing.counter, landing.clip);
+        }
         maid.swing(InteractionHand.OFF_HAND);
         // 交单成功不提示，保持交互沉浸感（只有失败才提示）
     }
@@ -258,9 +294,8 @@ public final class PlayerOrderBellBridge {
                         rescanActive(level);
                     } catch (Throwable t) {
                         // 兜底扫描失败不能拖垮每 tick 的推进，也不能让堆栈每 tick 刷一次屏
-                        if (LogThrottle.allow("bell_rescan:" + dim.location(), now, 1200L)) {
-                            MaidRestaurantBusiness.LOGGER.warn("[点单铃] 维度 {} 兜底重扫失败", dim.location(), t);
-                        }
+                        Diag.warnEvery("bell.rescan:" + dim.location(), 1200L,
+                                "[点单铃] 维度 {} 兜底重扫失败", dim.location(), t);
                     }
                 }
             }
@@ -318,9 +353,12 @@ public final class PlayerOrderBellBridge {
 
     /** TaskManager 的 heartbeat 用的字段是它自己的 currentTick，这里传一个明确值便于未来排查。 */
     private static long serverTick(EntityMaid maid, ServerLevel level) {
-        long tick = level.getGameTime();
+        // 心跳必须写 TaskManager 自己的时钟：它按 currentTick - lastHeartbeat 判超时。
+        // 以前传 level.getGameTime()，和 BusinessManager 的 tickCounter 差了几十万，
+        // 日志里出现「最后心跳=-409382tick前」，超时判定完全失准。
+        long tick = TaskManager.getInstance().getCurrentTick();
         TaskManager.getInstance().heartbeat(maid.getUUID(), tick);
-        return tick;
+        return level.getGameTime();
     }
 
     private static void process(long now, EntityMaid maid, ServerLevel level, BusinessManager manager) {
@@ -331,7 +369,7 @@ public final class PlayerOrderBellBridge {
             return;
         }
         if (data.contains(TAG_START) && now - data.getLong(TAG_START) > TOTAL_TIMEOUT_TICKS) {
-            MaidRestaurantBusiness.LOGGER.warn("[点单铃] 侍者 {} 全程超时，结束任务", maid.getName().getString());
+            Diag.flow("playerorderbellbridge:372", "[点单铃] 侍者 {} 全程超时，结束任务", maid.getName().getString());
             abandon(level, maid);
             return;
         }
@@ -360,37 +398,59 @@ public final class PlayerOrderBellBridge {
             long since = data.contains(TAG_WAIT_SINCE) ? data.getLong(TAG_WAIT_SINCE) : now;
             if (now - since > WAIT_TICKS) {
                 // 玩家没交互：正常收尾，订单仍在玩家手里
+                if (PerformanceConfig.debugPerformance) {
+                    MaidRestaurantBusiness.LOGGER.debug("[点单铃] 侍者 {} 等单 5 秒无交互，正常结束",
+                            maid.getName().getString());
+                }
                 finish(level, maid, false);
             }
             return;
         }
 
         if (stage == STAGE_PLACE) {
-            BlockPos target = BlockPos.of(data.getLong(TAG_TARGET));
-            if (maid.distanceToSqr(target.getX() + 0.5D, target.getY(), target.getZ() + 0.5D)
-                    > ARRIVE_DIST * ARRIVE_DIST) {
-                MaidUtils.moveToSide(maid, target, MOVEMENT_SPEED);
+            BlockPos machine = BlockPos.of(data.getLong(TAG_MACHINE));
+            BlockPos counter = BlockPos.of(data.getLong(TAG_TARGET));
+            // 寻路目标必须是操作台；目标消失就重新找一台，绝不因为曾是挂单夹而原地落单。
+            if (!(level.getBlockEntity(counter) instanceof TakeoutBoxBlockEntity)) {
+                BlockPos alt = nearestCounter(OrderBridge.scanCountersAround(level, machine), machine);
+                if (alt != null) {
+                    counter = alt.immutable();
+                    data.putLong(TAG_TARGET, counter.asLong());
+                    data.remove(TAG_CLIP);
+                    data.remove(TAG_WAIT_SINCE);
+                    return;
+                }
+                waitOrDrop(level, maid, bell, data, now, "操作台");
                 return;
             }
-            if (placeOrder(level, maid, manager)) {
+            // 每 tick 续约 WALK_TARGET：本体 MaidAwaitTask / MaidNodeEvaluator 会清限制外目标，
+            // 只写一次会在长距离路上被抹掉，女仆站在原地不动。
+            if (maid.distanceToSqr(counter.getX() + 0.5D, counter.getY(), counter.getZ() + 0.5D)
+                    > ARRIVE_DIST * ARRIVE_DIST) {
+                MaidUtils.moveTo(maid, counter, MOVEMENT_SPEED);
+                return;
+            }
+            int result = placeOrder(level, maid, manager);
+            if (result == PLACE_DONE || result == PLACE_NO_ORDER) {
                 finish(level, maid, true);
+            } else if (result == PLACE_REPATH) {
+                // placeOrder 已把目标改到另一台空台并写回 WALK_TARGET 的下一轮目标，本轮不再处理
+                return;
             } else {
-                // 用户口径：落单最终失败，订单掉在点单铃旁（玩家容易发现）
-                dropOrdersAtBell(level, maid, bell);
-                finish(level, maid, false);
+                waitOrDrop(level, maid, bell, data, now, "空操作台或空挂单夹");
             }
         }
     }
 
-    // ===== 4. 落单：操作台槽 0 优先，空挂单夹兜底；二次复核，绝不吞单 =====
+    // ===== 4. 落单：已走到操作台，直接放台优先，没空台才夹入挂单夹；二次复核，绝不吞单 =====
 
-    /** @return true=订单已落台/夹或已不在背包；false=仍持有订单且台夹都放不下 */
-    private static boolean placeOrder(ServerLevel level, EntityMaid maid, BusinessManager manager) {
+    /** @return {@link #PLACE_DONE}/{@link #PLACE_NO_ORDER}/{@link #PLACE_REPATH}/{@link #PLACE_WAIT} */
+    private static int placeOrder(ServerLevel level, EntityMaid maid, BusinessManager manager) {
         CompoundTag data = maid.getPersistentData();
         BlockPos machine = BlockPos.of(data.getLong(TAG_MACHINE));
         IItemHandler inv = MaidUtils.getInventory(maid);
         if (inv == null) {
-            return false;
+            return PLACE_WAIT;
         }
         String wantId = data.contains(TAG_ORDER_ID) ? data.getString(TAG_ORDER_ID) : null;
         ItemStack order = ItemStack.EMPTY;
@@ -412,43 +472,143 @@ public final class PlayerOrderBellBridge {
         }
         if (order.isEmpty()) {
             // 订单已被玩家取走，视为交接完成
-            return true;
+            return PLACE_NO_ORDER;
         }
 
-        BlockPos target = BlockPos.of(data.getLong(TAG_TARGET));
-        if (data.getBoolean(TAG_TARGET_COUNTER)) {
-            if (OrderBridge.isCounterFree(level, target, manager)
-                    && OrderBridge.putOrderIntoSlot0(level, target, order)) {
-                afterPlace(level, maid, machine, target);
-                return true;
-            }
-        } else if (level.getBlockEntity(target) instanceof OrderClipBlockEntity clip
-                && clip.isEmpty() && clip.storeOne(order)) {
-            afterPlace(level, maid, machine, target);
-            return true;
+        BlockPos counter = BlockPos.of(data.getLong(TAG_TARGET));
+        if (PerformanceConfig.debugPerformance) {
+            BlockEntity targetBe = level.getBlockEntity(counter);
+            MaidRestaurantBusiness.LOGGER.debug("[点单铃] 落单尝试 订单={} 操作台={} 目标方块={} 兜底挂单夹={}",
+                    wantId, counter, targetBe == null ? "无" : targetBe.getClass().getSimpleName(),
+                    data.contains(TAG_CLIP) ? BlockPos.of(data.getLong(TAG_CLIP)) : "无");
         }
-
-        // 锁定目标失效：重新找空台，再退空夹
+        // 1) 走到的操作台仍空闲：直接放槽 0（与接 NPC 到店顾客的单一致）
+        if (OrderBridge.isCounterFree(level, counter, manager)
+                && OrderBridge.putOrderIntoSlot0(level, counter, order)) {
+            data.remove(TAG_CLIP);
+            afterPlace(level, maid, machine, counter);
+            return PLACE_DONE;
+        }
+        // 2) 当前台被占：找另一台空台；够近直接放，较远则改走过去下轮再放
         BlockPos free = OrderBridge.findNearestFreeCounter(
                 level, machine, OrderBridge.scanCountersAround(level, machine), manager);
-        if (free != null && OrderBridge.putOrderIntoSlot0(level, free, order)) {
-            afterPlace(level, maid, machine, free);
-            return true;
+        if (free != null) {
+            double d = maid.distanceToSqr(free.getX() + 0.5D, free.getY(), free.getZ() + 0.5D);
+            if (d <= ARRIVE_DIST * ARRIVE_DIST
+                    && OrderBridge.putOrderIntoSlot0(level, free, order)) {
+                data.putLong(TAG_TARGET, free.asLong());
+                data.remove(TAG_CLIP);
+                afterPlace(level, maid, machine, free);
+                return PLACE_DONE;
+            }
+            // 空台较远：订单先回背包，收尾收敛到 resetMaidState，下一 tick 从新目标续约
+            returnOrderToBag(level, inv, order, maid.blockPosition());
+            data.putLong(TAG_TARGET, free.asLong());
+            data.remove(TAG_CLIP);
+            data.remove(TAG_WAIT_SINCE);
+            return PLACE_REPATH;
         }
-        for (BlockPos clipPos : TaskManager.getInstance().getCachedEmptyClips(level, machine)) {
-            if (level.getBlockEntity(clipPos) instanceof OrderClipBlockEntity clip
+        // 3) 没有空台：才降级夹进空挂单夹（锁定的优先，缓存可能过期时用 ClipIndex 实时补）
+        if (storeInClip(level, machine, data, order)) {
+            afterPlace(level, maid, machine, BlockPos.of(data.getLong(TAG_CLIP)));
+            return PLACE_DONE;
+        }
+        // 先回背包，由上层决定等待还是掉铃边，绝不吞单
+        returnOrderToBag(level, inv, order, maid.blockPosition());
+        if (PerformanceConfig.debugPerformance) {
+            MaidRestaurantBusiness.LOGGER.debug("[点单铃] 落单兜底全失败 侍者={} 订单={} 空夹数={}",
+                    maid.getName().getString(), wantId,
+                    TaskManager.getInstance().getCachedEmptyClips(level, machine).size());
+        }
+        return PLACE_WAIT;
+    }
+
+    /** 优先锁定的空挂单夹，其次打单机附近任意实时空夹；成功返回 true。 */
+    private static boolean storeInClip(ServerLevel level, BlockPos machine, CompoundTag data, ItemStack order) {
+        if (data.contains(TAG_CLIP)) {
+            BlockPos locked = BlockPos.of(data.getLong(TAG_CLIP));
+            if (level.getBlockEntity(locked) instanceof OrderClipBlockEntity clip
                     && clip.isEmpty() && clip.storeOne(order)) {
-                afterPlace(level, maid, machine, clipPos);
                 return true;
             }
         }
-
-        // 全失败：先回背包（外层掉铃边兜底）
-        ItemStack back = ItemHandlerHelper.insertItemStacked(inv, order, false);
-        if (!back.isEmpty()) {
-            Block.popResource(level, maid.blockPosition(), back);
+        java.util.Set<BlockPos> candidates = new java.util.LinkedHashSet<BlockPos>(
+                TaskManager.getInstance().getCachedEmptyClips(level, machine));
+        int flat = com.icewolf.maidrestaurant.business.config.PerformanceConfig.dishScanRange;
+        for (BlockPos indexed : ClipIndex.get(level)) {
+            if (indexed.distSqr(machine) <= (long) flat * flat + 64L) {
+                candidates.add(indexed);
+            }
+        }
+        for (BlockPos clipPos : candidates) {
+            if (level.getBlockEntity(clipPos) instanceof OrderClipBlockEntity clip
+                    && clip.isEmpty() && clip.storeOne(order)) {
+                data.putLong(TAG_CLIP, clipPos.asLong());
+                return true;
+            }
         }
         return false;
+    }
+
+    /** 订单放回女仆背包；背包放不下则掉在指定位置。 */
+    private static void returnOrderToBag(ServerLevel level, IItemHandler inv, ItemStack order, BlockPos dropPos) {
+        ItemStack back = ItemHandlerHelper.insertItemStacked(inv, order, false);
+        if (!back.isEmpty()) {
+            Block.popResource(level, dropPos, back);
+        }
+    }
+
+    /** 台夹暂时都满：原地等待重试，超时才把订单掉回铃边（与等单 5 秒语义分开）。 */
+    private static void waitOrDrop(ServerLevel level, EntityMaid maid, BlockPos bell,
+                                   CompoundTag data, long now, String what) {
+        maid.getNavigation().stop();
+        if (!data.contains(TAG_WAIT_SINCE)) {
+            data.putLong(TAG_WAIT_SINCE, now);
+            return;
+        }
+        if (now - data.getLong(TAG_WAIT_SINCE) <= PLACE_WAIT_TICKS) {
+            return;
+        }
+        if (PerformanceConfig.debugPerformance) {
+            MaidRestaurantBusiness.LOGGER.debug("[点单铃] 侍者 {} 等待{}超时，订单掉回铃边",
+                    maid.getName().getString(), what);
+        }
+        dropOrdersAtBell(level, maid, bell);
+        finish(level, maid, false);
+    }
+
+    /** 从操作台列表里取离 center 最近的一台。 */
+    private static BlockPos nearestCounter(List<BlockPos> list, BlockPos center) {
+        if (list == null || list.isEmpty()) {
+            return null;
+        }
+        BlockPos best = null;
+        double bestDist = Double.MAX_VALUE;
+        for (BlockPos p : list) {
+            double d = center.distSqr(p);
+            if (d < bestDist) {
+                bestDist = d;
+                best = p;
+            }
+        }
+        return best == null ? null : best.immutable();
+    }
+
+    /** 从挂单夹列表里取离 center 最近的一个。 */
+    private static BlockPos nearestTo(List<BlockPos> list, BlockPos center) {
+        if (list == null || list.isEmpty()) {
+            return null;
+        }
+        BlockPos best = list.get(0);
+        double bestDist = center.distSqr(best);
+        for (BlockPos p : list) {
+            double d = center.distSqr(p);
+            if (d < bestDist) {
+                bestDist = d;
+                best = p;
+            }
+        }
+        return best.immutable();
     }
 
     private static void afterPlace(ServerLevel level, EntityMaid maid, BlockPos machine, BlockPos target) {
@@ -461,7 +621,7 @@ public final class PlayerOrderBellBridge {
     // ===== 5. 召唤、候选与收尾 =====
 
     private static boolean summon(ServerLevel level, EntityMaid maid, BlockPos bell, BlockPos machine,
-                                  BlockPos landing, boolean asCounter) {
+                                  Landing landing) {
         BusinessManager manager = MaidRestaurantBusiness.getManager();
         long tick = manager != null ? manager.getTickCounter() : level.getGameTime();
         String taskId = TaskManager.getInstance().createTask(TaskManager.TYPE_BELL_ORDER, bell, machine);
@@ -475,8 +635,12 @@ public final class PlayerOrderBellBridge {
         CompoundTag data = maid.getPersistentData();
         data.putLong(TAG_MACHINE, machine.asLong());
         data.putLong(TAG_BELL, bell.asLong());
-        data.putLong(TAG_TARGET, landing.asLong());
-        data.putBoolean(TAG_TARGET_COUNTER, asCounter);
+        data.putLong(TAG_TARGET, landing.counter.asLong());
+        if (landing.clip != null) {
+            data.putLong(TAG_CLIP, landing.clip.asLong());
+        } else {
+            data.remove(TAG_CLIP);
+        }
         data.putInt(TAG_STAGE, STAGE_TO_BELL);
         data.putLong(TAG_START, level.getGameTime());
         data.remove(TAG_WAIT_SINCE);
@@ -493,33 +657,57 @@ public final class PlayerOrderBellBridge {
         return true;
     }
 
-    private static EntityMaid findCandidate(ServerLevel level, BlockPos bell, BlockPos machine, BlockPos landing) {
+    private static EntityMaid findCandidate(ServerLevel level, BlockPos bell, BlockPos machine, Landing landing) {
         if (!MaidUtils.canAcceptWorker(level, machine)) {
             return null;
         }
         EntityMaid best = null;
         double bestDist = Double.MAX_VALUE;
+        StringBuilder skipped = com.icewolf.maidrestaurant.business.config.PerformanceConfig.debugPerformance
+                ? new StringBuilder() : null;
         for (EntityMaid maid : level.getEntitiesOfClass(EntityMaid.class, new AABB(bell).inflate(BELL_RANGE))) {
             if (!maid.isAlive() || !MaidUtils.isWaiterMaid(maid)) {
                 continue;
             }
             CompoundTag data = maid.getPersistentData();
-            if (data.contains(TAG_MACHINE)) {
-                continue;
+            boolean hasTask;
+            try {
+                hasTask = TaskManager.getInstance().hasMaidTask(maid.getUUID());
+            } catch (Throwable t) {
+                hasTask = false;
             }
-            if (MaidUtils.isOccupied(maid) || TaskManager.getInstance().hasMaidTask(maid.getUUID())) {
-                continue;
+            if (data.contains(TAG_MACHINE)) {
+                // 铃流程标记 = 她正站在铃边等玩家点单（TaskManager 心跳每 tick 续着）。
+                // 绝不能在这里清理：0.3.1 实测误把等单/洗碗中的侍者判成「幽灵」failTask，
+                // 结果订单交不出去、还被告知没有空闲侍者。只有任务确实已不存在时才收残留标记。
+                if (hasTask) {
+                    if (skipped != null) skipped.append(maid.getName().getString()).append("=等待中;");
+                    continue;
+                }
+                releaseStaleBellState(maid);
+            }
+            if (MaidUtils.isOccupied(maid) || hasTask) {
+                // 同上：判据必须带上 TaskManager，否则正在执行 dishwashing/bell_order 的女仆
+                // 会因为「没有 PersistentData 营业标记」被误清（实测 failTask 杀掉活跃洗碗任务）。
+                if (hasTask || MaidUtils.hasActualWorkSignal(maid, level, true)) {
+                    if (skipped != null) skipped.append(maid.getName().getString()).append("=有在制任务;");
+                    continue;
+                }
+                releaseStaleBellState(maid);
             }
             // 执照店名白名单 = 与该打单机绑定
             if (!RestaurantOwner.canServe(level, maid, machine)) {
+                if (skipped != null) skipped.append(maid.getName().getString()).append("=店名不符;");
                 continue;
             }
             // 只从附近走过来：铃、机器、落单点都必须落在女仆现有工作半径内，
             // 不碰 Home 开关、不调用 restrictTo(-1)，避免跨存档永久副作用。
-            if (!MaidUtils.isWithinMaidRange(maid, bell, machine, landing)) {
+            if (!MaidUtils.isWithinMaidRange(maid, bell, machine, landing.counter, landing.clip)) {
+                if (skipped != null) skipped.append(maid.getName().getString()).append("=超出范围;");
                 continue;
             }
             if (!hasFreeInventorySlot(maid)) {
+                if (skipped != null) skipped.append(maid.getName().getString()).append("=背包满;");
                 continue;
             }
             double d = maid.distanceToSqr(bell.getX() + 0.5D, bell.getY(), bell.getZ() + 0.5D);
@@ -528,40 +716,73 @@ public final class PlayerOrderBellBridge {
                 best = maid;
             }
         }
+        if (best == null && skipped != null && skipped.length() > 0) {
+            Diag.flow("bell.no_candidate", "[点单铃] 找不到候选侍者：{}", skipped.toString());
+        }
         return best;
     }
 
-    /** 选中落单点：有空操作台优先，否则锁一个空挂单夹；两者都无可则返回 null。 */
-    private static BlockPos findLandingTarget(ServerLevel level, BlockPos machine, BusinessManager manager,
-                                              boolean[] isCounter) {
-        BlockPos free = OrderBridge.findNearestFreeCounter(
-                level, machine, OrderBridge.scanCountersAround(level, machine), manager);
+    /**
+     * 清掉「流程已结束但标记残留」的侍者，让她可以立刻被下一次敲铃选中。
+     *
+     * <p><b>绝不调用 failTask</b>：只清标记与占用位，TaskManager 里的任务由它自己的心跳/超时
+     * 自愈负责。0.3.1 在这里 failTask 把正在等单的 bell_order 和正在执行的 dishwashing
+     * 一起杀掉，玩家看到「订单交不出去 + 没有空闲侍者」。调用方必须先确认
+     * {@code !hasMaidTask}，才能走到这里。
+     */
+    private static void releaseStaleBellState(EntityMaid maid) {
+        ACTIVE.remove(maid.getUUID());
+        MaidUtils.setOccupied(maid, false);
+        MaidUtils.resetMaidState(maid);
+    }
+
+    /**
+     * 选落点，与接 NPC 到店顾客的单同一口径：
+     * <ol>
+     *   <li>必须有操作台（没有操作台就不召唤）；</li>
+     *   <li>有空操作台 → 走那台，直接放台；</li>
+     *   <li>没有空台但有空挂单夹 → <b>仍走到最近的操作台</b>，到位后再夹单；</li>
+     *   <li>台夹都满 → 返回 null，拒绝召唤/交单。</li>
+     * </ol>
+     */
+    private static Landing findLandingTarget(ServerLevel level, BlockPos machine, BusinessManager manager) {
+        List<BlockPos> counters = OrderBridge.scanCountersAround(level, machine);
+        if (counters.isEmpty()) {
+            return null;
+        }
+        BlockPos free = OrderBridge.findNearestFreeCounter(level, machine, counters, manager);
         if (free != null) {
-            isCounter[0] = true;
-            return free.immutable();
+            return new Landing(free.immutable(), null);
         }
-        List<BlockPos> clips = TaskManager.getInstance().getCachedEmptyClips(level, machine);
-        if (clips != null && !clips.isEmpty()) {
-            BlockPos best = clips.get(0);
-            double bestDist = machine.distSqr(best);
-            for (BlockPos p : clips) {
-                double d = machine.distSqr(p);
-                if (d < bestDist) {
-                    bestDist = d;
-                    best = p;
-                }
+        // 没有空台：寻路目标仍是一台操作台，挂单夹只是到位后的兜底落点。
+        BlockPos counter = nearestCounter(counters, machine);
+        if (counter == null) {
+            return null;
+        }
+        java.util.Set<BlockPos> candidates = new java.util.LinkedHashSet<BlockPos>(
+                TaskManager.getInstance().getCachedEmptyClips(level, machine));
+        int flat = com.icewolf.maidrestaurant.business.config.PerformanceConfig.dishScanRange;
+        for (BlockPos indexed : ClipIndex.get(level)) {
+            if (indexed.distSqr(machine) <= (long) flat * flat + 64L) {
+                candidates.add(indexed);
             }
-            isCounter[0] = false;
-            return best.immutable();
         }
-        return null;
+        List<BlockPos> emptyClips = new ArrayList<BlockPos>();
+        for (BlockPos p : candidates) {
+            if (level.getBlockEntity(p) instanceof OrderClipBlockEntity clip && clip.isEmpty()) {
+                emptyClips.add(p);
+            }
+        }
+        BlockPos clip = nearestTo(emptyClips, counter);
+        return clip == null ? null : new Landing(counter, clip);
     }
 
     private static boolean hasWaitingMaid(ServerLevel level, BlockPos bell) {
         long key = bell.asLong();
         for (EntityMaid maid : MaidUtils.getLoadedMaids(level)) {
             CompoundTag data = maid.getPersistentData();
-            if (data.contains(TAG_BELL) && data.getLong(TAG_BELL) == key) {
+            if (data.contains(TAG_BELL) && data.getInt(TAG_STAGE) == STAGE_WAIT
+                    && data.getLong(TAG_BELL) == key) {
                 return true;
             }
         }
@@ -598,6 +819,12 @@ public final class PlayerOrderBellBridge {
     private static void abandon(ServerLevel level, EntityMaid maid) {
         CompoundTag data = maid.getPersistentData();
         BlockPos bell = data.contains(TAG_BELL) ? BlockPos.of(data.getLong(TAG_BELL)) : maid.blockPosition();
+        if (PerformanceConfig.debugPerformance) {
+            MaidRestaurantBusiness.LOGGER.debug("[点单铃] abandon 侍者={} 阶段={} 落点={} 订单={}",
+                    maid.getName().getString(), data.getInt(TAG_STAGE),
+                    data.contains(TAG_TARGET) ? BlockPos.of(data.getLong(TAG_TARGET)) : "无",
+                    data.getString(TAG_ORDER_ID));
+        }
         dropOrdersAtBell(level, maid, bell);
         TaskManager.getInstance().failTask(maid.getUUID(), "bell order abandoned");
         clearState(maid);
@@ -614,7 +841,7 @@ public final class PlayerOrderBellBridge {
         data.remove(TAG_WAIT_SINCE);
         data.remove(TAG_ORDER_ID);
         data.remove(TAG_TARGET);
-        data.remove(TAG_TARGET_COUNTER);
+        data.remove(TAG_CLIP);
     }
 
     // ===== 6. 小工具 =====

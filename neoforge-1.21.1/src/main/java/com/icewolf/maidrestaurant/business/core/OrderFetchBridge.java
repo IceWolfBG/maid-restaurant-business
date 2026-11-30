@@ -1,6 +1,7 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import cn.breezeth.ordertocook.core.ModConstants;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
@@ -215,10 +216,8 @@ public class OrderFetchBridge {
                 }
                 // 僵尸锁：持锁女仆已消失 / 被外部重置且未走 finish，过期释放，允许重新派单
                 lockedAt.remove(lockKey);
-                if (com.icewolf.maidrestaurant.business.util.LogThrottle.allow(
-                        "zombie_lock:" + lockKey, level.getGameTime())) {
-                    MaidRestaurantBusiness.LOGGER.warn("取单入台: 订单锁 {}tick 未释放，判定僵尸锁并重新派单: {}", lockAge, lockKey);
-                }
+                Diag.flow("fetch.zombie_lock:" + lockKey,
+                        "取单入台: 订单锁 {}tick 未释放，判定僵尸锁并重新派单: {}", lockAge, lockKey);
             }
             // 派单前实时复核成品：打单机（已付款）单必须成品齐才送台；挂单夹（到店）单有空台即转、占台等菜
             if (!cand.fromClip && !OrderBridge.hasReadyFood(level, machine, cand.nbt)) {
@@ -381,7 +380,7 @@ public class OrderFetchBridge {
 
         long now = level.getGameTime();
         if (data.contains(F_START) && now - data.getLong(F_START) > TOTAL_TIMEOUT_TICKS) {
-            MaidRestaurantBusiness.LOGGER.warn("取单入台: 厨师 {} 总时长超限，放弃", maid.getName().getString());
+            Diag.flow("orderfetchbridge:384", "取单入台: 厨师 {} 总时长超限，放弃", maid.getName().getString());
             giveUp(level, maid, data, "总时长超限");
             return;
         }
@@ -743,11 +742,10 @@ public class OrderFetchBridge {
             ItemStack order = extractOrderFromInventory(inv, orderId);
             if (!order.isEmpty()) {
                 Block.popResource(level, maid.blockPosition(), order);
-                MaidRestaurantBusiness.LOGGER.warn("取单入台: 厨师 {} 任务失败，订单 {} 掉落在当前位置（{}）",
-                        maid.getName().getString(), orderId, reason);
+                Diag.flow("orderfetchbridge:746", "取单入台: 厨师 {} 任务失败，订单 {} 掉落在当前位置（{}）", maid.getName().getString(), orderId, reason);
             }
         } else {
-            MaidRestaurantBusiness.LOGGER.warn("取单入台: 厨师 {} 放弃取单任务（{}）", maid.getName().getString(), reason);
+            Diag.flow("orderfetchbridge:750", "取单入台: 厨师 {} 放弃取单任务（{}）", maid.getName().getString(), reason);
         }
         finish(level, maid, false);
     }

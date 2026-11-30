@@ -44,3 +44,6 @@ build_both_*.txt
 
 # 0.3.0 移除的旧 Mixin 源码备份（仅本地留档，不参与编译、不入库）
 _legacy_mixins/
+
+# 美术源图（降采样前的原图，不进 jar，也不进仓库）
+art-source/

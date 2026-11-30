@@ -1,6 +1,7 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
 import cn.breezeth.ordertocook.registry.ModItems;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
@@ -331,10 +332,8 @@ public class OrderBridge {
                     mergeInventoryList(available, lowerField.get(be));
                 }
             } catch (Throwable t) {
-                if (com.icewolf.maidrestaurant.business.util.LogThrottle.allow(
-                        "readyfood_container:" + check.asLong(), level.getGameTime())) {
-                    MaidRestaurantBusiness.LOGGER.warn("自动接单: 检查容器 {} 时出错: {}", check, t.toString());
-                }
+                Diag.warnEvery("autoaccept.container:" + check.asLong(), 200L,
+                        "自动接单: 检查容器 {} 时出错", check, t);
             }
         }
         availableCache.put(cacheKey, available);
@@ -346,16 +345,6 @@ public class OrderBridge {
     private static final Map<String, Map<String, Integer>> availableCache = new HashMap<String, Map<String, Integer>>();
     private static final Map<String, Long> availableCacheTick = new HashMap<String, Long>();
     private static final long AVAILABLE_CACHE_TICKS = 20L;
-
-    /** 成品变化（落菜/取走）后立刻作废该机器的统计缓存。 */
-    public static void invalidateAvailable(ServerLevel level, BlockPos center) {
-        if (level == null || center == null) {
-            return;
-        }
-        String cacheKey = level.dimension().location() + "@" + center.asLong();
-        availableCache.remove(cacheKey);
-        availableCacheTick.remove(cacheKey);
-    }
 
     /**
      * <b>按台统计</b>：某台操作台「成品格」（槽 1..末，槽 0 是订单本身）里的成品数量。
@@ -556,29 +545,43 @@ public class OrderBridge {
             return cached;
         }
         NearbyStations found = new NearbyStations();
-        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
         int cx = machinePos.getX();
         int cy = machinePos.getY();
         int cz = machinePos.getZ();
         int minY = level.getMinBuildHeight();
         int maxY = level.getMaxBuildHeight();
         int radiusSqr = COUNTER_SCAN_RADIUS * COUNTER_SCAN_RADIUS;
-        for (int dx = -COUNTER_SCAN_RADIUS; dx <= COUNTER_SCAN_RADIUS; dx++) {
-            for (int dz = -COUNTER_SCAN_RADIUS; dz <= COUNTER_SCAN_RADIUS; dz++) {
-                if (dx * dx + dz * dz > radiusSqr) continue;
-                for (int dy = -COUNTER_SCAN_VERTICAL; dy <= COUNTER_SCAN_VERTICAL; dy++) {
-                    int y = cy + dy;
+        // 按区块取「方块实体表」，不再逐格读 BlockState：
+        // 半径 24 圆形 × 垂直 ±8 ≈ 3 万格/台，每 20 tick 就要走一遍，其中 99.9% 是空气。
+        // 一格一次 getBlockState + hasBlockEntity 的代价，远高于直接遍历区块里那几十个方块实体。
+        int minChunkX = (cx - COUNTER_SCAN_RADIUS) >> 4;
+        int maxChunkX = (cx + COUNTER_SCAN_RADIUS) >> 4;
+        int minChunkZ = (cz - COUNTER_SCAN_RADIUS) >> 4;
+        int maxChunkZ = (cz + COUNTER_SCAN_RADIUS) >> 4;
+        for (int chunkX = minChunkX; chunkX <= maxChunkX; ++chunkX) {
+            for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; ++chunkZ) {
+                net.minecraft.world.level.chunk.LevelChunk chunk;
+                try {
+                    chunk = level.getChunk(chunkX, chunkZ);
+                } catch (Throwable ignored) {
+                    continue;
+                }
+                for (BlockEntity be : chunk.getBlockEntities().values()) {
+                    if (be == null || be.isRemoved()) continue;
+                    BlockPos pos = be.getBlockPos();
+                    int dx = pos.getX() - cx;
+                    int dy = pos.getY() - cy;
+                    int dz = pos.getZ() - cz;
+                    if (dx * dx + dz * dz > radiusSqr) continue;
+                    if (dy < -COUNTER_SCAN_VERTICAL || dy > COUNTER_SCAN_VERTICAL) continue;
+                    int y = pos.getY();
                     if (y < minY || y >= maxY) continue;
-                    m.set(cx + dx, y, cz + dz);
-                    if (!level.getBlockState(m).hasBlockEntity()) continue;
-                    BlockEntity be = level.getBlockEntity(m);
-                    if (be == null) continue;
                     if (be instanceof TakeoutBoxBlockEntity) {
-                        found.counters.add(m.immutable());
+                        found.counters.add(pos.immutable());
                     } else if (be.getClass().getSimpleName().equals("RefrigeratorBlockEntity")) {
-                        found.fridges.add(m.immutable());
+                        found.fridges.add(pos.immutable());
                     } else if (be instanceof com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity) {
-                        found.clips.add(m.immutable());
+                        found.clips.add(pos.immutable());
                     }
                 }
             }
@@ -586,13 +589,6 @@ public class OrderBridge {
         stationCache.put(key, found);
         stationScanTick.put(key, now);
         return found;
-    }
-
-    /** 清掉某台机器的站点缓存（放置/破坏容器后立刻重新扫描）。 */
-    public static void invalidateStations(ServerLevel level, BlockPos machinePos) {
-        String key = level.dimension().location().toString() + "@" + machinePos.asLong();
-        stationCache.remove(key);
-        stationScanTick.remove(key);
     }
 
     static BlockPos findNearestFreeCounter(ServerLevel level, BlockPos machinePos, List<BlockPos> counters, BusinessManager manager) {
@@ -655,7 +651,7 @@ public class OrderBridge {
                 }
             }
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.warn("OrderBridge: 写入操作台槽0失败 counter={}", counter, t);
+            Diag.warn("orderbridge:658", "OrderBridge: 写入操作台槽0失败 counter={}", counter, t);
         }
         return false;
     }
@@ -672,7 +668,7 @@ public class OrderBridge {
             long expiryTick = nbt.contains("ExpiryTick") ? nbt.getLong("ExpiryTick") : -1L;
             long l = expirySys = nbt.contains("ExpiryTime") ? nbt.getLong("ExpiryTime") : -1L;
             if (orderId.isEmpty()) {
-                MaidRestaurantBusiness.LOGGER.warn("\u8ba2\u5355ID\u4e3a\u7a7a\uff0c\u65e0\u6cd5\u751f\u6210\u987e\u5ba2");
+                Diag.warn("autoaccept.no_order_id", "订单ID为空，无法生成顾客");
                 return;
             }
             FakePlayer fakePlayer = FakePlayerFactory.get((ServerLevel)level, (GameProfile)new GameProfile(UUID.randomUUID(), "MaidAutoOrder"));
@@ -702,7 +698,7 @@ public class OrderBridge {
                     return new ItemStackHandlerAdapter(be, (List<ItemStack>)inventory);
                 }
             } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.warn("OrderBridge: 访问TakeoutBoxBlockEntity.inventory失败，回退到capability", t);
+                Diag.warn("orderbox.inventory_field", "OrderBridge: 访问TakeoutBoxBlockEntity.inventory失败，回退到capability", t);
             }
         }
         try {

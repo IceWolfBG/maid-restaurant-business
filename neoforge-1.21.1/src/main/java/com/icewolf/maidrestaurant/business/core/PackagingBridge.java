@@ -1,6 +1,7 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import cn.breezeth.ordertocook.block.entity.TakeoutBagBlockEntity;
 import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
 import cn.breezeth.ordertocook.core.ModConstants;
@@ -31,8 +32,6 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.neoforge.items.IItemHandler;
 
 public class PackagingBridge {
-    private static final int STATE_GO_TO_COUNTER = 0;
-    private static final int STATE_PACK = 1;
     // 键 = 维度@操作台坐标：任务表是全局的，tick 时只处理本维度的键
     private static final Map<String, PackTask> packTasks = new HashMap<String, PackTask>();
 
@@ -156,7 +155,7 @@ public class PackagingBridge {
                         // TaskManager：完成任务
                         TaskManager.getInstance().completeTask(maid.getUUID());
                     } else {
-                        MaidRestaurantBusiness.LOGGER.warn("打包失败，标记任务失败: counter={}", counterPos);
+                        Diag.flow("packagingbridge:159", "打包失败，标记任务失败: counter={}", counterPos);
                         // TaskManager：失败任务
                         TaskManager.getInstance().failTask(maid.getUUID(), "packaging_failed");
                     }
@@ -244,22 +243,22 @@ public class PackagingBridge {
     private static boolean executePack(ServerLevel level, BlockPos counterPos, BusinessManager manager) {
         BlockEntity be = level.getBlockEntity(counterPos);
         if (!(be instanceof TakeoutBoxBlockEntity)) {
-            MaidRestaurantBusiness.LOGGER.warn("打包失败: 操作台不是TakeoutBoxBlockEntity, pos={}", counterPos);
+            Diag.flow("packagingbridge:247", "打包失败: 操作台不是TakeoutBoxBlockEntity, pos={}", counterPos);
             return false;
         }
         IItemHandler inv = OrderBridge.getItemHandler(be);
         if (inv == null) {
-            MaidRestaurantBusiness.LOGGER.warn("打包失败: 无法获取物品处理器, pos={}", counterPos);
+            Diag.flow("packagingbridge:252", "打包失败: 无法获取物品处理器, pos={}", counterPos);
             return false;
         }
         ItemStack orderStack = inv.getStackInSlot(0);
         if (orderStack.isEmpty() || !orderStack.is((Item)OtcCompat.ORDER())) {
-            MaidRestaurantBusiness.LOGGER.warn("打包失败: 订单不存在或不是订单物品, pos={}", counterPos);
+            Diag.flow("packagingbridge:257", "打包失败: 订单不存在或不是订单物品, pos={}", counterPos);
             return false;
         }
         CompoundTag nbt = com.icewolf.maidrestaurant.business.util.ItemStackUtils.getTag(orderStack);
         if (nbt == null) {
-            MaidRestaurantBusiness.LOGGER.warn("打包失败: 订单NBT为空, pos={}", counterPos);
+            Diag.warn("pack.no_nbt", "打包失败: 订单NBT为空, pos={}", counterPos);
             return false;
         }
         // 打包前捕获玩家包裹信息（此时订单仍在槽0；外卖袋在部分 OTC 版本下不会自动带上这些自定义 NBT，
@@ -269,13 +268,13 @@ public class PackagingBridge {
         ensureMachineIdInOrder(level, counterPos, nbt, manager);
         boolean isDelivery = nbt.getBoolean("Delivery");
         if (!level.getBlockState(counterPos.above()).isAir()) {
-            MaidRestaurantBusiness.LOGGER.warn("打包失败: 操作台上方不是空气, pos={}", counterPos);
+            Diag.flow("packagingbridge:272", "打包失败: 操作台上方不是空气, pos={}", counterPos);
             return false;
         }
         // 使用兼容层执行打包/装盘（同时支持 Forge 和 Fabric 版本）
         boolean actual = PackagingCompat.execute(level, counterPos, isDelivery, null, false);
         if (!actual) {
-            MaidRestaurantBusiness.LOGGER.warn("打包失败: PackagingCompat.execute返回false, pos={}", counterPos);
+            Diag.flow("packagingbridge:278", "打包失败: PackagingCompat.execute返回false, pos={}", counterPos);
             return false;
         }
         // 玩家包裹补标：OTC（尤其 Fabric 版经 Connector 运行）打包时不会把订单上的自定义 NBT
@@ -401,7 +400,7 @@ public class PackagingBridge {
             // 从manager获取对应的订单机位置
             BlockPos machinePos = manager.getCounterToMachine(level).get(counterPos);
             if (machinePos == null) {
-                MaidRestaurantBusiness.LOGGER.warn("打包: 操作台 {} 没有对应的订单机，无法设置machineId", counterPos);
+                Diag.flow("packagingbridge:404", "打包: 操作台 {} 没有对应的订单机，无法设置machineId", counterPos);
                 return;
             }
             BlockEntity machineBe = level.getBlockEntity(machinePos);
@@ -480,7 +479,7 @@ public class PackagingBridge {
                     // 调用 MaidUtils.resetMaidState 彻底重置女仆状态
                     MaidUtils.resetMaidState(maid);
                 } catch (Throwable t) {
-                    MaidRestaurantBusiness.LOGGER.warn("打包任务清理时MaidUtils.resetMaidState 失败", t);
+                    Diag.warn("packagingbridge:483", "打包任务清理时MaidUtils.resetMaidState 失败", t);
                     // 回退：手动清理
                     try {
                         maid.getNavigation().stop();

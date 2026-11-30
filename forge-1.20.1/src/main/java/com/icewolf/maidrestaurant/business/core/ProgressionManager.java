@@ -1,6 +1,7 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import java.lang.reflect.Field;
@@ -39,7 +40,7 @@ public final class ProgressionManager {
                     // 尝试下一个字段名
                 }
             }
-            MaidRestaurantBusiness.LOGGER.warn("Progression: failed to get restaurant level for machine at {}, all field names failed, defaulting to 0", machinePos);
+            Diag.flow("progressionmanager:42", "Progression: failed to get restaurant level for machine at {}, all field names failed, defaulting to 0", machinePos);
         }
         return 0;
     }

@@ -50,14 +50,27 @@ public final class CookingLedger extends SavedData {
         public final long expiry;
         /** 这条请求定向派给哪位厨师（UUID 字符串，null = 未绑定 / 旧记录）。 */
         public final UUID owner;
+        /**
+         * 订单 id（订单物品 NBT 里的 {@code NBT_ORDER_ID}）。
+         *
+         * <p>订单会被玩家/女仆在本机站点之间<b>搬运</b>（挂单夹 → 操作台），{@code source} 跟着变，
+         * 但订单本身没变。在途量必须按订单算，否则「搬完位置」就查不到在途、同一道菜再派一遍。
+         * 旧记录没有这个字段，为 {@code ""}（回退按 source 汇总）。
+         */
+        public final String orderId;
 
         public Rec(UUID id, String dim, long machine, long source, long landing,
                    String item, int count, long created, long expiry) {
-            this(id, dim, machine, source, landing, item, count, created, expiry, null);
+            this(id, dim, machine, source, landing, item, count, created, expiry, null, "");
         }
 
         public Rec(UUID id, String dim, long machine, long source, long landing,
                    String item, int count, long created, long expiry, UUID owner) {
+            this(id, dim, machine, source, landing, item, count, created, expiry, owner, "");
+        }
+
+        public Rec(UUID id, String dim, long machine, long source, long landing,
+                   String item, int count, long created, long expiry, UUID owner, String orderId) {
             this.id = id;
             this.dim = dim;
             this.machine = machine;
@@ -68,6 +81,12 @@ public final class CookingLedger extends SavedData {
             this.created = created;
             this.expiry = expiry;
             this.owner = owner;
+            this.orderId = orderId == null ? "" : orderId;
+        }
+
+        /** 同一张订单被搬到本机另一个站点（挂单夹 ↔ 操作台）时换掉来源坐标，其余不变。 */
+        public Rec relocated(long newSource) {
+            return new Rec(id, dim, machine, newSource, landing, item, count, created, expiry, owner, orderId);
         }
     }
 
@@ -122,9 +141,10 @@ public final class CookingLedger extends SavedData {
             try {
                 UUID id = c.getUUID("id");
                 UUID owner = c.contains("owner") ? c.getUUID("owner") : null;
+                String orderId = c.contains("orderId") ? c.getString("orderId") : "";
                 Rec rec = new Rec(id, c.getString("dim"), c.getLong("machine"), c.getLong("source"),
                         c.getLong("landing"), c.getString("item"), c.getInt("count"),
-                        c.getLong("created"), c.getLong("expiry"), owner);
+                        c.getLong("created"), c.getLong("expiry"), owner, orderId);
                 data.recs.put(id.toString(), rec);
             } catch (Throwable ignored) {
                 // 单条坏数据不影响整本账
@@ -149,6 +169,9 @@ public final class CookingLedger extends SavedData {
             c.putLong("expiry", rec.expiry);
             if (rec.owner != null) {
                 c.putUUID("owner", rec.owner);
+            }
+            if (rec.orderId != null && !rec.orderId.isEmpty()) {
+                c.putString("orderId", rec.orderId);
             }
             list.add(c);
         }

@@ -43,31 +43,6 @@ public class ActivationCache {
     }
 
     /**
-     * 重新计算某个打单机的激活状态（用于缓存修复）
-     */
-    public static void recalculate(ServerLevel level, BlockPos machinePos) {
-        boolean found = false;
-        // 扫描16格范围内的排班表
-        for (BlockPos checkPos : BlockPos.betweenClosed(
-                machinePos.offset(-16, -8, -16),
-                machinePos.offset(16, 8, 16))) {
-            BlockEntity be = level.getBlockEntity(checkPos);
-            if (be instanceof ScheduleBoardBlockEntity board) {
-                if (board.hasBoundMachine() && board.getBoundMachinePos() != null
-                        && board.getBoundMachinePos().equals(machinePos) && board.isAutoEnabled()) {
-                    found = true;
-                    break;
-                }
-            }
-        }
-        if (found) {
-            activate(level, machinePos);
-        } else {
-            deactivate(level, machinePos);
-        }
-    }
-
-    /**
      * 初始化某个维度的缓存（清空旧缓存，排班表加载时会自动注册）
      */
     public static void initLevel(ServerLevel level) {
@@ -93,8 +68,4 @@ public class ActivationCache {
         return set != null ? set : java.util.Collections.emptySet();
     }
     
-    public static int getActivatedCount(ServerLevel level) {
-        Set<BlockPos> set = activatedMachines.get(level);
-        return set != null ? set.size() : 0;
-    }
 }

@@ -1,6 +1,7 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
 import cn.breezeth.ordertocook.core.OrderGenerator;
 import cn.breezeth.ordertocook.core.OrderNpcManager;
@@ -174,10 +175,8 @@ public class WalkInGreetBridge {
         // 幽灵忙碌检测：被标记忙碌但没有任何实际任务时立即清理，否则跳过本轮
         if (MaidUtils.isOccupied(maid)) {
             if (!MaidUtils.hasTaskTracker(maid.getUUID())) {
-                if (com.icewolf.maidrestaurant.business.util.LogThrottle.allow(
-                        "greet_ghost_busy:" + maid.getUUID(), level.getGameTime())) {
-                    MaidRestaurantBusiness.LOGGER.warn("到店接待: 女仆 {} 被标记忙碌但无实际任务，清理忙碌标记", maid.getName().getString());
-                }
+                Diag.flow("greet.ghost:" + maid.getUUID(),
+                        "到店接待: 女仆 {} 被标记忙碌但无实际任务，清理忙碌标记", maid.getName().getString());
                 MaidUtils.setOccupied(maid, false);
             } else {
                 return;
@@ -307,7 +306,7 @@ public class WalkInGreetBridge {
         long now = level.getGameTime();
         // 总时长保底超时：放弃任务，订单留在女仆背包
         if (data.contains(TAG_START) && now - data.getLong(TAG_START) > TOTAL_TIMEOUT_TICKS) {
-            MaidRestaurantBusiness.LOGGER.warn("到店接待: 女仆 {} 接待总时长超限，放弃任务（订单保留在背包）", maid.getName().getString());
+            Diag.flow("walkingreetbridge:310", "到店接待: 女仆 {} 接待总时长超限，放弃任务（订单保留在背包）", maid.getName().getString());
             finishGreet(level, maid, false);
             return;
         }
@@ -319,7 +318,7 @@ public class WalkInGreetBridge {
         int stage = data.getInt(TAG_STAGE);
         if (stage == STAGE_GO_TO_NPC) {
             if (!(ne instanceof LivingEntity npc) || !npc.isAlive()) {
-                MaidRestaurantBusiness.LOGGER.warn("到店接待: 女仆 {} 的顾客已消失，结束接待任务", maid.getName().getString());
+                Diag.flow("walkingreetbridge:322", "到店接待: 女仆 {} 的顾客已消失，结束接待任务", maid.getName().getString());
                 finishGreet(level, maid, false);
                 return;
             }
@@ -398,7 +397,7 @@ public class WalkInGreetBridge {
             return false;
         }
         if (now - data.getLong(TAG_WAIT_SINCE) > WAIT_TIMEOUT_TICKS) {
-            MaidRestaurantBusiness.LOGGER.warn("到店接待: 女仆 {} 等待{}超时，放弃任务（订单保留在背包）", maid.getName().getString(), what);
+            Diag.flow("walkingreetbridge:401", "到店接待: 女仆 {} 等待{}超时，放弃任务（订单保留在背包）", maid.getName().getString(), what);
             finishGreet(level, maid, false);
             return true;
         }
@@ -486,7 +485,7 @@ public class WalkInGreetBridge {
         ItemStack order = OrderGenerator.generateWalkInOrder(
                 level, npc.blockPosition(), orderLevel, spawnTick, customerName, menuFoods);
         if (order == null || order.isEmpty()) {
-            MaidRestaurantBusiness.LOGGER.warn("到店接待: 为顾客 {} 生成订单失败", npc.getUUID());
+            Diag.flow("walkingreetbridge:489", "到店接待: 为顾客 {} 生成订单失败", npc.getUUID());
             return false;
         }
 
@@ -518,14 +517,14 @@ public class WalkInGreetBridge {
         // 订单放进女仆随身背包（卡住时玩家可从背包取出手动接手）
         IItemHandler inv = MaidUtils.getInventory(maid);
         if (inv == null) {
-            MaidRestaurantBusiness.LOGGER.warn("到店接待: 女仆 {} 背包不可用，订单在顾客位置掉落", maid.getName().getString());
+            Diag.flow("walkingreetbridge:521", "到店接待: 女仆 {} 背包不可用，订单在顾客位置掉落", maid.getName().getString());
             Block.popResource(level, npc.blockPosition(), order);
             return false;
         }
         ItemStack remainder = ItemHandlerHelper.insertItemStacked(inv, order.copy(), false);
         if (!remainder.isEmpty()) {
             // 理论上分配前已确认有空槽，兜底防止吞单
-            MaidRestaurantBusiness.LOGGER.warn("到店接待: 女仆 {} 背包放不下订单，多余订单在顾客位置掉落", maid.getName().getString());
+            Diag.flow("walkingreetbridge:528", "到店接待: 女仆 {} 背包放不下订单，多余订单在顾客位置掉落", maid.getName().getString());
             Block.popResource(level, npc.blockPosition(), remainder);
             return false;
         }

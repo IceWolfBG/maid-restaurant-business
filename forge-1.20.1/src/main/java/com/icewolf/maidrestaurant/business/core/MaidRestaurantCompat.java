@@ -125,16 +125,6 @@ public final class MaidRestaurantCompat {
         }
     }
 
-    /** 该女仆是否处于本体定义的某个烹饪相位（默认只看 EXECUTE_COOK_STEP = 真正下锅）。 */
-    public static boolean isCookingPhase(EntityMaid maid) {
-        if (maid == null) return false;
-        try {
-            return MemoryUtil.isTarget(maid, TargetType.EXECUTE_COOK_STEP);
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
     /** 释放该女仆对所有方块的占用（等价于旧 {@code BlockUsageManager.removeUser}）。 */
     public static void releaseBlockUsage(EntityMaid maid) {
         if (maid == null) return;

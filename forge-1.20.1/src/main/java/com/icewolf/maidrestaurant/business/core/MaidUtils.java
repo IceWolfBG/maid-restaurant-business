@@ -1,6 +1,7 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -123,7 +124,7 @@ public class MaidUtils {
             }
         }
         catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.warn("MaidUtils: maid methods failed: {}", t.toString());
+            Diag.warn("maid.init.reflect", "MaidUtils: maid methods failed: {}", t.toString());
         }
         init = true;
     }
@@ -263,7 +264,7 @@ public class MaidUtils {
                 brain.eraseMemory(MemoryModuleType.PATH);
                 brain.eraseMemory(MemoryModuleType.LOOK_TARGET);
             } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.warn("resetMaidState: erase brain memories failed", t);
+                Diag.warn("maidutils:266", "resetMaidState: erase brain memories failed", t);
             }
             // 6. 兜底：清空全部大脑记忆（removeAllMemories 不存在时退回逐个擦除）
             try {
@@ -351,7 +352,7 @@ public class MaidUtils {
             data.remove("BusinessBellTarget");
             data.remove("BusinessBellTargetIsCounter");
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.warn("resetMaidState: 清除女仆任务标记失败 {}", t.toString());
+            Diag.warn("maid.reset.clearflag", "resetMaidState: 清除女仆任务标记失败 {}", t.toString());
         }
     }
 
@@ -407,7 +408,15 @@ public class MaidUtils {
             
             // 检查任务是否超时
             if (currentTick - info.startTime < stuckTimeoutTicks) continue;
-            
+
+            // 铃流程侍者走到铃边后必须原地等玩家点单（WAIT_TICKS=100，全程上限 1800tick）。
+            // 「不移动」是等单的正常状态，不是卡住：通用自愈只看位移，会把等单侍者
+            // resetMaidState 清掉标记 → 玩家敲铃后订单交不出去、还被告知没有空闲侍者。
+            // 铃流程自己有 5 秒等单计时、1800tick 保底和 TaskManager 心跳超时兜底，这里放行。
+            if ("bell_order".equals(info.taskType)) {
+                continue;
+            }
+
             // 只查当前维度：外层 BusinessManager 已逐维度遍历；跨维度/卸载的由 EntityLeaveLevelEvent 清理
             Entity maidEntity = level.getEntity(maidUUID);
             if (!(maidEntity instanceof EntityMaid maid)) {
@@ -446,11 +455,10 @@ public class MaidUtils {
                     info.startTime = currentTick;
                 } else {
                     // 女仆确实卡住了，重置（日志节流，10秒一条，动作每次执行）
-                    if (com.icewolf.maidrestaurant.business.util.LogThrottle.allow(
-                            "stuck_selfheal:" + maid.getUUID(), currentTick)) {
-                        MaidRestaurantBusiness.LOGGER.warn("女仆卡住自愈: 女仆 {} 任务类型={} 超时{}tick 仅移动{}方块，正在重置",
+                    // 自愈说明「本该结束的流程没结束」，保留 WARN 让玩家/我们看得见；按女仆 60 秒节流
+                    Diag.warnEvery("selfheal.stuck:" + maid.getUUID(), 1200L,
+                            "女仆卡住自愈: 女仆 {} 任务类型={} 超时{}tick 仅移动{}方块，正在重置",
                             maid.getName().getString(), info.taskType, currentTick - info.startTime, moveDist);
-                    }
                     MaidUtils.resetMaidState(level, maid);
                     resetCount++;
                 }
@@ -482,6 +490,11 @@ public class MaidUtils {
         List<EntityMaid> maids = (List<EntityMaid>) level.getEntitiesOfClass(EntityMaid.class, new AABB(machinePos).inflate(32.0));
         for (EntityMaid m : maids) {
             if (m == null || !m.isAlive() || !isOccupied(m)) {
+                continue;
+            }
+            // 只算「真的在干活」的：流程结束后残留的 occupied 标记不能占掉员工名额，
+            // 否则玩家看着两位侍者站着不动，却永远被告知没有空闲侍者。
+            if (!hasActualWorkSignal(m, level, true)) {
                 continue;
             }
             if (!RestaurantOwner.canServe(level, m, machinePos)) {
@@ -521,11 +534,9 @@ public class MaidUtils {
                             // 首次疑似，进入宽限，不立即重置
                             idleSuspectSince.put(maidUUID, now);
                         } else if (now - first >= SELF_HEAL_GRACE_TICKS) {
-                            if (com.icewolf.maidrestaurant.business.util.LogThrottle.allow(
-                                    "idle_stuck_selfheal:" + maidUUID, now)) {
-                                MaidRestaurantBusiness.LOGGER.warn("女仆空闲卡住自愈: 女仆 {} 被标记为不忙碌但AI状态卡住（持续{}tick），正在重置",
+                            Diag.warnEvery("selfheal.idle:" + maidUUID, 1200L,
+                                    "女仆空闲卡住自愈: 女仆 {} 被标记为不忙碌但AI状态卡住（持续{}tick），正在重置",
                                     maid.getName().getString(), now - first);
-                            }
                             resetMaidState(level, maid);
                             idleSuspectSince.remove(maidUUID);
                             ghostSuspectSince.remove(maidUUID);
@@ -546,20 +557,15 @@ public class MaidUtils {
                         // 首次疑似，进入宽限（烹饪阶段切换/请求间隙是合法瞬时状态）
                         ghostSuspectSince.put(maidUUID, now);
                     } else if (now - first >= SELF_HEAL_GRACE_TICKS) {
-                        if (com.icewolf.maidrestaurant.business.util.LogThrottle.allow(
-                                "ghost_busy_selfheal:" + maidUUID, now)) {
-                            MaidRestaurantBusiness.LOGGER.warn("女仆幽灵忙碌自愈: 女仆 {} 被标记为忙碌但持续{}tick无任何任务/烹饪/导航信号，清理忙碌标记",
+                        Diag.warnEvery("selfheal.ghost:" + maidUUID, 1200L,
+                                "女仆幽灵忙碌自愈: 女仆 {} 被标记为忙碌但持续{}tick无任何任务/烹饪/导航信号，清理忙碌标记",
                                 maid.getName().getString(), now - first);
-                        }
                         setOccupied(maid, false);
                         // 彻底重置女仆状态（含清流程标记）。同类内的重载直接调用，不再反射自己工程的类。
                         try {
                             resetMaidState(level, maid);
                         } catch (Throwable t) {
-                            if (com.icewolf.maidrestaurant.business.util.LogThrottle.allow(
-                                    "ghost_selfheal_reset_fail:" + maidUUID, now)) {
-                                MaidRestaurantBusiness.LOGGER.warn("女仆幽灵忙碌自愈: resetMaidState 失败", t);
-                            }
+                            Diag.warn("selfheal.ghost.reset_fail", "女仆幽灵忙碌自愈: resetMaidState 失败", t);
                         }
                         ghostSuspectSince.remove(maidUUID);
                         idleSuspectSince.remove(maidUUID);
@@ -582,14 +588,31 @@ public class MaidUtils {
      * 注意：不把大脑残留的 WALK_TARGET/PATH 记忆计入在制信号，否则空闲卡住检测会失效。
      */
     private static boolean isMaidActuallyWorking(EntityMaid maid, ServerLevel level) {
+        return hasActualWorkSignal(maid, level, true);
+    }
+
+    /**
+     * 这位女仆现在有没有<b>真实的</b>在制信号（不含单纯的「忙碌标记」）。
+     *
+     * <p>给点单铃等「临时找空闲女仆」的入口现场核对用：自愈重置 / 流程异常结束可能只清掉
+     * PersistentData 流程标记，却把 {@code isOccupied} 或 TaskManager 任务留下，女仆站着不动，
+     * 玩家看起来明明空闲，派活入口却一直跳过她。这里把「标记」和「真的在干活」分开，
+     * 让调用方可以安全地把幽灵标记清掉再重新使用这位女仆。
+     *
+     * @param includeTaskFlags 是否把 TaskManager / taskTracker 也算作信号。
+     *                         现场核对「标记是不是残留」时必须传 false，否则会自己证明自己。
+     */
+    public static boolean hasActualWorkSignal(EntityMaid maid, ServerLevel level, boolean includeTaskFlags) {
         if (maid == null) return false;
         UUID uuid = maid.getUUID();
-        // 1. TaskManager 活跃任务（营业中烹饪每 tick 心跳，最可靠）
-        try {
-            if (TaskManager.getInstance().hasMaidTask(uuid)) return true;
-        } catch (Throwable t) {}
-        // 2. 旧任务跟踪记录
-        if (taskTracker.containsKey(uuid)) return true;
+        if (includeTaskFlags) {
+            // 1. TaskManager 活跃任务（营业中烹饪每 tick 心跳，最可靠）
+            try {
+                if (TaskManager.getInstance().hasMaidTask(uuid)) return true;
+            } catch (Throwable t) {}
+            // 2. 旧任务跟踪记录
+            if (taskTracker.containsKey(uuid)) return true;
+        }
         // 3. 持久化的营业任务标记（送餐/打包/洗碗/收盘/取单/接待/烹饪）
         try {
             net.minecraft.nbt.CompoundTag data = maid.getPersistentData();
@@ -683,32 +706,6 @@ public class MaidUtils {
             if (MaidUtils.isMaidBusy(m) || !taskMatches(taskUid, MaidUtils.getTaskUid(m)) || !((dist = (dx = MaidUtils.getX((Entity)m) - ((double)center.getX() + 0.5)) * dx + (dy = MaidUtils.getY((Entity)m) - (double)center.getY()) * dy + (dz = MaidUtils.getZ((Entity)m) - ((double)center.getZ() + 0.5)) * dz) < minDist)) continue;
             minDist = dist;
             nearest = m;
-        }
-        return nearest;
-    }
-
-    /**
-     * 与 {@link #findMaid} 同口径，但额外要求该女仆“属于这台打单机的餐厅”（见 {@link RestaurantOwner}）。
-     * 用于“没有绑定女仆 → 自动分配”的那条回退路径，避免不同店名的女仆互相串门干活。
-     */
-    public static EntityMaid findMaidForRestaurant(ServerLevel level, BlockPos center, int range,
-                                                   String taskUid, BlockPos machinePos) {
-        List<EntityMaid> maids = (List<EntityMaid>) level.getEntitiesOfClass(EntityMaid.class, new AABB(center).inflate(range));
-        EntityMaid nearest = null;
-        double minDist = Double.MAX_VALUE;
-        for (EntityMaid m : maids) {
-            if (TaskManager.getInstance().hasMaidTask(m.getUUID())) continue;
-            if (!MaidUtils.isWithinMaidRange(m, center)) continue;
-            if (!taskMatches(taskUid, MaidUtils.getTaskUid(m))) continue;
-            if (!RestaurantOwner.canServe(level, m, machinePos)) continue;
-            double dx = MaidUtils.getX(m) - ((double) center.getX() + 0.5);
-            double dy = MaidUtils.getY(m) - (double) center.getY();
-            double dz = MaidUtils.getZ(m) - ((double) center.getZ() + 0.5);
-            double dist = dx * dx + dy * dy + dz * dz;
-            if (dist < minDist) {
-                minDist = dist;
-                nearest = m;
-            }
         }
         return nearest;
     }

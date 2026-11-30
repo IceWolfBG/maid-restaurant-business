@@ -132,7 +132,24 @@ public final class OtcStorages {
             try {
                 if (!(level.getBlockEntity(pos) instanceof TakeoutBoxBlockEntity be)) return remaining;
                 NonNullList<ItemStack> items = be.getItems();
-                // 只塞空槽：不做跨 NBT 的堆叠合并，避免把两份不同的菜并成一份。
+                // 先合并进同类未满堆叠：能堆叠的食物（3 份一次落台）必须叠成一格，
+                // 否则 12 个输出槽会各放 1 个，玩家看到的就是「没堆叠」。
+                // 判据是「同物品 + 同 NBT」，NBT 不同的菜不会被并到一起。
+                for (int i = ORDER_SLOT + 1; i < items.size() && !remaining.isEmpty(); i++) {
+                    ItemStack existing = items.get(i);
+                    if (existing.isEmpty() || !ItemStack.isSameItemSameTags(existing, remaining)) continue;
+                    int limit = Math.min(existing.getMaxStackSize(), remaining.getMaxStackSize());
+                    int space = limit - existing.getCount();
+                    if (space <= 0) continue;
+                    int put = Math.min(space, remaining.getCount());
+                    remaining.shrink(put);
+                    if (!simulate) {
+                        ItemStack merged = existing.copy();
+                        merged.setCount(existing.getCount() + put);
+                        items.set(i, merged);
+                    }
+                }
+                // 剩下的再塞空槽
                 for (int i = ORDER_SLOT + 1; i < items.size() && !remaining.isEmpty(); i++) {
                     if (!items.get(i).isEmpty()) continue;
                     int put = Math.min(remaining.getCount(), Math.max(1, remaining.getMaxStackSize()));
@@ -234,16 +251,6 @@ public final class OtcStorages {
         }
     }
 
-    /** 供派发器使用：该坐标是不是本 mod 注册的操作台存储。 */
-    public static boolean isCountertop(Level level, BlockPos pos) {
-        try {
-            IMaidStorage s = StorageRegistry.tryGetAt(level, pos);
-            return s instanceof CountertopStorage;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
     // ==================== 动态备餐区 ====================
 
     /**
@@ -259,14 +266,49 @@ public final class OtcStorages {
      */
     private static final Map<java.util.UUID, ServingZone> SERVING_ZONES = new HashMap<java.util.UUID, ServingZone>();
 
-    /** 一次“顶掉”的快照：原 ChefInformation + 当前落点 + 最后一次使用时刻。 */
+    /** 一次“顶掉”的快照：原 ChefInformation + 当前落点 + 溢出落点 + 最后一次使用时刻。 */
     private static final class ServingZone {
         final com.mastermarisa.maid_restaurant.data.task_data.ChefInformation original;
         BlockPos landing;
+        List<BlockPos> overflow = java.util.Collections.emptyList();
         long lastUsed;
 
         ServingZone(com.mastermarisa.maid_restaurant.data.task_data.ChefInformation original) {
             this.original = original;
+        }
+    }
+
+    /** 每台打单机最多带几台冰箱当溢出落点。 */
+    private static final int MAX_OVERFLOW = 2;
+
+    /**
+     * 操作台塞满之后的溢出落点：落点周边最近的几台 OTC 冰箱。
+     *
+     * <p>为什么用「落点 24 格」这个口径：派发前置校验 {@code CookingBridge.canDepositPrepFood}
+     * 判的就是「操作台或其 24 格内的冰箱能否收下成品」。两处用同一范围，才不会出现
+     * 「校验说能放、落菜时却找不到地方」或者反过来派单直接跳过。
+     *
+     * <p>为什么不直接把整片储存区塞进备餐区：本体落菜只遍历 {@code prepZone}，
+     * 储存区可能有几百个箱子，全塞进去会让每次落菜都遍历一遍；冰箱本身就是备餐的自然延伸。
+     */
+    public static List<BlockPos> overflowTargets(Level level, BlockPos landing) {
+        if (landing == null) {
+            return java.util.Collections.emptyList();
+        }
+        try {
+            List<BlockPos> nearby = CookingBridge.nearbyFridgePositions(level, landing);
+            if (nearby == null || nearby.isEmpty()) {
+                return java.util.Collections.emptyList();
+            }
+            List<BlockPos> out = new ArrayList<BlockPos>(MAX_OVERFLOW);
+            for (BlockPos p : nearby) {
+                if (p == null || p.equals(landing)) continue;
+                out.add(p);
+                if (out.size() >= MAX_OVERFLOW) break;
+            }
+            return out;
+        } catch (Throwable t) {
+            return java.util.Collections.emptyList();
         }
     }
 
@@ -292,14 +334,28 @@ public final class OtcStorages {
                 zone = new ServingZone(info);
                 SERVING_ZONES.put(maid.getUUID(), zone);
             }
+            List<BlockPos> overflow = overflowTargets(maid.level(), landing);
+            List<com.mastermarisa.maid_restaurant.data.zone.AbstractZone> parts =
+                    new ArrayList<com.mastermarisa.maid_restaurant.data.zone.AbstractZone>();
             var point = new com.mastermarisa.maid_restaurant.data.zone.PointsetZone();
             point.add(landing);
-            var prep = new com.mastermarisa.maid_restaurant.data.zone.CombinedZoneWrapper(
-                    java.util.Collections.singletonList(point));
+            // 顺序即优先级：第一个 zone 只有出单台，后面的才是溢出冰箱
+            parts.add(point);
+            var extra = new com.mastermarisa.maid_restaurant.data.zone.PointsetZone();
+            for (BlockPos p : overflow) {
+                if (p != null && !p.equals(landing)) {
+                    extra.add(p);
+                }
+            }
+            if (extra.size() > 0) {
+                parts.add(extra);
+            }
+            var prep = new com.mastermarisa.maid_restaurant.data.zone.CombinedZoneWrapper(parts);
             var replaced = new com.mastermarisa.maid_restaurant.data.task_data.ChefInformation(
                     info.getWorkZone(), info.getStorageZone(), prep);
             maid.setData(com.mastermarisa.maid_restaurant.init.ModTaskDataKeys.CHEF_INFO, replaced);
             zone.landing = landing;
+            zone.overflow = overflow;
             zone.lastUsed = now;
             return true;
         } catch (Throwable t) {

@@ -9,6 +9,10 @@ import com.mastermarisa.maid_restaurant.core.plan.SupplyTarget;
 import com.mastermarisa.maid_restaurant.core.storage.StorageRegistry;
 import com.mastermarisa.maid_restaurant.core.world.MaidWorldView;
 import com.mastermarisa.maid_restaurant.data.zone.AbstractZone;
+import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
+import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
+import com.icewolf.maidrestaurant.business.util.Diag;
+import com.icewolf.maidrestaurant.business.util.LogThrottle;
 import com.mastermarisa.maid_restaurant.utils.ChefScheduler;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -190,6 +194,24 @@ public final class KitchenStock {
          */
         public int countExcept(ServerLevel level, EntityMaid cook, Ingredient ingredient,
                                Set<Long> excluded, int cap) {
+            return countExcept(level, cook, ingredient, excluded, cap, true);
+        }
+
+        /**
+         * 同 {@link #countExcept}，但<b>不把女仆随身背包</b>算进去。
+         *
+         * <p>成品直取必须用这个口径：本体 {@code NodePlanner.fetch} 只从供给源容器
+         * （{@code MaidSupplySource.findFirst}）取货，女仆背包里的东西它根本取不到。
+         * 按「储存区 + 随身」判有成品的后果是：派出一条 fetch 请求 → 本体解析成
+         * {@code Impossible(NO_SUPPLY)} → 女仆气泡喊「缺少 <成品名>」，看起来像不做菜、只要成品。
+         */
+        public int countStoredExcept(ServerLevel level, EntityMaid cook, Ingredient ingredient,
+                                     Set<Long> excluded, int cap) {
+            return countExcept(level, cook, ingredient, excluded, cap, false);
+        }
+
+        private int countExcept(ServerLevel level, EntityMaid cook, Ingredient ingredient,
+                                Set<Long> excluded, int cap, boolean includeHeld) {
             if (ingredient == null || ingredient.isEmpty() || cap <= 0) {
                 return 0;
             }
@@ -199,7 +221,7 @@ public final class KitchenStock {
                 try {
                     MaidSupplySource source = MaidSupplySource.of(level, cook);
                     if (source != null) {
-                        List<SupplyTarget> targets = source.find(ingredient, cap);
+                        List<SupplyTarget> targets = dedupTargets(level, source.find(ingredient, cap));
                         if (targets != null) {
                             for (SupplyTarget target : targets) {
                                 if (target == null) {
@@ -235,7 +257,7 @@ public final class KitchenStock {
                     }
                 }
             }
-            if (cook != null) {
+            if (cook != null && includeHeld) {
                 // 随身背包：本体 getExistedInputs 也把「已经拿在手上的」算作已备
                 try {
                     total += MaidWorldView.of(cook).held(ingredient);
@@ -243,6 +265,52 @@ public final class KitchenStock {
                 }
             }
             return Math.min(total, cap);
+        }
+
+        /**
+         * 调试用：本体供给源对某材料给出的逐容器结果（位置 + 可用数），末尾附随身数量。
+         *
+         * <p>只为排查「为什么判定储存区已有这道成品 / 为什么说缺这个材料」——正常游玩不会调用
+         * 它（只在 {@code debugPerformance} 的日志分支里才拼字符串）。
+         */
+        public String supplyDetail(ServerLevel level, EntityMaid cook, Ingredient ingredient, int cap) {
+            if (ingredient == null || ingredient.isEmpty()) {
+                return "-";
+            }
+            StringBuilder sb = new StringBuilder();
+            try {
+                if (cook != null) {
+                    MaidSupplySource source = MaidSupplySource.of(level, cook);
+                    if (source == null) {
+                        return "无供给源";
+                    }
+                    // 与计数/记账同一口径：RS 网络的多节点塌缩成稳定代表，避免日志显示
+                    // 「4 个坐标各 6」而实际只算 1 份，误导排查。
+                    List<SupplyTarget> targets = dedupTargets(level, source.find(ingredient, Math.max(1, cap)));
+                    if (targets != null) {
+                        for (SupplyTarget target : targets) {
+                            if (target == null) {
+                                continue;
+                            }
+                            if (sb.length() > 0) {
+                                sb.append(' ');
+                            }
+                            sb.append(target.pos() == null ? "随身?" : target.pos().toShortString());
+                            sb.append('x').append(Math.max(0, target.available()));
+                        }
+                    }
+                    int held = MaidWorldView.of(cook).held(ingredient);
+                    if (held > 0) {
+                        if (sb.length() > 0) {
+                            sb.append(' ');
+                        }
+                        sb.append("手持x").append(held);
+                    }
+                }
+            } catch (Throwable t) {
+                return "读取失败:" + t.getClass().getSimpleName();
+            }
+            return sb.length() == 0 ? "-" : sb.toString();
         }
 
         /**
@@ -278,8 +346,8 @@ public final class KitchenStock {
                         // 「每个容器 min(available, cap)」截断的。若某个容器有 10 份、已被占 5 份，
                         // 用 cap=need(3) 会拿到 available=3，3-5 变 0 → 明明还剩 5 份却判缺料。
                         long findCap = (long) cap + reservedTotal(reservedByBucket, ingredient);
-                        List<SupplyTarget> targets = source.find(ingredient,
-                                (int) Math.min(Integer.MAX_VALUE, findCap));
+                        List<SupplyTarget> targets = dedupTargets(level, source.find(ingredient,
+                                (int) Math.min(Integer.MAX_VALUE, findCap)));
                         if (targets != null) {
                             for (SupplyTarget target : targets) {
                                 if (target == null) {
@@ -289,8 +357,16 @@ public final class KitchenStock {
                                         && excluded.contains(target.pos().asLong())) {
                                     continue;
                                 }
-                                int avail = Math.max(0, target.available())
-                                        - reservedAt(reservedByBucket, bucketOf(target.pos()), ingredient);
+                                String bucket = bucketOf(level, target.pos());
+                                int reserved = reservedAt(reservedByBucket, bucket, ingredient);
+                                if (bucket != null && bucket.startsWith("c")
+                                        && isRsBlock(level, target.pos())) {
+                                    // 精致存储节点没读出网络身份 → 无法跨厨师分桶扣减。
+                                    // 只在这种确认为 RS 的情况下按全局已承诺保守扣，避免又超发；
+                                    // 普通箱子/冰箱仍按自己的桶扣，不互相误伤。
+                                    reserved = Math.max(reserved, reservedTotal(reservedByBucket, ingredient));
+                                }
+                                int avail = Math.max(0, target.available()) - reserved;
                                 total += Math.max(0, avail);
                                 if (total >= cap) {
                                     return cap;
@@ -314,7 +390,7 @@ public final class KitchenStock {
                         IMaidStorage storage = StorageRegistry.tryGetAt(level, pos);
                         if (storage != null) {
                             int avail = storage.count(level, pos, ingredient)
-                                    - reservedAt(reservedByBucket, bucketOf(pos), ingredient);
+                                    - reservedAt(reservedByBucket, bucketOf(level, pos), ingredient);
                             total += Math.max(0, avail);
                             if (total >= cap) {
                                 return cap;
@@ -338,8 +414,254 @@ public final class KitchenStock {
     }
 
     /** 材料账本的桶键：一个储存容器。 */
-    public static String bucketOf(BlockPos pos) {
-        return pos == null ? null : "c" + pos.asLong();
+    /**
+     * 把「同一个 RS 网络的多个方块」塌缩成其一。
+     *
+     * <p>精致存储的终端 / 存储块 / 接口 / 网格等节点通过 {@code ItemHandler} 暴露的是<b>同一份网络库存</b>，
+     * 本体 {@code MaidSupplySource.find} 会逐方块各返回一次全量。直接累加会把网络里 6 份 pasta 算成
+     * 4×6=24 份、102 个生猪排算成 408，于是「材料明显不够却照样派单」。这里按网络实例身份去重，
+     * 普通容器（箱子、冰箱、水晶箱）不受影响。
+     *
+     * <p>纯反射实现，不硬依赖 RS 的类（跨 Forge/Neo、跨 RS 版本）。反射拿不到身份时返回原列表，
+     * 退回旧行为，绝不因此崩溃。
+     *
+     * <p><b>计数与记账必须共用本方法</b>：{@code countExcept} / {@code countAvailable} 与
+     * {@code CookingDispatcher.takeFromContainers} 都调用它，塌缩后保留的那个坐标同时作为桶键，
+     * 否则「按 1 份计数、按 4 个桶记账」会互相打架。
+     */
+    public static List<SupplyTarget> dedupTargets(ServerLevel level, List<SupplyTarget> targets) {
+        if (targets == null || targets.size() < 2 || level == null) {
+            return targets;
+        }
+        // RS 网络按身份分组，每组只留「坐标最小」的那一个作为代表；普通容器原样保留。
+        // 不能用「第一个遇到的」：本体 MaidSupplySource.find 的返回顺序随 cap/缓存变化，
+        // 同一网络这次代表 A、下次代表 B，材料占用就会记到不同坐标桶上，
+        // 跨请求扣减时互相扣不到 → 以为还有料 → 派了超额任务（1.21.1 实测）。
+        // 坐标是全网络唯一且稳定的，无论 find 顺序如何都塌缩到同一个桶。
+        java.util.Map<Object, SupplyTarget> bestByNet = new java.util.IdentityHashMap<Object, SupplyTarget>();
+        List<SupplyTarget> plain = new ArrayList<SupplyTarget>();
+        for (SupplyTarget t : targets) {
+            if (t == null) {
+                continue;
+            }
+            Object net = t.pos() == null ? null : networkKeyOf(level, t.pos());
+            if (net == null) {
+                if (t.pos() != null && isRsBlock(level, t.pos())) {
+                    Diag.flow("rsnet.no_identity:" + t.pos().asLong(),
+                            "[RS去重] {} 读不到网络身份，退回坐标桶（可能无法跨厨师扣占用）", t.pos());
+                }
+                plain.add(t); // 普通容器 / 反射不可用：原样保留，退回旧行为
+                continue;
+            }
+            SupplyTarget prev = bestByNet.get(net);
+            if (prev == null || (t.pos() != null && t.pos().asLong() < prev.pos().asLong())) {
+                bestByNet.put(net, t);
+            }
+        }
+        List<SupplyTarget> out = new ArrayList<SupplyTarget>(plain.size() + bestByNet.size());
+        out.addAll(plain);
+        out.addAll(bestByNet.values());
+        return out;
+    }
+
+    /**
+     * 反射取方块所属的 RS 网络实例（同一网络恒返回同一对象）；非 RS 方块或取不到返回 null。
+     *
+     * <p>严格照抄本体 0.5.3 自己的 RS 适配取网络路径，避免「我们反射出来的网络」和
+     * 「本体真正读写的网络」不是同一个：
+     * <ul>
+     *   <li>RS 2.x（1.21.1）：{@code getContainerProvider().getContainers()} →
+     *       {@code InWorldNetworkNodeContainer.getNode()} → {@code NetworkNode.getNetwork()}；</li>
+     *   <li>RS 1.12.x（1.20.1）：{@code API.instance().getNetworkNodeManager(level).getNode(pos)}
+     *       → {@code INetworkNode.getNetwork()}，方块实体自身的 {@code getNode()} 作备路。</li>
+     * </ul>
+     * 纯反射，不硬依赖 RS 类；拿不到就返回 null，调用方按坐标桶兜底，绝不崩溃。
+     */
+    public static Object networkKeyOf(ServerLevel level, BlockPos pos) {
+        if (level == null || pos == null) {
+            return null;
+        }
+        net.minecraft.world.level.block.entity.BlockEntity be = level.getBlockEntity(pos);
+        if (be == null) {
+            return null;
+        }
+        Object net = networkViaContainers(be);
+        if (net != null) {
+            return net;
+        }
+        net = networkViaFields(be);
+        if (net != null) {
+            return net;
+        }
+        net = networkViaBeGetNode(be);
+        if (net != null) {
+            return net;
+        }
+        return networkViaApiManager(level, pos);
+    }
+
+    /** 是不是精致存储的方块（反射失败时给出可诊断的告警）。 */
+    public static boolean isRsBlock(ServerLevel level, BlockPos pos) {
+        if (level == null || pos == null) {
+            return false;
+        }
+        try {
+            net.minecraft.world.level.block.entity.BlockEntity be = level.getBlockEntity(pos);
+            return be != null && be.getClass().getName().contains("refinedmods.refinedstorage");
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** RS 2.x：与本体 RSStorage#getNetwork 完全同路径。 */
+    private static Object networkViaContainers(Object be) {
+        try {
+            Object provider = callNoArg(be, "getContainerProvider");
+            Object containers = callNoArg(provider, "getContainers");
+            if (!(containers instanceof Iterable<?>)) {
+                return null;
+            }
+            for (Object container : (Iterable<?>) containers) {
+                Object net = callNoArg(callNoArg(container, "getNode"), "getNetwork");
+                if (net != null) {
+                    return net;
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return null;
+    }
+
+    /** 字段路径：mainNetworkNode / node / networkNode → getNetwork()。 */
+    private static Object networkViaFields(Object be) {
+        try {
+            for (Class<?> c = be.getClass(); c != null; c = c.getSuperclass()) {
+                if (!c.getName().contains("refinedmods.refinedstorage")) {
+                    continue;
+                }
+                for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                    String fn = f.getName();
+                    if (!("mainNetworkNode".equals(fn) || "node".equals(fn) || "networkNode".equals(fn))) {
+                        continue;
+                    }
+                    f.setAccessible(true);
+                    Object net = callNoArg(f.get(be), "getNetwork");
+                    if (net != null) {
+                        return net;
+                    }
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return null;
+    }
+
+    /** RS 1.12.x：方块实体的 getNode() → getNetwork()。 */
+    private static Object networkViaBeGetNode(Object be) {
+        try {
+            for (Class<?> c = be.getClass(); c != null; c = c.getSuperclass()) {
+                if (!c.getName().contains("refinedmods.refinedstorage")) {
+                    continue;
+                }
+                Object net = callNoArg(callNoArg(be, "getNode"), "getNetwork");
+                if (net != null) {
+                    return net;
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return null;
+    }
+
+    /** RS 1.12.x 备路：API.instance().getNetworkNodeManager(level).getNode(pos).getNetwork()。 */
+    private static Object networkViaApiManager(ServerLevel level, BlockPos pos) {
+        try {
+            Class<?> api = Class.forName("com.refinedmods.refinedstorage.apiimpl.API");
+            Object instance = api.getMethod("instance").invoke(null);
+            Object manager = null;
+            for (java.lang.reflect.Method m : api.getMethods()) {
+                if ("getNetworkNodeManager".equals(m.getName()) && m.getParameterCount() == 1) {
+                    manager = m.invoke(instance, level);
+                    break;
+                }
+            }
+            if (manager == null) {
+                return null;
+            }
+            for (java.lang.reflect.Method m : manager.getClass().getMethods()) {
+                if ("getNode".equals(m.getName()) && m.getParameterCount() == 1) {
+                    Object net = callNoArg(m.invoke(manager, pos), "getNetwork");
+                    if (net != null) {
+                        return net;
+                    }
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return null;
+    }
+
+    /** 反射调用无参方法（含父类与接口声明）。 */
+    private static Object callNoArg(Object target, String name) {
+        if (target == null) {
+            return null;
+        }
+        for (Class<?> c = target.getClass(); c != null; c = c.getSuperclass()) {
+            try {
+                java.lang.reflect.Method m = c.getDeclaredMethod(name);
+                m.setAccessible(true);
+                return m.invoke(target);
+            } catch (NoSuchMethodException ignore) {
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+        for (Class<?> i : target.getClass().getInterfaces()) {
+            try {
+                java.lang.reflect.Method m = i.getMethod(name);
+                m.setAccessible(true);
+                return m.invoke(target);
+            } catch (NoSuchMethodException ignore) {
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * RS 网络实例 → 稳定的账本桶 id。
+     *
+     * <p><b>为什么不能直接用代表节点坐标当桶键</b>：每张女仆的储存区是独立的
+     * （{@code ChefInformation#getStorageZone} 存在女仆身上），两位厨师即使共用同一个 RS 网络，
+     * 各自 {@code find} 出来的节点集合也可能不同（A 的区里有硬盘+终端，B 的区里只有硬盘），
+     * 去重后留下的「最小坐标代表」就不是一个方块。于是 A 的占用记在 {@code c(A)}、B 查的是
+     * {@code c(B)}，扣不到 → 同一份猪肉被两位厨师各算一次 → 1.21.1 实测：
+     * 网络里 21 个生猪排，却连派 3+18+15=36 份的任务。
+     *
+     * <p>改成按<b>网络身份</b>分桶后，代表节点是谁都无所谓，谁占的都是同一个 {@code rsN} 桶。
+     * 反射拿不到网络身份时退回坐标桶（旧行为）。
+     */
+    private static final java.util.IdentityHashMap<Object, String> NET_BUCKETS =
+            new java.util.IdentityHashMap<Object, String>();
+    private static int NEXT_NET_BUCKET = 0;
+
+    public static String bucketOf(ServerLevel level, BlockPos pos) {
+        if (pos == null) {
+            return null;
+        }
+        Object net = level == null ? null : networkKeyOf(level, pos);
+        if (net == null) {
+            return "c" + pos.asLong();
+        }
+        synchronized (NET_BUCKETS) {
+            String id = NET_BUCKETS.get(net);
+            if (id == null) {
+                id = "rs" + (NEXT_NET_BUCKET++);
+                NET_BUCKETS.put(net, id);
+            }
+            return id;
+        }
     }
 
     /** 材料账本的桶键：厨师随身背包（仅本人可见）。 */
@@ -633,50 +955,6 @@ public final class KitchenStock {
                 }
             }
         }
-    }
-
-    /**
-     * 某位厨师此刻能凑到的材料数量：<b>女仆随身背包</b> + <b>全店储存区容器</b>。
-     *
-     * <p><b>仅供诊断/展示</b>。派发判定请用 {@link CookStock#count}（只算该厨师自己）。
-     * 口径与本体 {@code MaidSupplySource}（储存区）+ {@code MaidWorldView}（随身）一致，
-     * 只是这里只做「够不够」的估算，不移动物品。
-     */
-    public static int countMaterial(ServerLevel level, EntityMaid cook, Snapshot snap, Ingredient ingredient) {
-        if (ingredient == null || ingredient.isEmpty()) {
-            return 0;
-        }
-        int total = 0;
-        if (cook != null) {
-            try {
-                total += MaidWorldView.of(cook).held(ingredient);
-            } catch (Throwable ignored) {
-            }
-        }
-        // 其余本店主厨随身也一并计入（这里的口径是「全店合计」，只给诊断看）
-        if (snap != null) {
-            for (EntityMaid other : snap.cookMaids) {
-                if (other == null || other == cook || !other.isAlive()) {
-                    continue;
-                }
-                try {
-                    total += MaidWorldView.of(other).held(ingredient);
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-        if (snap != null && !snap.containers.isEmpty()) {
-            for (BlockPos pos : snap.containers) {
-                try {
-                    IMaidStorage storage = StorageRegistry.tryGetAt(level, pos);
-                    if (storage != null) {
-                        total += storage.count(level, pos, ingredient);
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-        return total;
     }
 
     /** 诊断输出：本店有哪些厨具、几个容器。 */

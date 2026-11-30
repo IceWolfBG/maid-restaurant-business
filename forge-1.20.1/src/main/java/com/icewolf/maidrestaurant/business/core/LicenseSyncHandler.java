@@ -1,6 +1,7 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.mastermarisa.maid_restaurant.data.restaurant.RestaurantKey;
@@ -117,7 +118,7 @@ public final class LicenseSyncHandler {
                         held.getItem() instanceof ChefLicenseItem ? "厨师" : "侍者", entry.uuid());
             }
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.warn("[店名同步] 写执照失败 pos={}", pos, t);
+            Diag.warn("license.write_fail", "[店名同步] 写执照失败 pos={}", pos, t);
             actionBar(player, "message.business.license.failed", ChatFormatting.RED);
         }
         event.setCanceled(true);

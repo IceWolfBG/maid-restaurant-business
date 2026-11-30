@@ -65,6 +65,8 @@ public class BusinessManager {
     public void tick(MinecraftServer server) {
         ++this.tickCounter;
         final long t = this.tickCounter;
+        // 日志节流的时间源（只给 Diag 用，不参与业务判定）
+        com.icewolf.maidrestaurant.business.util.Diag.setTick(t);
 
         // 每 tick 必须推进：任务超时检测（含自动接单）+ 点单铃召唤（WALK_TARGET 需要每 tick 续约）
         forEachLevel(server, "每tick", level -> {

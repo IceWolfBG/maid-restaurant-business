@@ -170,7 +170,8 @@ public class ScheduleBoardScreen extends AbstractContainerScreen<ScheduleBoardMe
 
         // 绘制GUI背景图（深色橡木边框+米白羊皮纸+顶部金色装饰）
         RenderSystem.setShaderTexture(0, BG_TEXTURE);
-        graphics.blit(BG_TEXTURE, x, y, GUI_WIDTH, GUI_HEIGHT, 0, 0, 256, 256, 256, 256);
+        // 贴图 128x128（整张拉伸到 220x210 面板），源尺寸要跟着改，否则只画出左上四分之一
+        graphics.blit(BG_TEXTURE, x, y, GUI_WIDTH, GUI_HEIGHT, 0, 0, 128, 128, 128, 128);
 
         // 标题文字
         graphics.drawCenteredString(this.font, Component.literal("§6§l✦ 排班表 ✦"), x + GUI_WIDTH / 2, y + 8, 0xFF4A2C0A);

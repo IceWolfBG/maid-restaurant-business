@@ -32,8 +32,10 @@ public class PerformanceConfig {
                 .defineInRange("dishScanRange", 24, 4, 48);
         DEBUG_PERFORMANCE = BUILDER
                 .comment(
-                        "性能调试日志开关（默认关闭）。",
-                        "开启后定期在日志输出扫描/同步/缓存命中统计，排查性能时使用，正常游玩请保持false。")
+                        "诊断日志总开关（默认关闭）。",
+                        "关闭时：只有真正的异常（反射/存档/API 失败）会写日志，正常业务流程一律静默。",
+                        "开启后：每 5 秒输出扫描/同步/缓存命中统计，并输出每条任务结束、超时、放弃、",
+                        "派单/撤销等业务事件（DEBUG 级，同类事件 5 秒最多一条）。排查问题时临时开启，正常游玩请保持 false。")
                 .define("debugPerformance", false);
         BUILDER.pop();
         SPEC = BUILDER.build();

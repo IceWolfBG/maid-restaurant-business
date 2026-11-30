@@ -1,6 +1,7 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.Level;
@@ -47,18 +48,6 @@ public class CustomerCompat {
         } catch (Throwable t) {
             return null;
         }
-    }
-
-    /**
-     * 检查实体是否是otc的顾客（通过命令标签判断）
-     */
-    public static boolean isOtcCustomer(Entity entity) {
-        if (entity == null) return false;
-        if (hasCommandTag(entity, TAG_NPC)) return true;
-        // 检查坐骑
-        Entity vehicle = entity.getVehicle();
-        if (vehicle != null && hasCommandTag(vehicle, TAG_NPC)) return true;
-        return false;
     }
 
     /**
@@ -192,7 +181,7 @@ public class CustomerCompat {
             // 否则会把订单 A 的餐错误配送给顾客 B 并错误结算。
             // 日志节流：同一订单只在第一次未找到时 WARN（顾客离开后送餐会持续找不到，属正常分支，不刷屏）
             if (WARNED_MISSING_BY_ORDER.add(orderId)) {
-                MaidRestaurantBusiness.LOGGER.warn("findCustomerByOrderId: 未找到匹配订单 {} 的顾客", orderId);
+                Diag.flow("customercompat:195", "findCustomerByOrderId: 未找到匹配订单 {} 的顾客", orderId);
             }
             return null;
         }
@@ -217,7 +206,7 @@ public class CustomerCompat {
             }
             // 没有找到匹配ID的顾客时返回 null，不回退为第一个顾客，避免送错人
             if (WARNED_MISSING_BY_ORDER.add(customerId)) {
-                MaidRestaurantBusiness.LOGGER.warn("findCustomerById: 未找到匹配ID {} 的顾客", customerId);
+                Diag.flow("customercompat:220", "findCustomerById: 未找到匹配ID {} 的顾客", customerId);
             }
             return null;
         }

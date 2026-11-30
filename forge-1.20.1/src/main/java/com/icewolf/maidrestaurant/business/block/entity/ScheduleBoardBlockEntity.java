@@ -74,7 +74,6 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
     
     // tick相关
     private long lastCheckTick = 0;
-    private long lastBindAttemptTick = 0; // 上一次尝试绑定打单机的时间，避免频繁遍历
     private int lastDayPhase = -1; // 上一次的时间段：0=白天, 1=黑夜, -1=未初始化
     private boolean lastMachineActive = true; // 上一次设置的打单机状态，避免重复设置
     
@@ -199,14 +198,6 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
             checkAndUpdateMachineState(true);
         }
     }
-    public void cycleWorkSchedule() { 
-        this.workSchedule = (this.workSchedule + 1) % 4; 
-        syncToClient();
-        if (this.level != null && !this.level.isClientSide) {
-            checkAndUpdateMachineState(true);
-        }
-    }
-    
     public boolean isBellEnabled() { return bellEnabled; }
     public void setBellEnabled(boolean v) { this.bellEnabled = v; syncToClient(); }
     

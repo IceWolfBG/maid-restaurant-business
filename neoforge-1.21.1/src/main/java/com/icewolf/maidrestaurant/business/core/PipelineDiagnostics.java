@@ -86,7 +86,7 @@ public final class PipelineDiagnostics {
         sb.append("  OTC营业开关=").append(machineOn ? "开启" : "⛔关闭（不会生成顾客订单！）")
           .append("  槽内顾客订单=").append(orders).append(" 张")
           .append("  菜单板菜品=").append(menuFoodCount(level, machine)).append(" 道\n");
-        String dispatchVerdict = CookingDispatcher.verdictOf(machine);
+        String dispatchVerdict = CookingDispatcher.verdictOf(level, machine);
         if (dispatchVerdict != null) {
             sb.append("  最近一次派发判定: ").append(dispatchVerdict).append('\n');
         }

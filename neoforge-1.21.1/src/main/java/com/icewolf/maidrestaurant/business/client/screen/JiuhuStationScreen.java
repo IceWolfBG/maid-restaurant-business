@@ -14,9 +14,7 @@ public class JiuhuStationScreen extends AbstractContainerScreen<JiuhuStationMenu
     private static final ResourceLocation BACKGROUND =
             ResourceLocation.fromNamespaceAndPath("maid_restaurant_business", "textures/gui/jiuhu_station_gui.png");
     private static final int SLOT_X0 = 20;   // bag rests one px right/down inside the fixed cubby
-    private static final int SLOT_Y = 19;
     private static final int SLOT_PITCH = 30;
-    private static final int SLOT_SIZE = 18;
     private static final int BAR_X_OFF = 0;   // 16px groove starts at slot left
     private static final int BAR_W = 16;
     private static final int BAR_Y = 40;

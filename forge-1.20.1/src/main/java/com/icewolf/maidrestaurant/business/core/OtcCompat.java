@@ -80,10 +80,8 @@ public class OtcCompat {
     public static Item CLEAN_PLATE() { return getModItem("CLEAN_PLATE", "ordertocook:clean_plate"); }
     public static Item DIRTY_PLATE() { return getModItem("DIRTY_PLATE", "ordertocook:dirty_plate"); }
     public static Item COUNTERTOP() { return getModItem("COUNTERTOP", "ordertocook:countertop"); }
-    public static Item ORDER_MACHINE() { return getModItem("ORDER_MACHINE", "ordertocook:order_machine"); }
     public static Item CHAIR() { return getModItem("CHAIR", "ordertocook:chair"); }
     public static Item SHELF() { return getModItem("SHELF", "ordertocook:shelf"); }
     public static Item DISHWASHER() { return getModItem("DISHWASHER", "ordertocook:dishwasher"); }
-    public static Item WASHINGTABLE() { return getModItem("WASHINGTABLE", "ordertocook:washingtable"); }
     public static Item PLATE_SHELF() { return getModItem("PLATE_SHELF", "ordertocook:plate_shelf"); }
 }

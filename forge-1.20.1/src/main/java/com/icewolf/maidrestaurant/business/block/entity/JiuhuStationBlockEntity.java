@@ -282,16 +282,6 @@ public class JiuhuStationBlockEntity extends BlockEntity implements Container {
     }
 
     /**
-     * 获取配送进度（0-1）
-     */
-    public float getDeliveryProgress(int slot) {
-        if (slot < 0 || slot >= SLOT_COUNT) return 0;
-        if (items[slot].isEmpty() || totalDeliveryTimes[slot] <= 0) return 0;
-        if (deliveryTimes[slot] <= 0) return 1.0f; // 已完成
-        return 1.0f - ((float)deliveryTimes[slot] / (float)totalDeliveryTimes[slot]);
-    }
-
-    /**
      * 获取总配送时间（秒）
      */
     public int getTotalSeconds(int slot) {

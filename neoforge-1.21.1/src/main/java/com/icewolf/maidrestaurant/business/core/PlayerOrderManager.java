@@ -1,6 +1,7 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import cn.breezeth.ordertocook.core.ModConstants;
 import cn.breezeth.ordertocook.core.OrderGenerator;
 import cn.breezeth.ordertocook.util.CoinUtils;
@@ -448,7 +449,7 @@ public final class PlayerOrderManager {
 
         Block block = getOtcBlock(pkg, isBag ? "takeout_bag" : "food_plate_display");
         if (block == null || block == Blocks.AIR) {
-            MaidRestaurantBusiness.LOGGER.warn("送达: 找不到对应 OTC 方块(是外卖袋={}), 无法在 {} 放置包裹", isBag, pos);
+            Diag.flow("playerordermanager:451", "送达: 找不到对应 OTC 方块(是外卖袋={}), 无法在 {} 放置包裹", isBag, pos);
             return false;
         }
         BlockState bs = block.defaultBlockState();
@@ -599,8 +600,7 @@ public final class PlayerOrderManager {
         // 已超时退款被移出台账的订单不受影响：markPacked 找不到条目，仍会走下面的拒绝分支。
         escrow.markPacked(orderId);
         if (!escrow.canUnpack(orderId, server.overworld().getGameTime())) {
-            MaidRestaurantBusiness.LOGGER.warn("[堂食] 开盖被拒 orderId={} 托管={}", orderId,
-                    escrow.describe(orderId, server.overworld().getGameTime()));
+            Diag.flow("playerordermanager:602", "[堂食] 开盖被拒 orderId={} 托管={}", orderId, escrow.describe(orderId, server.overworld().getGameTime()));
             player.displayClientMessage(
                     Component.translatable("message.business.order.package_invalid").withStyle(ChatFormatting.RED), false);
             return false;

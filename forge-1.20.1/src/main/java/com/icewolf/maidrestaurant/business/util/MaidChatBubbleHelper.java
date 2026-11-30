@@ -25,75 +25,6 @@ public class MaidChatBubbleHelper {
     // ==================== 厨师女仆气泡 ====================
     
     /**
-     * 厨师开始烹饪
-     */
-    public static void chefStartCooking(EntityMaid maid) {
-        showBubble(maid, "chef_start",
-            new String[]{
-                "让我来做这道菜吧~(≧▽≦)",
-                "开始烹饪啦~",
-                "今天也要好好做饭哦",
-                "做饭时间到~"
-            },
-            60);
-    }
-    
-    /**
-     * 厨师烹饪完成
-     */
-    public static void chefCookingDone(EntityMaid maid) {
-        showBubble(maid, "chef_done",
-            new String[]{
-                "做好啦！(๑•̀ㅂ•́)و✧",
-                "新鲜出炉~",
-                "请品尝一下吧~",
-                "完成~"
-            },
-            60);
-    }
-    
-    /**
-     * 厨师去拿食材
-     */
-    public static void chefGetIngredients(EntityMaid maid) {
-        showBubble(maid, "chef_get_ingredients",
-            new String[]{
-                "先去拿点食材~",
-                "准备材料中...",
-                "食材在哪里呢~",
-                "去拿材料啦"
-            },
-            40);
-    }
-    
-    /**
-     * 厨师备菜完成
-     */
-    public static void chefPrepDone(EntityMaid maid) {
-        showBubble(maid, "chef_prep_done",
-            new String[]{
-                "食材准备好啦~(｡･ω･｡)",
-                "准备完毕~",
-                "可以开始做了"
-            },
-            40);
-    }
-    
-    /**
-     * 厨师食材不足
-     */
-    public static void chefNoIngredients(EntityMaid maid) {
-        showBubble(maid, "chef_no_ingredients",
-            new String[]{
-                "食材不够了...(；′⌒`)",
-                "需要更多材料呢...",
-                "这个...材料不太够呀",
-                "材料不足..."
-            },
-            60);
-    }
-    
-    /**
      * 厨师没有对应厨具
      * @param maid 女仆实体
      * @param deviceName 厨具名称（如"汤锅"、"炒锅"等）
@@ -159,49 +90,6 @@ public class MaidChatBubbleHelper {
         }
     }
     
-    /**
-     * 厨师没有空闲厨具
-     * @param maid 女仆实体
-     * @param deviceName 厨具名称（如"汤锅"、"炒锅"等）
-     */
-    public static void chefNoDeviceBusy(EntityMaid maid, String deviceName) {
-        showCustomBubble(maid, "chef_no_device_busy_" + deviceName,
-            new String[]{
-                deviceName + "都被占用了呢...(´；ω；`)",
-                "没有空闲的" + deviceName + "了呀...",
-                deviceName + "都在忙呢，等一下吧~",
-                "想要用" + deviceName + "...但是都在用(´；ω；`)"
-            },
-            80);
-    }
-
-    /**
-     * 厨师备菜时操作台成品格（及附近冰箱）都满了，做好的菜放不下
-     */
-    public static void chefCounterFull(EntityMaid maid) {
-        showBubble(maid, "chef_counter_full",
-            new String[]{
-                "做好的菜没地方放啦~ 主人来收一下好不好？",
-                "这边堆得满满的…主人帮我腾点地方嘛~",
-                "菜做好了，可是放不下了 (｡•́︿•̀｡)"
-            },
-            80);
-    }
-
-    /**
-     * 厨师空闲
-     */
-    public static void chefIdle(EntityMaid maid) {
-        showBubble(maid, "chef_idle",
-            new String[]{
-                "今天生意真好~(≧∇≦)ﾉ",
-                "休息一下...zzZ",
-                "有订单叫我哦~",
-                "好无聊呀..."
-            },
-            100);
-    }
-    
     // ==================== 侍者女仆气泡 ====================
     
     /**
@@ -247,19 +135,6 @@ public class MaidChatBubbleHelper {
     }
     
     /**
-     * 侍者打包完成
-     */
-    public static void waiterPackingDone(EntityMaid maid) {
-        showBubble(maid, "waiter_packing_done",
-            new String[]{
-                "打包好啦！(๑•̀ㅂ•́)و✧",
-                "包装完成~",
-                "可以送餐啦"
-            },
-            40);
-    }
-    
-    /**
      * 侍者收盘子
      */
     public static void waiterCollectPlate(EntityMaid maid) {
@@ -287,20 +162,6 @@ public class MaidChatBubbleHelper {
             60);
     }
     
-    /**
-     * 侍者空闲
-     */
-    public static void waiterIdle(EntityMaid maid) {
-        showBubble(maid, "waiter_idle",
-            new String[]{
-                "有什么需要帮忙的吗？(｡･ω･｡)",
-                "随时待命~",
-                "今天真热闹呀~",
-                "站着有点累..."
-            },
-            100);
-    }
-
     /**
      * 侍者开始迎接到店（walk-in）顾客
      */

@@ -1,6 +1,7 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.util.LogThrottle;
@@ -143,7 +144,7 @@ public final class RestaurantOwner {
                 return new License(first, chef, ownerName, now);
             }
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.warn("[餐厅归属] 读取女仆执照失败 maid={}", maid.getUUID(), t);
+            Diag.warn("restaurantowner:146", "[餐厅归属] 读取女仆执照失败 maid={}", maid.getUUID(), t);
         }
         return new License(null, null, null, now);
     }
@@ -155,23 +156,6 @@ public final class RestaurantOwner {
     public static RestaurantKey chefKeyOf(Level level, EntityMaid maid) {
         License license = licenseOf(level, maid);
         return license == null ? null : license.chefKey;
-    }
-
-    /**
-     * 女仆执照上的餐厅标识；没有执照或未命名时返回 null。
-     * <p>不带 level 时直接扫描（不清缓存，也不读缓存），因为缓存需要世界 tick 做时效判定。
-     */
-    public static RestaurantKey licenseKey(EntityMaid maid) {
-        if (maid == null) {
-            return null;
-        }
-        try {
-            License license = scanLicense(maid, 0L);
-            LICENSE_CACHE.put(maid.getUUID(), license);
-            return license.key;
-        } catch (Throwable t) {
-            return null;
-        }
     }
 
     /** 打单机登记的店名；不是打单机 / 未登记返回 null。 */
@@ -353,10 +337,8 @@ public final class RestaurantOwner {
             if (detail.equals(previous)) {
                 return;
             }
-            if (PerformanceConfig.debugPerformance && LogThrottle.allow("restaurant_scope:" + key, now)) {
-                MaidRestaurantBusiness.LOGGER.debug("[餐厅归属] 拒绝派单 maid={} machine={} 原因={}",
-                        maid.getName().getString(), machinePos, detail);
-            }
+            Diag.flow("scope.reject:" + key, "[餐厅归属] 拒绝派单 maid={} machine={} 原因={}",
+                    maid.getName().getString(), machinePos, detail);
         } catch (Throwable ignored) {
         }
     }
