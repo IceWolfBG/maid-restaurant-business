@@ -548,7 +548,7 @@ public class TaskManager {
         if (PerformanceConfig.debugPerformance && currentTick > 0 && currentTick % 100L == 0L
                 && lastPerfSummaryTick != currentTick) {
             lastPerfSummaryTick = currentTick;
-            MaidRestaurantBusiness.LOGGER.info("[性能调试] 近5秒: 速递站找站扫描={}次(遍历chunk={},方块实体={},耗时={}ms), 同步应发={}/实发={}, 洗碗缓存命中={}/回退立方扫描={}",
+            MaidRestaurantBusiness.LOGGER.debug("[性能调试] 近5秒: 速递站找站扫描={}次(遍历chunk={},方块实体={},耗时={}ms), 同步应发={}/实发={}, 洗碗缓存命中={}/回退立方扫描={}",
                 perfStationScans, perfStationChunks, perfStationBEs,
                 String.format("%.3f", perfStationScanNanos / 1_000_000.0),
                 perfSyncWould, perfSyncSent, perfDishCacheHit, perfDishFallback);

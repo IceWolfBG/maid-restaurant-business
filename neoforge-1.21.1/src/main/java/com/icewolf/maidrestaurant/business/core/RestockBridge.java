@@ -465,9 +465,12 @@ public class RestockBridge {
                     || !rl.equals(LEATHER_ID)) continue;
             int toPut = Math.min(stack.getCount(), MAX_SHELF_PAPERS - papers);
             if (toPut <= 0) continue;
-            papers += toPut;
-            maidInv.extractItem(slot, toPut, false);
-            put += toPut;
+            // 先取后记账：只有真的抽出来才写货架计数，否则皮革没到手、货架数字先涨了
+            ItemStack taken = maidInv.extractItem(slot, toPut, false);
+            if (taken.isEmpty()) continue;
+            int moved = taken.getCount();
+            papers += moved;
+            put += moved;
         }
         if (put > 0) {
             level.setBlock(shelfPos, state.setValue(prop, Integer.valueOf(papers)), 3);

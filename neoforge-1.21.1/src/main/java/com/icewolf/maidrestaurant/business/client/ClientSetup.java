@@ -2,9 +2,11 @@ package com.icewolf.maidrestaurant.business.client;
 
 import com.icewolf.maidrestaurant.business.client.render.JiuhuStationRenderer;
 import com.icewolf.maidrestaurant.business.client.screen.JiuhuStationScreen;
+import com.icewolf.maidrestaurant.business.client.screen.RecipeManageScreen;
 import com.icewolf.maidrestaurant.business.client.screen.ScheduleBoardScreen;
 import com.icewolf.maidrestaurant.business.registry.ModBlockEntities;
 import com.icewolf.maidrestaurant.business.menu.JiuhuStationMenu;
+import com.icewolf.maidrestaurant.business.menu.RecipeManageMenu;
 import com.icewolf.maidrestaurant.business.menu.ScheduleBoardMenu;
 import com.icewolf.maidrestaurant.business.registry.ModBlocks;
 import com.icewolf.maidrestaurant.business.registry.ModMenuTypes;
@@ -40,6 +42,11 @@ public class ClientSetup {
             MenuScreens.ScreenConstructor jiuhuConstructor = (menu, inv, title) ->
                 new JiuhuStationScreen((JiuhuStationMenu) menu, inv, title);
             registerMethod.invoke(null, ModMenuTypes.JIUHU_STATION.get(), jiuhuConstructor);
+
+            // 注册配方管理Screen
+            MenuScreens.ScreenConstructor recipeConstructor = (menu, inv, title) ->
+                new RecipeManageScreen((RecipeManageMenu) menu, inv, title);
+            registerMethod.invoke(null, ModMenuTypes.RECIPE_MANAGE.get(), recipeConstructor);
 
         } catch (Exception e) {
             com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.error("客户端 Screen 注册失败", e);

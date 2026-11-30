@@ -137,6 +137,14 @@ public class ScheduleBoardBlock extends BaseEntityBlock {
         if (!state.is(newState.getBlock())) {
             if (!level.isClientSide) {
                 popResource(level, pos, new ItemStack(ModItems.SCHEDULE_BOARD.get()));
+                net.minecraft.world.level.block.entity.BlockEntity be = level.getBlockEntity(pos);
+                if (be instanceof ScheduleBoardBlockEntity board) {
+                    for (net.minecraft.world.item.ItemStack book : board.getRecipeBooks()) {
+                        if (!book.isEmpty()) {
+                            popResource(level, pos, book.copy());
+                        }
+                    }
+                }
             }
         }
         super.onRemove(state, level, pos, newState, moved);

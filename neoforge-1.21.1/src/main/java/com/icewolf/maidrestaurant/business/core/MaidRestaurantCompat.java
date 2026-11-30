@@ -125,24 +125,43 @@ public final class MaidRestaurantCompat {
         }
     }
 
-    /** 释放该女仆对所有方块的占用（等价于旧 {@code BlockUsageManager.removeUser}）。 */
+    /**
+     * 释放该女仆对所有方块的占用（等价于旧 {@code BlockUsageManager.removeUser}）。
+     *
+     * <p><b>不能按字段名取表</b>：本体的占用表字段名跨版本是不一样的——
+     * 1.20.1（0.5.3）是 {@code private static final ConcurrentHashMap&lt;Long, UUID&gt; OCCUPIED}，
+     * 1.21.1 是 {@code map}，而且值类型也不同（{@code UUID} ↔ {@code PooledStringHashSet}）。
+     * 早期实现写死 {@code getDeclaredField("map")}，在 1.20.1 上抛 {@code NoSuchFieldException}
+     * 被 {@code catch} 吞掉 → <b>静默空转</b>，占用永远释放不掉。
+     *
+     * <p>后果很硬：本体 {@code MaidApproachWorkBlockTask.getCachedPos}、{@code searchWorkBlock}、
+     * {@code onReached} 三处都判 {@code BlockUsageUtil.isUsed(pos)}，残留一条占用就让那口锅
+     * <b>连她自己都再用不了</b>。
+     *
+     * <p>所以这里改成「按类型找静态 Map 字段 + 对每个坐标调公开的 {@code remove(pos, uuid)}」：
+     * {@code remove} 对不属于自己的坐标是空操作，全量扫一遍既安全又跟字段名无关。
+     */
     public static void releaseBlockUsage(EntityMaid maid) {
         if (maid == null) return;
-        try {
-            Field mapField = BlockUsageUtil.class.getDeclaredField("map");
-            mapField.setAccessible(true);
-            Object value = mapField.get(null);
-            if (!(value instanceof Map<?, ?> map)) return;
-            List<Object> keys = new ArrayList<Object>(map.keySet());
-            for (Object k : keys) {
-                if (k instanceof Long posLong) {
-                    try {
-                        BlockUsageUtil.remove(BlockPos.of(posLong), maid.getUUID());
-                    } catch (Throwable ignored) {
+        UUID id = maid.getUUID();
+        for (Field field : BlockUsageUtil.class.getDeclaredFields()) {
+            if (!java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+            if (!Map.class.isAssignableFrom(field.getType())) continue;
+            try {
+                field.setAccessible(true);
+                Object value = field.get(null);
+                if (!(value instanceof Map<?, ?> map) || map.isEmpty()) continue;
+                List<Object> keys = new ArrayList<Object>(map.keySet());
+                for (Object k : keys) {
+                    if (k instanceof Long posLong) {
+                        try {
+                            BlockUsageUtil.remove(BlockPos.of(posLong), id);
+                        } catch (Throwable ignored) {
+                        }
                     }
                 }
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
         }
     }
 }

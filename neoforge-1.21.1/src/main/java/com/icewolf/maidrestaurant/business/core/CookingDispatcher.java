@@ -408,10 +408,13 @@ public final class CookingDispatcher {
                         for (Object raw : pool.getEntries()) {
                             RequestPool.Entry entry = (RequestPool.Entry) raw;
                             view.put(entry.getId(), entry.getOwner());
-                            // 本体的「真的开工了」信号是节点进度离开 PENDING（预绑 owner 不算）
+                            // 本体的「真的开工了」信号是节点进度离开 PENDING（预绑 owner 不算）。
+                            // 必须看整棵树：多层树下女仆先在子节点（米饭）上干活时，
+                            // 根节点还是 PENDING —— 只看根会把「正在做」误判成「还没开工」，
+                            // 于是撤单逻辑会把做到一半的请求撤掉、账本也会提前释放占用。
                             Object payload = entry.getRequest();
                             if (payload instanceof CookingRequest cooking && cooking.root != null
-                                    && cooking.root.getProgress() != Progress.PENDING) {
+                                    && anyStarted(cooking.root)) {
                                 started.add(entry.getId());
                             }
                         }
@@ -428,6 +431,34 @@ public final class CookingDispatcher {
         boolean poolTrusted(BlockPos machine) {
             poolOf(machine);
             return !untrustedPools.contains(machine.asLong());
+        }
+
+        /**
+         * 这棵树里<b>有没有任何节点</b>已经离开 {@code PENDING}。
+         *
+         * <p>多层树下「开工」最先发生在叶子（女仆先去汤锅做米饭，根节点的工作台还没轮到），
+         * 所以判「已下锅、不能撤」必须递归看整棵树，只看根会把正在做的请求当成还没开工。
+         */
+        static boolean anyStarted(RecipeNode node) {
+            return anyStarted(node, 0);
+        }
+
+        private static boolean anyStarted(RecipeNode node, int depth) {
+            if (node == null || depth > 16) {
+                return false;
+            }
+            try {
+                if (node.getProgress() != Progress.PENDING) {
+                    return true;
+                }
+                for (RecipeNode child : node.getChildren()) {
+                    if (anyStarted(child, depth + 1)) {
+                        return true;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            return false;
         }
 
         /**
@@ -730,31 +761,41 @@ public final class CookingDispatcher {
                     .put(requestId, dish.self);
         }
 
-        /** 从 plan 树取「直接输入」（= 这道菜真正消耗的材料与份数）。 */
+        /**
+         * 从 plan 树取「这道菜真正消耗的材料与份数」。
+         *
+         * <p><b>必须递归到叶子</b>：0.3.1 只取了一层，展开后会把「3 份拌饭用了 3 份米饭」记成占用，
+         * 而实际消耗的是 3 份米 —— 另一单直接要米饭时会以为库存还在，重复承诺（超发）。
+         * 判据用 {@code getChildren().isEmpty()}（真叶子）而不是 {@code getStep()==null}：
+         * 书解析失败导致「有 step 但没子节点」时，那个节点本身就是一件要向外界索取的材料。
+         */
         private static List<Demand> demandsOf(RecipeNode node) {
             List<Demand> out = new ArrayList<Demand>();
-            if (node == null) {
-                return out;
+            collectDemands(node, out, 0);
+            return out;
+        }
+
+        private static void collectDemands(RecipeNode node, List<Demand> out, int depth) {
+            if (node == null || depth > 16) {
+                return;
             }
             try {
                 List<RecipeNode> children = node.getChildren();
-                if (children == null) {
-                    return out;
+                if (children == null || children.isEmpty()) {
+                    if (node.getParent() != null) {
+                        // 工具（锅铲/菜刀/面粉筛）开火时不会消耗，不进账本：
+                        // 记了就会让同批下一道菜以为锅铲已被用掉，去要第二把。
+                        if (!CookingTreeBuilder.isReusableTool(node.getIngredient())) {
+                            out.add(new Demand(node.getIngredient(), node.getCount()));
+                        }
+                    }
+                    return;
                 }
                 for (RecipeNode child : children) {
-                    if (child == null) {
-                        continue;
-                    }
-                    // 工具（锅铲/菜刀/面粉筛）开火时不会消耗，不进账本：
-                    // 记了就会让同批下一道菜以为锅铲已被用掉，去要第二把。
-                    if (CookingTreeBuilder.isReusableTool(child.getIngredient())) {
-                        continue;
-                    }
-                    out.add(new Demand(child.getIngredient(), child.getCount()));
+                    collectDemands(child, out, depth + 1);
                 }
             } catch (Throwable ignored) {
             }
-            return out;
         }
 
         /** 按 uuid 找本轮盘点里的这位厨师（找不到就返回 null）。 */
@@ -1060,7 +1101,7 @@ public final class CookingDispatcher {
                     // 选一位「确实能做这道菜」的厨师；没人能做就不派（旧版的先算后派）
                     // 本台也在排除集里：它自己的成品已经算进 local，直取会取回同一份
                     coveredSupplies.add(counter.asLong());
-                    Dish chosen = pickDish(counter, id, orderId, missing, item, stocks, busy,
+                    Dish chosen = pickDish(machine, counter, id, orderId, missing, item, stocks, busy,
                             coveredSupplies, queryOf(outstanding, null));
                     if (chosen == null) {
                         ++unpickable;
@@ -1240,7 +1281,7 @@ public final class CookingDispatcher {
                             BLOCKED_UNTIL.put(failKey, now + COOK_FAIL_COOLDOWN);
                             continue;
                         }
-                        Dish chosen = pickDish(clipPos, id, orderId, missing, item, stocks, busy,
+                        Dish chosen = pickDish(machine, clipPos, id, orderId, missing, item, stocks, busy,
                                 coveredSupplies, queryOf(outstanding, null));
                         if (chosen == null) {
                             ++unpickable;
@@ -1309,14 +1350,16 @@ public final class CookingDispatcher {
          * {@code missing_item}，两个语言键与 {@link ChatBubbleUtil} 都是本体的，玩家看到的气泡和
          * 本体自己报缺料时完全一致。
          */
-        Dish pickDish(BlockPos counter, String itemId, String orderId, int missing, Item item,
-                      List<KitchenStock.CookStock> stocks, Set<UUID> busy,
+        Dish pickDish(BlockPos machine, BlockPos counter, String itemId, String orderId, int missing,
+                      Item item, List<KitchenStock.CookStock> stocks, Set<UUID> busy,
                       Set<Long> coveredSupplies, CookingTreeBuilder.StockQuery query) {
             lastSkipKind = SKIP_NONE;
             if (stocks == null || stocks.isEmpty()) {
                 lastSkipReason = "没有可用主厨（执照没绑定/店名不符）";
                 return null;
             }
+            // 这台打单机绑定的排班表里的配方书（null = 没放书，叶子全部不展开）
+            RecipeBooks books = booksFor(level, machine);
             List<KitchenStock.CookStock> order = new ArrayList<KitchenStock.CookStock>();
             for (KitchenStock.CookStock cs : stocks) {
                 if (cs != null) {
@@ -1352,7 +1395,7 @@ public final class CookingDispatcher {
                 // 先查这位厨师自己的储存区有没有成品（本体 NodePlanner 的 fetch 优先），没有才找配方开火
                 // 材料可用量按容器扣（他自己看得见的箱子里，已被别的在途请求占掉多少）
                 CookingTreeBuilder.Plan plan = CookingTreeBuilder.plan(level, new ItemStack(item),
-                        missing, cs, maid, coveredSupplies, query);
+                        missing, cs, maid, coveredSupplies, query, books);
                 if (plan == null) {
                     // 这位厨师既没成品也没配方。不能立刻 return —— 别的厨师储存区可能正好有这道菜的成品
                     //（本体的 fetch 通路压根不需要配方，OTC 里确实有这种菜）。
@@ -2293,7 +2336,8 @@ public final class CookingDispatcher {
             ++counterOrders;
             Map<String, Integer> local = OrderBridge.foodInCounter(level, counterPos);
             appendFoodList(sb, "  · 操作台 " + counterPos.toShortString() + ": ", stackTag(order), local,
-                    fridgePool, counterPos, pass, level, stocks, diagnosticCovered(stations, counterPos));
+                    fridgePool, counterPos, pass, level, stocks, diagnosticCovered(stations, counterPos),
+                    machine);
         }
         if (counterOrders == 0) {
             sb.append("  （无：24 格内操作台槽 0 都没有订单）\n");
@@ -2313,7 +2357,7 @@ public final class CookingDispatcher {
             ++clipOrders;
             appendFoodList(sb, "  · 挂单夹 " + clipPos.toShortString() + ": ", stackTag(order),
                     new HashMap<String, Integer>(), clipFridge, clipPos, pass, level, stocks,
-                    diagnosticCovered(stations, null));
+                    diagnosticCovered(stations, null), machine);
         }
         if (clipOrders == 0) {
             sb.append("  （无）\n");
@@ -2350,10 +2394,63 @@ public final class CookingDispatcher {
     }
 
     /** 把一张订单的 FoodList 打印成「id 需N 本台M 冰箱K 已派P 缺/足 [配方]」。 */
+    /** 打单机 → 排班表 的短期缓存：{@code getNearbyScheduleBoard} 要扫 33x17x33 格，不能每道菜扫一遍。 */
+    private static final Map<String, BoardRef> BOARD_CACHE = new HashMap<String, BoardRef>();
+
+    private static final class BoardRef {
+        final com.icewolf.maidrestaurant.business.block.entity.ScheduleBoardBlockEntity board;
+        final long until;
+
+        BoardRef(com.icewolf.maidrestaurant.business.block.entity.ScheduleBoardBlockEntity board, long until) {
+            this.board = board;
+            this.until = until;
+        }
+    }
+
+    /**
+     * 这台打单机的配方书（派单与诊断共用同一口径）。
+     *
+     * <p>只认「绑定了这台打单机」的排班表（{@code getNearbyScheduleBoard} 的语义），
+     * 所以「按打单机隔离」是天然成立的，不用再造一层 key。
+     *
+     * <p>排班表查找按 2 秒缓存：一次查找要扫 33x17x33 格并逐个 {@code getBlockEntity}，
+     * 而 {@code pickDish} 是每道菜每轮都调一次。命中缓存后只做一次坐标校验（方块实体没被换掉）。
+     * 任何异常都按「没放书」处理——配方制是加分项，不能因为它把派单整条链路打挂。
+     */
+    static RecipeBooks booksFor(ServerLevel level, BlockPos machine) {
+        if (level == null || machine == null) {
+            return null;
+        }
+        try {
+            String key = machineKey(level, machine);
+            long now = level.getGameTime();
+            BoardRef ref = BOARD_CACHE.get(key);
+            com.icewolf.maidrestaurant.business.block.entity.ScheduleBoardBlockEntity board;
+            if (ref != null && ref.until > now
+                    && level.getBlockEntity(ref.board.getBlockPos()) == ref.board
+                    && !ref.board.isRemoved()) {
+                board = ref.board;
+            } else {
+                board = MaidUtils.getNearbyScheduleBoard(level, machine);
+                if (BOARD_CACHE.size() > 256) {
+                    BOARD_CACHE.clear();
+                }
+                if (board == null) {
+                    BOARD_CACHE.remove(key);
+                } else {
+                    BOARD_CACHE.put(key, new BoardRef(board, now + 40L));
+                }
+            }
+            return board == null ? null : RecipeBooks.cached(board, level);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     private static void appendFoodList(StringBuilder sb, String prefix, CompoundTag nbt,
                                        Map<String, Integer> local, StockPool fridgePool, BlockPos source,
                                        Pass pass, ServerLevel level, List<KitchenStock.CookStock> stocks,
-                                       Set<Long> coveredSupplies) {
+                                       Set<Long> coveredSupplies, BlockPos machine) {
         if (nbt == null || !nbt.contains("FoodList")) {
             sb.append(prefix).append("(订单无 FoodList)\n");
             return;
@@ -2379,7 +2476,7 @@ public final class CookingDispatcher {
                         continue;
                     }
                     CookingTreeBuilder.Plan plan = CookingTreeBuilder.plan(level, new ItemStack(item),
-                            missing, cs, maid, coveredSupplies);
+                            missing, cs, maid, coveredSupplies, null, booksFor(level, machine));
                     if (plan == null) {
                         perCook.append(cs.name).append(":无成品无配方 ");
                         continue;

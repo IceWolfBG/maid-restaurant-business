@@ -1,7 +1,9 @@
 package com.icewolf.maidrestaurant.business.client.screen;
 
+import com.icewolf.maidrestaurant.business.menu.RecipeManageMenu;
 import com.icewolf.maidrestaurant.business.menu.ScheduleBoardMenu;
 import com.icewolf.maidrestaurant.business.network.ModMessages;
+import com.icewolf.maidrestaurant.business.network.OpenRecipeMenuPacket;
 import com.icewolf.maidrestaurant.business.network.ScheduleBoardUpdatePacket;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.gui.GuiGraphics;
@@ -13,7 +15,7 @@ import net.minecraft.world.entity.player.Inventory;
 
 public class ScheduleBoardScreen extends AbstractContainerScreen<ScheduleBoardMenu> {
     private static final int GUI_WIDTH = 220;
-    private static final int GUI_HEIGHT = 210;
+    private static final int GUI_HEIGHT = 248;
     private static final ResourceLocation BG_TEXTURE = ResourceLocation.fromNamespaceAndPath("maid_restaurant_business", "textures/gui/schedule_board_bg.png");
 
     private Button autoEnabledBtn;
@@ -135,6 +137,14 @@ public class ScheduleBoardScreen extends AbstractContainerScreen<ScheduleBoardMe
             int newVal = Math.min(10, menu.getMinPlatesToWash() + 1);
             net.neoforged.neoforge.network.PacketDistributor.sendToServer(new ScheduleBoardUpdatePacket(menu.getBlockPos(), ScheduleBoardUpdatePacket.TYPE_MIN_PLATES, newVal));
         }).bounds(x + GUI_WIDTH - 98, washBtnY, 18, smallBtnHeight).build());
+
+        // ========== 配方管理入口 ==========
+        int recipeBtnY = washAreaY + 50;
+        addRenderableWidget(Button.builder(Component.literal("§d配方管理"), btn -> {
+            // 1.21.1 的 MenuType 只有两参工厂，客户端要先把坐标存在静态里，开屏时读
+            RecipeManageMenu.setPendingBlockPos(menu.getBlockPos());
+            net.neoforged.neoforge.network.PacketDistributor.sendToServer(new OpenRecipeMenuPacket(menu.getBlockPos()));
+        }).bounds(centerX, recipeBtnY, 150, btnHeight).build());
     }
 
     private String getToggleText(boolean enabled) {
@@ -195,6 +205,10 @@ public class ScheduleBoardScreen extends AbstractContainerScreen<ScheduleBoardMe
         graphics.drawCenteredString(this.font, Component.literal("§6§l洗碗阈值"), x + GUI_WIDTH / 2, washAreaY + 4, 0xFF4A2C0A);
         // 洗碗阈值数值（显示在加减按钮中间）
         graphics.drawCenteredString(this.font, Component.literal("§l§e" + menu.getMinPlatesToWash() + " §r§7盘"), x + GUI_WIDTH / 2 + 5, washAreaY + 18, 0xFF4A2C0A);
+
+        // ========== 配方管理区域 ==========
+        graphics.drawCenteredString(this.font, Component.literal("§7§o── 配方管理 ──"),
+                x + GUI_WIDTH / 2, washAreaY + 39, 0xFF6B4423);
     }
 
     protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {

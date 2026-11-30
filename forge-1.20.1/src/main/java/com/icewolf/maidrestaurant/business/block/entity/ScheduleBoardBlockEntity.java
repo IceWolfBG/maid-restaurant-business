@@ -6,7 +6,9 @@ import com.icewolf.maidrestaurant.business.registry.ModBlockEntities;
 import com.icewolf.maidrestaurant.business.registry.ModSounds;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.NonNullList;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.sounds.SoundEvents;
@@ -15,6 +17,7 @@ import net.minecraft.world.MenuProvider;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
@@ -39,7 +42,14 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
     public static final String TAG_WORK_SCHEDULE = "WorkSchedule"; // 0=白天, 1=黑天, 2=全天, 3=歇业
     public static final String TAG_BELL_ENABLED = "BellEnabled";
     public static final String TAG_AUTO_ACCEPT = "AutoAccept";
-    
+
+    // 配方管理：27 本烹饪指南（本体的食谱载体）
+    public static final int RECIPE_SLOTS = 27;
+    public static final String TAG_RECIPE_BOOKS = "RecipeBooks";
+    /** 单调版本号不落盘，每次加载/改动都重新分配，避免破坏重放撞上旧缓存。 */
+    private static final java.util.concurrent.atomic.AtomicLong RECIPE_VERSION_SEQ =
+            new java.util.concurrent.atomic.AtomicLong(1L);
+
     // 营业时间常量
     public static final int SCHEDULE_DAY = 0;
     public static final int SCHEDULE_NIGHT = 1;
@@ -77,6 +87,11 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
     private int lastDayPhase = -1; // 上一次的时间段：0=白天, 1=黑夜, -1=未初始化
     private boolean lastMachineActive = true; // 上一次设置的打单机状态，避免重复设置
     
+    /** 27 本食谱。只经 GUI 放取，不注册 item capability（防漏斗抽走）。 */
+    private NonNullList<ItemStack> recipeBooks = NonNullList.withSize(RECIPE_SLOTS, ItemStack.EMPTY);
+    /** 内容版本号：加载与任何格变化时重新分配正值，派单侧据此失效解析缓存。 */
+    private long recipeVersion = RECIPE_VERSION_SEQ.getAndIncrement();
+
     // 反射缓存
     private static java.lang.reflect.Field activeField = null;
     private static boolean reflectionInitialized = false;
@@ -376,6 +391,9 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
             // 即时触发停用通知（对比账本在 OrderBridge 内部按维度维护）
             com.icewolf.maidrestaurant.business.core.OrderBridge.notifyActivation(serverLevel, this.boundMachinePos, false);
         }
+        if (this.level != null && !this.level.isClientSide) {
+            com.icewolf.maidrestaurant.business.core.RecipeBooks.invalidate(this.worldPosition);
+        }
     }
 
     // 方块加载时注册到缓存
@@ -386,6 +404,48 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
                 && this.level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
             ActivationCache.activate(serverLevel, this.boundMachinePos);
         }
+    }
+
+    // ========== 配方管理 ==========
+
+    public NonNullList<ItemStack> getRecipeBooks() {
+        return this.recipeBooks;
+    }
+
+    public ItemStack getRecipeBook(int slot) {
+        return slot >= 0 && slot < RECIPE_SLOTS ? this.recipeBooks.get(slot) : ItemStack.EMPTY;
+    }
+
+    public long getRecipeVersion() {
+        return this.recipeVersion;
+    }
+
+    /**
+     * 写入一格食谱并递增版本号。GUI 的 Slot.set 与 BE 二次校验都走这里。
+     *
+     * <p>存 copy，不存调用方引用（见 1.21.1 版注释）。
+     */
+    public void setRecipeBook(int slot, ItemStack stack) {
+        if (slot < 0 || slot >= RECIPE_SLOTS) {
+            return;
+        }
+        this.recipeBooks.set(slot, stack == null || stack.isEmpty() ? ItemStack.EMPTY : stack.copy());
+        this.touchRecipes();
+    }
+
+    /** 非空格子数（诊断用）。 */
+    public int countBooks() {
+        int n = 0;
+        for (ItemStack book : this.recipeBooks) {
+            if (!book.isEmpty()) n++;
+        }
+        return n;
+    }
+
+    /** 内容变化后调用：换一个新的版本号并落盘。 */
+    public void touchRecipes() {
+        this.recipeVersion = RECIPE_VERSION_SEQ.getAndIncrement();
+        this.setChanged();
     }
 
     public MenuProvider getMenuProvider() {
@@ -419,6 +479,25 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
         this.workSchedule = tag.contains(TAG_WORK_SCHEDULE) ? tag.getInt(TAG_WORK_SCHEDULE) : SCHEDULE_ALL;
         this.bellEnabled = tag.contains(TAG_BELL_ENABLED) ? tag.getBoolean(TAG_BELL_ENABLED) : true;
         this.autoAccept = tag.contains(TAG_AUTO_ACCEPT) ? tag.getBoolean(TAG_AUTO_ACCEPT) : false;
+
+        // 食谱：读 NBT 后强制换一个新版本号（版本号本身不落盘），
+        // 这样区块重载 / 破坏后原位置再放新表都不会复用旧的解析缓存。
+        this.recipeBooks = NonNullList.withSize(RECIPE_SLOTS, ItemStack.EMPTY);
+        ListTag bookList = tag.getList(TAG_RECIPE_BOOKS, net.minecraft.nbt.Tag.TAG_COMPOUND);
+        for (int i = 0; i < Math.min(bookList.size(), RECIPE_SLOTS); i++) {
+            CompoundTag entry = bookList.getCompound(i);
+            if (entry.isEmpty()) {
+                continue;
+            }
+            ItemStack stack = ItemStack.of(entry);
+            if (!stack.isEmpty()) {
+                this.recipeBooks.set(i, stack);
+            } else if (this.level != null && !this.level.isClientSide) {
+                com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.warn(
+                        "[配方书] 解析失败 slot={} nbt={}", i, entry);
+            }
+        }
+        this.recipeVersion = RECIPE_VERSION_SEQ.getAndIncrement();
     }
 
     protected void saveAdditional(CompoundTag tag) {
@@ -440,6 +519,16 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
         tag.putInt(TAG_WORK_SCHEDULE, this.workSchedule);
         tag.putBoolean(TAG_BELL_ENABLED, this.bellEnabled);
         tag.putBoolean(TAG_AUTO_ACCEPT, this.autoAccept);
+
+        ListTag bookList = new ListTag();
+        for (ItemStack book : this.recipeBooks) {
+            CompoundTag entry = new CompoundTag();
+            if (!book.isEmpty()) {
+                book.save(entry);
+            }
+            bookList.add(entry);
+        }
+        tag.put(TAG_RECIPE_BOOKS, bookList);
     }
 
     // ========== 客户端同步方法 ==========

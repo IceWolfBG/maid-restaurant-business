@@ -85,5 +85,12 @@ public class ModMessages {
                 if (context.player() instanceof net.minecraft.server.level.ServerPlayer sp) payload.handle(sp);
             })
         );
+        registrar.playToServer(
+            OpenRecipeMenuPacket.TYPE,
+            OpenRecipeMenuPacket.STREAM_CODEC,
+            (payload, context) -> context.enqueueWork(() -> {
+                if (context.player() instanceof net.minecraft.server.level.ServerPlayer sp) payload.handle(sp);
+            })
+        );
     }
 }

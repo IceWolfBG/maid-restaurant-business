@@ -479,9 +479,14 @@ public class DishwashingBridge {
             ResourceLocation rl;
             ItemStack stack = maidInv.getStackInSlot(slot);
             if (stack.isEmpty() || (rl = ForgeRegistries.ITEMS.getKey(stack.getItem())) == null || !(itemId = rl.toString()).equals("ordertocook:clean_plate") && !itemId.contains("clean_plate") || (toPut = Math.min(stack.getCount(), 18 - plates)) <= 0) continue;
-            plates += toPut;
-            maidInv.extractItem(slot, toPut, false);
-            putCount += toPut;
+            // 先取后记账：extractItem 的返回值才是真正到手的数量。
+            // 反过来的话，抽取意外失败（槽位被别处清空）也会把 BlockState 计数加上去，
+            // 等于凭空多出干净盘子——盘子架数字涨了，背包里的盘子还在。
+            ItemStack taken = maidInv.extractItem(slot, toPut, false);
+            if (taken.isEmpty()) continue;
+            int moved = taken.getCount();
+            plates += moved;
+            putCount += moved;
         }
         if (putCount > 0) {
             level.setBlock(rackPos, (BlockState)state.setValue(intProp, Integer.valueOf(plates)), 3);

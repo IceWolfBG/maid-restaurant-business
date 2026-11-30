@@ -70,6 +70,20 @@ public final class Diag {
         }
     }
 
+    /**
+     * 关键业务事件：<b>始终输出</b>（INFO 级），按 key 5 秒节流。
+     *
+     * <p>只给「必须能在正式日志里查到」的少数事件用——配方展开、自愈恢复这类
+     * 「事后想复盘，但玩家不会去开 debugPerformance」的节点。不要用在每轮派发的路径上。
+     *
+     * @param key 事件分类键（同一类事件共用一个键）
+     */
+    public static void info(String key, String pattern, Object... args) {
+        if (LogThrottle.allow("info:" + key, clock, FLOW_INTERVAL)) {
+            MaidRestaurantBusiness.LOGGER.info(pattern, args);
+        }
+    }
+
     /** 可恢复异常：始终输出，按 key 10 秒节流。 */
     public static void warn(String key, String pattern, Object... args) {
         if (LogThrottle.allow("warn:" + key, clock, WARN_INTERVAL)) {

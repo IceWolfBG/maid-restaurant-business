@@ -53,5 +53,9 @@ public class ModMessages {
             MenuBgSetPacket::encode,
             MenuBgSetPacket::decode,
             MenuBgSetPacket::handle);
+        INSTANCE.registerMessage(id++, OpenRecipeMenuPacket.class,
+            OpenRecipeMenuPacket::encode,
+            OpenRecipeMenuPacket::decode,
+            OpenRecipeMenuPacket::handle);
     }
 }

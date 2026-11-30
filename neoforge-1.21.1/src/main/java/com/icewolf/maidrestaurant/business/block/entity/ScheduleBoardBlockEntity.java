@@ -6,15 +6,21 @@ import com.icewolf.maidrestaurant.business.registry.ModBlockEntities;
 import com.icewolf.maidrestaurant.business.registry.ModSounds;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.NonNullList;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.ContainerHelper;
 import net.minecraft.world.MenuProvider;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
@@ -39,7 +45,14 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
     public static final String TAG_WORK_SCHEDULE = "WorkSchedule"; // 0=白天, 1=黑天, 2=全天, 3=歇业
     public static final String TAG_BELL_ENABLED = "BellEnabled";
     public static final String TAG_AUTO_ACCEPT = "AutoAccept";
-    
+
+    // 配方管理：27 本烹饪指南（本体的食谱载体）
+    public static final int RECIPE_SLOTS = 27;
+    public static final String TAG_RECIPE_BOOKS = "RecipeBooks";
+    /** 单调版本号不落盘，每次加载/改动都重新分配，避免破坏重放撞上旧缓存。 */
+    private static final java.util.concurrent.atomic.AtomicLong RECIPE_VERSION_SEQ =
+            new java.util.concurrent.atomic.AtomicLong(1L);
+
     // 营业时间常量
     public static final int SCHEDULE_DAY = 0;
     public static final int SCHEDULE_NIGHT = 1;
@@ -77,6 +90,11 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
     private int lastDayPhase = -1; // 上一次的时间段：0=白天, 1=黑夜, -1=未初始化
     private boolean lastMachineActive = true; // 上一次设置的打单机状态，避免重复设置
     
+    /** 27 本食谱。只经 GUI 放取，不注册 item capability（防漏斗抽走）。 */
+    private NonNullList<ItemStack> recipeBooks = NonNullList.withSize(RECIPE_SLOTS, ItemStack.EMPTY);
+    /** 内容版本号：加载与任何格变化时重新分配正值，派单侧据此失效解析缓存。 */
+    private long recipeVersion = RECIPE_VERSION_SEQ.getAndIncrement();
+
     // 反射缓存
     private static java.lang.reflect.Field activeField = null;
     private static boolean reflectionInitialized = false;
@@ -381,6 +399,9 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
             // 即时触发停用通知
             com.icewolf.maidrestaurant.business.core.OrderBridge.notifyActivation(serverLevel, this.boundMachinePos, false);
         }
+        if (this.level != null && !this.level.isClientSide) {
+            com.icewolf.maidrestaurant.business.core.RecipeBooks.invalidate(this.worldPosition);
+        }
     }
 
     // 方块加载时注册到缓存
@@ -394,6 +415,50 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
             // 每次都喊一句「自动化已启动」是噪音；状态变化由总开关与拆除路径负责播报。
             // (不播报)
         }
+    }
+
+    // ========== 配方管理 ==========
+
+    public NonNullList<ItemStack> getRecipeBooks() {
+        return this.recipeBooks;
+    }
+
+    public ItemStack getRecipeBook(int slot) {
+        return slot >= 0 && slot < RECIPE_SLOTS ? this.recipeBooks.get(slot) : ItemStack.EMPTY;
+    }
+
+    public long getRecipeVersion() {
+        return this.recipeVersion;
+    }
+
+    /**
+     * 写入一格食谱并递增版本号。GUI 的 Slot.set 与 BE 二次校验都走这里。
+     *
+     * <p><b>存 copy，不存调用方的引用</b>：1.21.1 的容器点击流程在「把手上物品放进格子」之后
+     * 还会对同一个 {@code ItemStack} 调 {@code setCount(0)} 把手上清空。如果我们直接存引用，
+     * 格子里的书会跟着被清零 —— 表现就是「放进去了、派单也能展开（缓存还热），退出重进就没了」。
+     */
+    public void setRecipeBook(int slot, ItemStack stack) {
+        if (slot < 0 || slot >= RECIPE_SLOTS) {
+            return;
+        }
+        this.recipeBooks.set(slot, stack == null || stack.isEmpty() ? ItemStack.EMPTY : stack.copy());
+        this.touchRecipes();
+    }
+
+    /** 非空格子数（诊断用）。 */
+    public int countBooks() {
+        int n = 0;
+        for (ItemStack book : this.recipeBooks) {
+            if (!book.isEmpty()) n++;
+        }
+        return n;
+    }
+
+    /** 内容变化后调用：换一个新的版本号并落盘。 */
+    public void touchRecipes() {
+        this.recipeVersion = RECIPE_VERSION_SEQ.getAndIncrement();
+        this.setChanged();
     }
 
     public MenuProvider getMenuProvider() {
@@ -427,6 +492,37 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
         this.workSchedule = tag.contains(TAG_WORK_SCHEDULE) ? tag.getInt(TAG_WORK_SCHEDULE) : SCHEDULE_ALL;
         this.bellEnabled = tag.contains(TAG_BELL_ENABLED) ? tag.getBoolean(TAG_BELL_ENABLED) : true;
         this.autoAccept = tag.contains(TAG_AUTO_ACCEPT) ? tag.getBoolean(TAG_AUTO_ACCEPT) : false;
+
+        // 食谱：读 NBT 后强制换一个新版本号（版本号本身不落盘），
+        // 这样区块重载 / 破坏后原位置再放新表都不会复用旧的解析缓存。
+        this.recipeBooks = NonNullList.withSize(RECIPE_SLOTS, ItemStack.EMPTY);
+        int failed = 0;
+        Tag rawBooks = tag.get(TAG_RECIPE_BOOKS);
+        if (rawBooks instanceof CompoundTag booksTag && booksTag.contains(ContainerHelper.TAG_ITEMS, Tag.TAG_LIST)) {
+            // 现行格式：照抄原版容器的存法（"Items" 子表 + 每格 "Slot" 字节）
+            ContainerHelper.loadAllItems(booksTag, this.recipeBooks, provider);
+        } else if (rawBooks instanceof ListTag legacy) {
+            // 0.3.2 早期格式：ListTag 下标即槽位。那版把 ItemStack#save 的返回值丢了，
+            // 写出来 27 个格子全是空 CompoundTag，所以这里只可能读到空（留着兼容旧存档）。
+            for (int i = 0; i < Math.min(legacy.size(), RECIPE_SLOTS); i++) {
+                CompoundTag entry = legacy.getCompound(i);
+                if (entry.isEmpty()) {
+                    continue; // 空格子，正常
+                }
+                ItemStack stack = ItemStack.parse(provider, entry).orElse(ItemStack.EMPTY);
+                if (!stack.isEmpty()) {
+                    this.recipeBooks.set(i, stack);
+                } else {
+                    failed++;
+                }
+            }
+        }
+        this.recipeVersion = RECIPE_VERSION_SEQ.getAndIncrement();
+        // 只有「标签里有东西却解析不出物品」才值得报：那说明渲染/组件层面真的坏了。
+        if (failed > 0) {
+            com.icewolf.maidrestaurant.business.util.Diag.warn("recipebook.parse_fail",
+                    "[配方书] {} 格食谱解析失败（旧格式存档），已按空格处理", failed);
+        }
     }
 
     protected void saveAdditional(CompoundTag tag, net.minecraft.core.HolderLookup.Provider provider) {
@@ -448,6 +544,16 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
         tag.putInt(TAG_WORK_SCHEDULE, this.workSchedule);
         tag.putBoolean(TAG_BELL_ENABLED, this.bellEnabled);
         tag.putBoolean(TAG_AUTO_ACCEPT, this.autoAccept);
+
+        // 照抄原版容器（箱子/桶）的存法：ContainerHelper 会建 "Items" 子表，每格写 "Slot" 字节，
+        // 空槽直接跳过。
+        //
+        // 不要写回传进去的 tag：1.21.1 的 ItemStack#save(provider, tag) 返回的是**新对象**
+        //（NbtOps 的记录构建器走 compoundtag.shallowCopy()，传入的 tag 只被读不被写），
+        // 丢掉返回值就会存出 27 个空 CompoundTag —— 「退出重进书没了」就是它。
+        CompoundTag booksTag = new CompoundTag();
+        ContainerHelper.saveAllItems(booksTag, this.recipeBooks, true, provider);
+        tag.put(TAG_RECIPE_BOOKS, booksTag);
     }
 
     // ========== 客户端同步方法 ==========
