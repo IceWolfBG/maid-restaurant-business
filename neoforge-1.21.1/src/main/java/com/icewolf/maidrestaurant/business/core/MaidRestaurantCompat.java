@@ -612,28 +612,40 @@ public final class MaidRestaurantCompat {
     public static void releaseBlockUsage(EntityMaid maid) {
         if (maid == null) return;
         UUID id = maid.getUUID();
-        // 0.5.4a 起 remove 增加 Level 形参（占用表按维度分表）；两参版本仍在旧版。
-        // 先试三参（带维度），取不到再退回两参——不能写死，否则升级即 NoSuchMethodError。
-        Method removeWithLevel = method(BlockUsageUtil.class, "remove",
-                Level.class, BlockPos.class, UUID.class);
-        Level level = maid.level();
+        // 直接改静态占用表，不调 BlockUsageUtil.remove：
+        // 0.5.3 是 add/remove(BlockPos, UUID)，0.5.4a 起改成 (Level, BlockPos, UUID)，
+        // 编译期写死任何一种都会在另一半版本里 NoSuchMethodError。
+        // 表结构同理：0.5.3 = Map<Long, UUID>，0.5.4a/0.5.5 = Map<ResourceKey<Level>, Map<Long, UUID>>。
         for (Field field : BlockUsageUtil.class.getDeclaredFields()) {
             if (!java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
             if (!Map.class.isAssignableFrom(field.getType())) continue;
             try {
                 field.setAccessible(true);
                 Object value = field.get(null);
-                if (!(value instanceof Map<?, ?> map) || map.isEmpty()) continue;
-                List<Object> keys = new ArrayList<Object>(map.keySet());
-                for (Object k : keys) {
-                    if (!(k instanceof Long posLong)) continue;
-                    try {
-                        if (removeWithLevel != null) {
-                            removeWithLevel.invoke(null, level, BlockPos.of(posLong), id);
-                        } else {
-                            BlockUsageUtil.remove(BlockPos.of(posLong), id);
+                if (!(value instanceof Map map) || map.isEmpty()) continue;
+
+                // 按「值是不是 Map」判嵌套，不写死字段名
+                boolean nested = false;
+                for (Object v : new ArrayList<Object>(map.values())) {
+                    if (v instanceof Map) {
+                        nested = true;
+                        break;
+                    }
+                }
+                if (nested) {
+                    for (Object v : new ArrayList<Object>(map.values())) {
+                        if (!(v instanceof Map inner)) continue;
+                        for (Object k : new ArrayList<Object>(inner.keySet())) {
+                            if (id.equals(inner.get(k))) {
+                                inner.remove(k);
+                            }
                         }
-                    } catch (Throwable ignored) {
+                    }
+                } else {
+                    for (Object k : new ArrayList<Object>(map.keySet())) {
+                        if (id.equals(map.get(k))) {
+                            map.remove(k);
+                        }
                     }
                 }
             } catch (Throwable ignored) {
