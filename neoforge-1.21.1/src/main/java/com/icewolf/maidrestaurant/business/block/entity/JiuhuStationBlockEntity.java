@@ -251,15 +251,11 @@ public class JiuhuStationBlockEntity extends BlockEntity implements Container {
                         int dz = Math.abs(cz - this.worldPosition.getZ());
                         deliveryDist = dx + dz; // 曼哈顿距离
                     }
-                } else {
-                    com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.warn("酒狐速递站: 外卖袋中没有delivery_pos字段，使用默认距离 {} 格", deliveryDist);
                 }
 
                 // 读取收益（字段名是Prestige，不是profit）
                 if (tag.contains("Prestige")) {
                     profit = tag.getInt("Prestige");
-                } else {
-                    com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.warn("酒狐速递站: 外卖袋中没有Prestige字段，使用默认收益 {}", profit);
                 }
             }
 

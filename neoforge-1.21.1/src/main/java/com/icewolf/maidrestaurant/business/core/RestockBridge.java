@@ -7,7 +7,6 @@ import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper;
 import com.mastermarisa.maid_restaurant.api.IMaidStorage;
-import com.mastermarisa.maid_restaurant.core.storage.StorageRegistry;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -138,9 +137,9 @@ public class RestockBridge {
         }
         if (targetShelf == null) return; // 没有货架，或货架全满
 
-        // ② 总池缺额 = 10*货架数 - Σpapers；缺额 > 洗碗阈值才补
+        // ② 总池缺额 = 10*货架数 - Σpapers；缺额 > 洗碗阈值才补（阈值口径与洗碗一致：取全局值与排班表的较小值）
         int threshold = MaidUtils.getScheduleBoardMinPlates(level, machinePos);
-        if (threshold <= 0) threshold = GameplayConfig.minPlatesToWash;
+        threshold = threshold > 0 ? Math.min(GameplayConfig.minPlatesToWash, threshold) : GameplayConfig.minPlatesToWash;
         int totalCapacity = MAX_SHELF_PAPERS * shelves.size();
         int deficit = totalCapacity - totalPapers;
         if (deficit <= threshold) {
@@ -206,7 +205,7 @@ public class RestockBridge {
     /**
      * 扫描某侍者"可达范围"内的皮革容器。
      *
-     * <p>0.5.x 起容器识别与厨师取料同源：走 {@link StorageRegistry#tryGetAt(Level, BlockPos)}，
+     * <p>0.5.x 起容器识别与厨师取料同源：走 {@link MaidRestaurantCompat#storageAt}（0.5.3 StorageRegistry / 0.5.4a MaidStorageRegistry），
      * 因此普通箱子 / 精致存储 / AE2 / RS / 水果篮 / 桌面等注册过的存储都能被认出，
      * 不再由营业中自行判断 IItemHandler（旧 MaidStorages 已删除）。
      * 返回该侍者真正走得到、且里面有皮革的容器，按到目标货架距离由近到远排序。
@@ -220,7 +219,7 @@ public class RestockBridge {
             if (h < 0) h = 0;
             Ingredient leather = leatherIngredient();
             for (BlockPos pos : BlockPos.betweenClosed(center.offset(-h, -2, -h), center.offset(h, 2, h))) {
-                // 先挡空气：StorageRegistry.tryGetAt 会逐个存储类型跑 isValid，空气格没有任何意义。
+                // 先挡空气：storageAt 会逐个存储类型跑 isValid，空气格没有任何意义。
                 if (level.getBlockState(pos).isAir()) continue;
                 IMaidStorage storage = storageAt(level, pos);
                 if (storage == null) continue;
@@ -380,7 +379,7 @@ public class RestockBridge {
         }
     }
 
-    // ==================== 存储兼容（0.5.x StorageRegistry） ====================
+    // ==================== 存储兼容（0.5.3 StorageRegistry / 0.5.4a MaidStorageRegistry） ====================
 
     private static Ingredient leatherIngredient() {
         return Ingredient.of(Items.LEATHER);
@@ -389,7 +388,7 @@ public class RestockBridge {
     /** 该位置是否为本体认可的女仆餐厅存储；不认可返回 null（异常同样返回 null）。 */
     private static IMaidStorage storageAt(ServerLevel level, BlockPos pos) {
         try {
-            return StorageRegistry.tryGetAt(level, pos);
+            return MaidRestaurantCompat.storageAt(level, pos);
         } catch (Throwable t) {
             return null;
         }

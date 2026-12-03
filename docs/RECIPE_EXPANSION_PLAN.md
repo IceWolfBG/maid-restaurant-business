@@ -121,7 +121,7 @@ private static RecipeNode buildSubtree(ServerLevel level, Ingredient ingredient,
                                        int depth, RecipeBooks books,
                                        KitchenStock.CookStock stock, Set<Item> path) {
     RecipeNode node = new RecipeNode(ingredient, need, null);
-    if (depth > MAX_DEPTH || books == null) return node;
+    if (depth > GameplayConfig.getRecipeMaxDepth() || books == null) return node;
 
     RecipeBooks.Expansion ex = books.find(level, ingredient, stock);   // 含厨具门控
     if (ex == null) return node;                                        // 无书 → 叶子
@@ -164,8 +164,8 @@ for (IngredientStack input : best.inputs) {
 另已核实缓存构建在服务端有调用：`WorldRecipeLoaderMixin` 与 `RecipeCacheSync` 都会
 `buildCache(server.getRecipeManager(), server.registryAccess())`，所以服务端 `getIngredientStacks` 有数据。
 
-**关键细节 2：深度口径**。`MAX_DEPTH = 4`，从成品的直接子节点算第 1 层：
-成品 → 米饭(1) → 米(2) → …(3) → …(4)。第 4 层节点仍可带 `step`，但不再往下建孙节点。
+**关键细节 2：深度口径**。上限由 `gameplay.toml -> recipeMaxDepth` 决定（1-10，默认 6），从成品的直接子节点算第 1 层：
+成品 → 米饭(1) → 米(2) → …(3) → …(4) → …(5) → …(6)。最末层节点仍可带 `step`，但不再往下建孙节点。
 
 **关键细节 3：环检测用「路径上的物品」而不是全局 visited**。A 需要 B、B 需要 A 时，
 路径集合能在第 2 层命中并停下；全局 visited 会让「两个叶子都需要米饭」的合法情况误判。
@@ -255,7 +255,7 @@ private static int capacity(ServerLevel level, Ingredient ing, int need, int dep
     // 返回「最多能凑到 need 个 ing」，need 同时是提前停止的 cap
     int have = Math.min(need, availOf(level, cook, stock, ing, need, query));
     if (have >= need) return need;
-    if (depth > MAX_DEPTH) { recordMissing(out, ing, need, have, path); return have; }
+    if (depth > GameplayConfig.getRecipeMaxDepth()) { recordMissing(out, ing, need, have, path); return have; }
     if (books == null) { recordMissing(out, ing, need, have, path); return have; }
 
     RecipeBooks.Expansion ex = books.find(level, ing, stock);
@@ -473,7 +473,7 @@ private static void collectLeaves(RecipeNode node, List<Demand> out) {
 |---|---|---|
 | `block/entity/ScheduleBoardBlockEntity` | ✓ | 27 格 `NonNullList`、`RecipeBooks` NBT、单调 `recipeVersion`、`getRecipeBook/setRecipeBook/touchRecipes` |
 | `block/ScheduleBoardBlock` | ✓ | `onRemove` 掉落 27 本书 |
-| `core/RecipeBooks` | ✓ | `MAX_DEPTH=4`、`validate`、解析缓存（按 `维度+pos` 键控 + 版本号 + 1200 tick 兜底）、`find`（厨具门控 + 逐格找第一个可用） |
+| `core/RecipeBooks` | ✓ | 深度上限改由 `GameplayConfig.recipeMaxDepth`（默认 6）控制、`validate`、解析缓存（按 `维度+pos` 键控 + 版本号 + 1200 tick 兜底）、`find`（厨具门控 + 逐格找第一个可用） |
 | `menu/RecipeManageMenu` | ✓ | 27 格代理 BE；Forge 用 `IForgeMenuType` 带 buf，Neo 用两参静态坐标（与 `ScheduleBoardMenu` 同做法） |
 | `client/screen/RecipeManageScreen` | ✓ | 纯自绘羊皮纸面板，不新增贴图 |
 | `client/screen/ScheduleBoardScreen` | ✓ | 高度 210→236，底部加「配方管理」按钮与区域标签 |

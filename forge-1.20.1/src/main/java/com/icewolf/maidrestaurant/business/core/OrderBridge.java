@@ -34,7 +34,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
-import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -133,7 +132,7 @@ public class OrderBridge {
      * {@code acceptDelay}，主厨会周期性地「发呆」。首次观察只记快照、不触发延迟，与旧行为
      * （从未记录刷新时间就视为已过延迟）保持一致。
      */
-    private static void pollOrderRefresh(ServerLevel level, BlockPos machinePos) {
+    public static void pollOrderRefresh(ServerLevel level, BlockPos machinePos) {
         BlockEntity be = level.getBlockEntity(machinePos);
         if (be == null) return;
         IItemHandler inv = OrderBridge.getItemHandler(be);
@@ -235,6 +234,15 @@ public class OrderBridge {
      * 打单机内订单是否已过“刷新延迟”（acceptDelay）。供 OrderFetchBridge 判断打单机来源候选。
      */
     static boolean isPastAcceptDelay(ServerLevel level, BlockPos machinePos) {
+        // 即时轮询一次，不能只依赖 TaskManager 那条 10tick 轮询：它与取单桥的调度相位
+        // 可能错开，出现「OTC 已刷新出一批新单、但这里读到的还是上一批的 refreshTime」，
+        // 于是 acceptDelay 被直接跳过，厨师刚刷新就取单。轮询本身幂等（同一批新 id
+        // 只会触发一次 onOrderMachineRefreshed），每台机器每 10tick 读几格 NBT，开销可忽略。
+        try {
+            pollOrderRefresh(level, machinePos);
+        } catch (Throwable t) {
+            // 轮询失败时沿用已有账本判定，不阻断接单
+        }
         Long refreshTime = orderRefreshTimes.get(level.dimension().location() + "@" + machinePos.asLong());
         if (refreshTime == null) {
             // 从未记录到刷新（服务器刚启动 / 热重载后还没轮询到）时不能判「还没到时间」，
@@ -268,19 +276,30 @@ public class OrderBridge {
     }
 
     /**
-     * 检查操作台和冰箱里有没有订单所需的现成成品食物
-     * 用于自动接单判断：有现成食物就接（可以直接打包），没有就不接
+     * 检查操作台和冰箱里有没有订单所需的现成成品食物（便利入口，内部先取一份库存快照）。
+     *
+     * <p>取单入台现在只用它做<b>候选排序</b>（成品已齐的排前面、上台就能出餐），不再当接单闸门：
+     * 缺成品的单同样会搬台占位、由烹饪主链现做。一次要判多个订单时请直接用
+     * {@link #hasReadyFood(Map, CompoundTag)} 共用同一份快照，避免重复扫描。</p>
      */
     static boolean hasReadyFood(ServerLevel level, BlockPos machinePos, CompoundTag orderNbt) {
-        if (!orderNbt.contains("FoodList")) {
+        return hasReadyFood(availableFoodCounts(level, machinePos), orderNbt);
+    }
+
+    /**
+     * 用已统计好的库存快照判断订单成品是否齐。
+     *
+     * <p>取单桥一轮要判多个候选，逐个调 {@link #hasReadyFood(ServerLevel, BlockPos, CompoundTag)}
+     * 会重复走统计入口；先用 {@link #availableFoodCounts} 取一份快照再逐单比较更省，也保证同一轮里
+     * 多个候选看到的是同一份库存。判定口径与三参版本完全一致。</p>
+     */
+    static boolean hasReadyFood(Map<String, Integer> available, CompoundTag orderNbt) {
+        if (available == null || orderNbt == null || !orderNbt.contains("FoodList")) {
             return false;
         }
         CompoundTag foodList = orderNbt.getCompound("FoodList");
-        Map<String, Integer> available = availableFoodCounts(level, machinePos);
         for (String key : foodList.getAllKeys()) {
-            int required = foodList.getInt(key);
-            int have = available.getOrDefault(key, 0);
-            if (have < required) {
+            if (available.getOrDefault(key, 0) < foodList.getInt(key)) {
                 return false;
             }
         }

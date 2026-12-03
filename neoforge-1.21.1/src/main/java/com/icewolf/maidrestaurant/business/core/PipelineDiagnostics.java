@@ -38,8 +38,7 @@ public final class PipelineDiagnostics {
           .append(" 打包=").append(AutomationConfig.autoPack)
           .append(" 配送=").append(AutomationConfig.waiterDeliver)
           .append(" 洗碗=").append(AutomationConfig.autoWash)
-          .append(" 预烹饪=").append(AutomationConfig.autoPreCooking)
-          .append(" 维持营业=").append(AutomationConfig.keepMachineOpen).append('\n');
+          .append(" 预烹饪=").append(AutomationConfig.autoPreCooking).append('\n');
 
         java.util.Set<BlockPos> active = ActivationCache.getActivatedMachines(level);
         sb.append("已激活打单机: ").append(active.size()).append(" 台\n");

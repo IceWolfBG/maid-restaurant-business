@@ -45,6 +45,8 @@ public class MaidChatBubbleHelper {
      */
     public static void chefNoDeviceAtAll(EntityMaid maid, Component deviceName) {
         Component d = (deviceName != null) ? deviceName : Component.literal("所需厨具");
+        // 物品显示名自带白色稀有度样式，照本体报缺气泡的口径盖 GRAY，保持与本体一致
+        d = d.copy().withStyle(net.minecraft.ChatFormatting.GRAY);
         Component[] msgs = new Component[]{
             Component.literal("好像没有").append(d).append("呢.."),
             Component.literal("需要一个").append(d).append("才行呢.."),
@@ -251,11 +253,9 @@ public class MaidChatBubbleHelper {
      */
     private static void showBubble(EntityMaid maid, String type, String[] messages, int duration) {
         if (maid == null) {
-            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.debug("[气泡] maid为null，跳过显示 type={}", type);
             return;
         }
         if (maid.level().isClientSide) {
-            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.debug("[气泡] 客户端侧，跳过显示 maid={} type={}", maid.getName().getString(), type);
             return;
         }
         
@@ -329,11 +329,9 @@ public class MaidChatBubbleHelper {
      */
     private static void forceShowBubble(EntityMaid maid, String type, String[] messages, int duration) {
         if (maid == null) {
-            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.debug("[气泡] maid为null，跳过显示 type={}", type);
             return;
         }
         if (maid.level().isClientSide) {
-            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.debug("[气泡] 客户端侧，跳过显示 maid={} type={}", maid.getName().getString(), type);
             return;
         }
         

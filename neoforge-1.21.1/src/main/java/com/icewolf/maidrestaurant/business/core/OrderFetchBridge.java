@@ -18,6 +18,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -34,24 +36,27 @@ import net.neoforged.neoforge.items.ItemHandlerHelper;
  * <p>取代旧 {@link OrderBridge} 把订单从打单机<b>瞬移</b>进操作台的做法，改为由厨师女仆真实寻路完成：</p>
  * <ul>
  *   <li><b>打单机订单（MACHINE）</b>：厨师先寻路到打单机，从槽内抽出 1 张订单放进自己随身背包，
- *       再寻路到空闲操作台，把订单放入操作台订单槽（槽 0）。两段寻路；订单抽出后若任务失败 / 超时，
+ *       再寻路到空闲操作台，把订单放入操作台订单槽（槽 0）；<b>操作台全满时改夹进该机器的空挂单夹</b>
+ *       （订单不能继续躺在机器里——OTC 每批刷新会 clear 未处理订单，等台空出来时单子可能已被覆盖），
+ *       之后由夹单转台分支在有台时搬上台。两段寻路；订单抽出后若任务失败 / 超时，
  *       订单在女仆当前位置掉落，<b>不退回打单机</b>（玩家取出的订单也无法塞回打单机）。</li>
  *   <li><b>挂单夹订单（CLIP，侍者接待到店顾客夹上的单）</b>：厨师只寻路到空闲操作台，到达交互时
  *       直接把挂单夹上的订单传送到操作台槽 0（夹→台，不经过背包、不落地）；放台失败则回滚到原夹。</li>
  * </ul>
  *
- * <p><b>派单门槛按来源区分：</b>打单机（顾客已付款 / 外送）订单仍然要求
- * 「操作台 + 冰箱里已有满足 FoodList 的成品」（{@link OrderBridge#hasReadyFood}）才搬上操作台——
- * 出餐台不该摆一张还做不出来的付款单；成品由预烹饪备货线与库存提供。<b>挂单夹（到店）订单不卡成品</b>：
- * 有空操作台就转台占台等菜，由烹饪主链现做（到店顾客本来就等现做的）。候选排序：成品已齐能立即出餐的
- * 单优先，同为待处理按订单剩余时间（ExpiryTick）升序，PRESTIGE 模式再按声望降序。
- * 轻量状态每 10tick 随调度检测，而“成品是否齐全”这一需要遍历操作台 + 冰箱的重检测，
- * 对每台激活打单机做 200tick（10s）冷却缓存，在打单机刷新订单、侍者夹单、厨师取单成功时立即失效；
- * 打单机单真正放台入槽 0 前还会实时复核一次（夹单不复核成品）。</p>
+ * <p><b>两类订单都不再卡成品：</b>打单机（已付款 / 外送）单与挂单夹（到店）单，只要该机器还有
+ * 空闲操作台就搬台、占台等菜，由烹饪主链现做——与侍者接待到店顾客完全同一口径。
+ * 「操作台 + 冰箱里是否已有成品」（{@link OrderBridge#hasReadyFood}）<b>只用于排序</b>：
+ * 成品已齐、能立即出餐的单排前，其余按订单剩余时间（ExpiryTick）升序，PRESTIGE 模式再按声望降序。
+ * 之所以不再拿它当闸门：Lv3 只有到店单能开火（预烹饪 4 级才解锁），付款单若卡成品就永远等不到补货，
+ * 会被下一批刷新直接覆盖（OTC 打单机每批刷新会 clear 未处理订单）。
+ * 轻量状态每 10tick 随调度检测；成品统计要遍历操作台 + 冰箱，
+ * 对每台激活打单机做 200tick（10s）候选缓存，在打单机刷新订单、侍者夹单、厨师取单成功时立即失效。</p>
  *
  * <p>每台激活打单机每轮最多派一个取单任务；订单按 orderId（打单机）或挂单夹坐标（夹）锁定，
- * 防止多女仆 / 多轮重复处理。堂食打单机订单放台成功后才生成顾客（沿用旧逻辑）；挂单夹上的
- * walk-in 订单顾客在接待阶段已存在，不再生成。全部服务端权威、按激活打单机隔离、局部扫描。</p>
+ * 防止多女仆 / 多轮重复处理。堂食打单机订单在厨师从机器抽出那一刻生成顾客（对齐 OTC
+ * OrderSlot#onTake），派单前还要求机器附近有空 OTC 椅子；挂单夹上的 walk-in 订单顾客在接待阶段
+ * 已存在（OTC 自己判过空椅），不再生成。全部服务端权威、按激活打单机隔离、局部扫描。</p>
  */
 public class OrderFetchBridge {
 
@@ -67,12 +72,16 @@ public class OrderFetchBridge {
     private static final String F_START = "BusinessFetchStart";
     private static final String F_WAIT_SINCE = "BusinessFetchWaitSince";
     private static final String F_LOCK = "BusinessFetchLock";
+    /** 打单机单的落点是挂单夹（台满时先夹住，等台空出来再由夹单转台）。 */
+    private static final String F_TO_CLIP = "BusinessFetchToClip";
 
     private static final byte SRC_MACHINE = 0;
     private static final byte SRC_CLIP = 1;
 
     private static final int STAGE_TO_SOURCE = 0;
     private static final int STAGE_TO_COUNTER = 1;
+    /** 已从打单机取到订单，落点是挂单夹。 */
+    private static final int STAGE_TO_CLIP = 2;
 
     private static final float MOVEMENT_SPEED = 0.4f;
     private static final double CLOSE_ENOUGH_DIST = 2.5; // 与 1.20.1 对齐：台边最近可达落点可能距台中心 2 格以上，过小会一直判未到达而原地卡死
@@ -93,7 +102,7 @@ public class OrderFetchBridge {
         final boolean delivery;
         final int prestige;
         final CompoundTag nbt;
-        /** 成品是否已齐（打单机单恒 true，夹单按操作台/冰箱现状计算）。 */
+        /** 成品是否已齐：两类订单都只是排序权重（ready 排前，先出餐），不参与是否接单的判定。 */
         final boolean ready;
         /** 订单到期 tick（ExpiryTick），缺失视为 Long.MAX_VALUE，用于夹单按剩余时间升序。 */
         final long expiry;
@@ -130,6 +139,7 @@ public class OrderFetchBridge {
         readyCache.clear();
         readyCacheTick.clear();
         lockedAt.clear();
+        EmptyChairCompat.clearRuntimeState();
     }
 
     /** 打单机订单刷新 / 挂单夹变化 / 取单成功时调用，令该机器的成品候选缓存立即失效。 */
@@ -195,10 +205,6 @@ public class OrderFetchBridge {
         if (inFlight > 0) {
             return;
         }
-        // 同时处理订单上限：在途取单已占满名额就不再派
-        if (inFlight >= GameplayConfig.maxPendingOrders) {
-            return;
-        }
 
         List<Candidate> candidates = getOrComputeReady(level, machine);
         if (candidates.isEmpty()) {
@@ -219,19 +225,31 @@ public class OrderFetchBridge {
                 Diag.flow("fetch.zombie_lock:" + lockKey,
                         "取单入台: 订单锁 {}tick 未释放，判定僵尸锁并重新派单: {}", lockAge, lockKey);
             }
-            // 派单前实时复核成品：打单机（已付款）单必须成品齐才送台；挂单夹（到店）单有空台即转、占台等菜
-            if (!cand.fromClip && !OrderBridge.hasReadyFood(level, machine, cand.nbt)) {
+            // 打单机单抽单那刻会给订单刷顾客（对齐 OTC OrderSlot#onTake），没有空椅就没有交付对象；
+            // 挂单夹的 walk-in 顾客在接待时已由 OTC 判过空椅，夹→台只是搬单，不受此限制。
+            if (!cand.fromClip && !EmptyChairCompat.hasEmptyChair(level, machine)) {
                 continue;
             }
             BlockPos counter = OrderBridge.findNearestFreeCounter(level, machine, counters, manager);
+            // 台满时若有空挂单夹，打单机单先夹进夹里暂存：订单不能继续躺在机器里，
+            // OTC 每批刷新会 clear 掉未处理的订单，等台空出来时单子可能已经被覆盖了。
+            // 夹单（fromClip）本身就是从夹里出来的，只接受直接入台。
+            BlockPos clipTarget = null;
             if (counter == null) {
-                return; // 没有空台，这台机器本轮不必再看后续候选
+                if (cand.fromClip) {
+                    return;
+                }
+                clipTarget = findEmptyClip(level, machine);
+                if (clipTarget == null) {
+                    return; // 台、夹都满，这台机器本轮结束
+                }
             }
+            BlockPos dest = counter != null ? counter : clipTarget;
             // 打单机单要先去打单机抽单进背包，需要背包空槽；夹单是夹→台直接传送，不经过背包
-            // 半径同源：夹单只需覆盖操作台；打单机单需同时覆盖打单机(取单)与操作台(放单)
+            // 半径同源：夹单只需覆盖落点；打单机单需同时覆盖打单机(取单)与落点(放单)
             BlockPos[] reachTargets = cand.fromClip
-                    ? new BlockPos[]{counter}
-                    : new BlockPos[]{machine, counter};
+                    ? new BlockPos[]{dest}
+                    : new BlockPos[]{machine, dest};
             EntityMaid cook = findFreeCook(level, machine, allMaids, !cand.fromClip, reachTargets);
             if (cook == null) {
                 return; // 没有可用厨师，等下一轮
@@ -239,14 +257,16 @@ public class OrderFetchBridge {
 
             // 锁定 + 派单
             lockedAt.put(lockKey, level.getGameTime());
-            BlockPos sourcePos = cand.fromClip ? counter : machine;
+            BlockPos sourcePos = cand.fromClip ? dest : machine;
             CompoundTag data = cook.getPersistentData();
             data.putLong(F_MACHINE, machine.asLong());
-            data.putLong(F_COUNTER, counter.asLong());
+            data.putLong(F_COUNTER, counter != null ? counter.asLong() : 0L);
+            data.putLong(F_CLIP, cand.fromClip ? cand.clipPos
+                    : (clipTarget != null ? clipTarget.asLong() : 0L));
+            data.putBoolean(F_TO_CLIP, clipTarget != null);
             data.putByte(F_SOURCE, cand.fromClip ? SRC_CLIP : SRC_MACHINE);
             data.putInt(F_STAGE, cand.fromClip ? STAGE_TO_COUNTER : STAGE_TO_SOURCE);
             data.putInt(F_SLOT, cand.machineSlot);
-            data.putLong(F_CLIP, cand.clipPos);
             data.putString(F_ORDER_ID, cand.orderId == null ? "" : cand.orderId);
             data.putBoolean(F_DELIVERY, cand.delivery);
             data.putLong(F_START, level.getGameTime());
@@ -268,6 +288,7 @@ public class OrderFetchBridge {
                 data.remove(F_ORDER_ID);
                 data.remove(F_DELIVERY);
                 data.remove(F_START);
+                data.remove(F_TO_CLIP);
                 data.remove(F_LOCK);
                 MaidUtils.setOccupied(cook, false);
                 return;
@@ -279,10 +300,19 @@ public class OrderFetchBridge {
         }
     }
 
-    /** 计算（或读缓存）某台机器可送台的候选订单：打单机单需成品齐，挂单夹单有空台即可；按成品齐→到期时间→声望排序。 */
+    /** 计算（或读缓存）某台机器可送台的候选订单：两类订单都只看「有没有空台」；按成品齐→到期时间→声望排序。 */
     private static List<Candidate> getOrComputeReady(ServerLevel level, BlockPos machine) {
         String key = level.dimension().location().toString() + "@" + machine.asLong();
         long now = level.getGameTime();
+        // 读缓存之前先即时轮询订单号：TaskManager 那条 10tick 轮询与本桥调度相位可能错开，
+        // 若 OTC 刚刷新出一批新单而这里仍旧命中旧缓存，旧候选里的 orderId 会在
+        // takeOrderFromMachine 的 fallbackSlot 兜底里被误抽成「新一批」的订单，等于绕过
+        // acceptDelay。检测到新 id 时 onOrderMachineRefreshed 会顺带 invalidate 本缓存。
+        try {
+            OrderBridge.pollOrderRefresh(level, machine);
+        } catch (Throwable ignored) {
+            // 轮询异常时沿用旧缓存，下一轮再试
+        }
         Long last = readyCacheTick.get(key);
         List<Candidate> cached = readyCache.get(key);
         if (cached != null && last != null && now - last < READY_CACHE_INTERVAL) {
@@ -291,6 +321,8 @@ public class OrderFetchBridge {
 
         List<Candidate> list = new ArrayList<>();
         Item orderItem = OtcCompat.ORDER();
+        // 成品快照：同一轮里所有候选共用一次统计（每个候选各查一次会重复扫 33³ 个方块实体）
+        Map<String, Integer> available = null;
 
         // 一、打单机内订单（需过刷新延迟）
         if (OrderBridge.isPastAcceptDelay(level, machine) && orderItem != null
@@ -310,13 +342,12 @@ public class OrderFetchBridge {
                     if (delivery && !AutomationConfig.acceptDelivery) {
                         continue;
                     }
-                    // 打单机订单（外送 / 已付款）必须先有成品才搬上操作台：
-                    // 顾客已经付钱，不能把「半成品订单」摆到出餐台上等——成品来自预烹饪备货（进冰箱）
-                    // 与操作台/冰箱里已有的存货。缺的菜由挂单夹预烹饪线补齐，不靠这张单驱动。
-                    if (!OrderBridge.hasReadyFood(level, machine, nbt)) {
-                        continue;
+                    // 打单机（已付款 / 外送）单不再要求成品齐：有空操作台就搬台、占台等菜，
+                    // 与侍者接待到店顾客同一口径。成品齐只决定排序（能立即出餐的排前面）。
+                    if (available == null) {
+                        available = OrderBridge.availableFoodCounts(level, machine);
                     }
-                    boolean ready = true;
+                    boolean ready = OrderBridge.hasReadyFood(available, nbt);
                     String orderId = nbt.getString("OrderId");
                     long expiry = nbt.contains("ExpiryTick") ? nbt.getLong("ExpiryTick") : Long.MAX_VALUE;
                     list.add(new Candidate(false, slot, 0L, orderId, delivery,
@@ -345,8 +376,11 @@ public class OrderFetchBridge {
                     && !nbt.getBoolean(PlayerOrderManager.PLAYER_ORDER)) {
                 continue;
             }
-            // 夹单不再要求成品齐：有空台即可转台占台等菜；记录当前是否已齐，用于排序（已齐优先）
-            boolean ready = OrderBridge.hasReadyFood(level, machine, nbt);
+            // 夹单同样不卡成品：有空台即可转台占台等菜；记录当前是否已齐，用于排序（已齐优先）
+            if (available == null) {
+                available = OrderBridge.availableFoodCounts(level, machine);
+            }
+            boolean ready = OrderBridge.hasReadyFood(available, nbt);
             String orderId = nbt.getString("OrderId");
             long expiry = nbt.contains("ExpiryTick") ? nbt.getLong("ExpiryTick") : Long.MAX_VALUE;
             list.add(new Candidate(true, -1, clipPos.asLong(), orderId, delivery,
@@ -369,6 +403,12 @@ public class OrderFetchBridge {
             return 0;
         });
 
+        // 空表不缓存：机器刚刷新订单 / 夹刚被夹上单时，缓存一个空表只会让下一轮白白多等一个冷却周期。
+        if (list.isEmpty()) {
+            readyCache.remove(key);
+            readyCacheTick.remove(key);
+            return list;
+        }
         readyCache.put(key, list);
         readyCacheTick.put(key, now);
         return list;
@@ -406,9 +446,17 @@ public class OrderFetchBridge {
                 giveUp(level, maid, data, "打单机内订单已不存在");
                 return;
             }
-            data.putInt(F_STAGE, STAGE_TO_COUNTER);
+            // 取到单后按派单时定下的落点分流：空台 → 入台；台已满 → 先夹进挂单夹
+            boolean toClip = data.getBoolean(F_TO_CLIP);
+            data.putInt(F_STAGE, toClip ? STAGE_TO_CLIP : STAGE_TO_COUNTER);
             data.remove(F_WAIT_SINCE);
-            MaidUtils.moveToSide(maid, counter, MOVEMENT_SPEED);
+            MaidUtils.moveToSide(maid, toClip ? BlockPos.of(data.getLong(F_CLIP)) : counter, MOVEMENT_SPEED);
+            return;
+        }
+
+        // 阶段 1b（仅打单机单、台满时）：走到挂单夹，把订单夹进去
+        if (!fromClip && stage == STAGE_TO_CLIP) {
+            placeIntoClip(level, maid, data);
             return;
         }
 
@@ -467,13 +515,8 @@ public class OrderFetchBridge {
             return;
         }
 
-        // 放台前实时复核成品：打单机（已付款）单要求成品齐；挂单夹（到店）单有空台即放、占台等菜，不在此卡成品
-        if (!fromClip && !OrderBridge.hasReadyFood(level, machine, nbt)) {
-            if (waitOrGiveUp(level, maid, data, "成品备齐")) {
-                return;
-            }
-            return;
-        }
+        // 放台前不再复核成品：接单口径就是「有空台就接」，占台等菜由烹饪主链现做。
+        // （成品统计现在只用于候选排序，见 getOrComputeReady。）
 
         // 原子转移：先从源取出，再写入台槽 0，失败回滚
         ItemStack moving;
@@ -531,11 +574,8 @@ public class OrderFetchBridge {
             level.updateNeighbourForOutputSignal(counter, counterBe.getBlockState().getBlock());
         }
         maid.swing(InteractionHand.OFF_HAND);
-        boolean delivery = data.getBoolean(F_DELIVERY);
-        // 只有打单机来源的堂食单需要在这里生成顾客；挂单夹的 walk-in 顾客接待时已存在
-        if (!fromClip && !delivery) {
-            OrderBridge.spawnCustomerForOrder(level, machine, nbt);
-        }
+        // 顾客已在 takeOrderFromMachine（从打单机抽出订单）时生成，与 OTC 玩家接单同一时刻；
+        // 这里不再重复生成：台满先夹进挂单夹、之后夹→台的单也已经有顾客了。
         invalidate(level, machine);
         finish(level, maid, true);
     }
@@ -544,6 +584,11 @@ public class OrderFetchBridge {
     private static boolean takeOrderFromMachine(ServerLevel level, EntityMaid maid,
                                                 BlockPos machine, String orderId, CompoundTag data) {
         if (!(level.getBlockEntity(machine) instanceof OrderMachineBlockEntity mbe)) {
+            return false;
+        }
+        // 走到打单机后再次核对接单延迟：女仆寻路的这几秒里机器可能已经刷新出下一批订单，
+        // 此时旧 orderId 已经失效，绝不能抽走新一批的单（OTC 每批 clear 后按槽重填）。
+        if (!OrderBridge.isPastAcceptDelay(level, machine)) {
             return false;
         }
         IItemHandler machineInv = OrderBridge.getItemHandler(mbe);
@@ -571,7 +616,13 @@ public class OrderFetchBridge {
         if (extracted.isEmpty() && fallbackSlot >= 0 && fallbackSlot < machineInv.getSlots()) {
             ItemStack stack = machineInv.getStackInSlot(fallbackSlot);
             if (!stack.isEmpty() && (orderItem == null || stack.is(orderItem))) {
-                extracted = machineInv.extractItem(fallbackSlot, 1, false);
+                CompoundTag t = ItemStackUtils.getTag(stack);
+                String id = t != null ? t.getString("OrderId") : "";
+                // 兜底按槽位抽取必须核对订单号：OTC 每批 clear 后按槽重填，同一槽位可能
+                // 已经是新一批订单，盲抽等于绕过 acceptDelay 直接接刚刷新的单。
+                if (orderId == null || orderId.isEmpty() || orderId.equals(id)) {
+                    extracted = machineInv.extractItem(fallbackSlot, 1, false);
+                }
             }
         }
         if (extracted.isEmpty()) {
@@ -581,6 +632,10 @@ public class OrderFetchBridge {
         // 女仆直接走物品栏抽取不会触发 GUI 的 onTake；若不调用，同一批刷新的订单会被女仆连续接走，
         // 也可能出现女仆和玩家各接一张的超模情况。
         enrichAcceptedOrderNbt(level, machine, mbe, extracted);
+        // 对齐 OTC OrderMachineScreenHandler.OrderSlot#onTake：玩家从打单机取走订单的那一刻
+        // 就刷顾客（非外卖单）。女仆取单也必须在这一刻生成——台满时订单会先夹进挂单夹，
+        // 而夹→台分支为免 walk-in 单重复生成顾客不会再刷，等到入台才刷就会漏掉这批单。
+        OrderBridge.spawnCustomerForOrder(level, machine, ItemStackUtils.getTag(extracted));
         mbe.onOrderAccepted();
         invalidate(level, machine);
         IItemHandler maidInv = MaidUtils.getInventory(maid);
@@ -677,12 +732,17 @@ public class OrderFetchBridge {
             if (TaskManager.getInstance().hasMaidTask(maid.getUUID())) {
                 continue;
             }
+            // 烹饪由本体驱动：不写本模组的 occupied/taskTracker，也不登记 TaskManager 任务。
+            // 只看这些标记会把正在炒锅/烤箱/蒸笼前干活的女仆当成空闲，派单写入的 WALK_TARGET
+            // 还会顶掉本体烹饪导航（MaidExecuteCookStepTask 靠 TARGET_POS 续约）。
+            // 现场核对本体在制信号（TARGET_POS / EXECUTE_COOK_STEP / 导航等）：真在干活就跳过；
+            // 只有「标记忙碌但没有任何真实信号」的幽灵才清标记复用。includeTaskFlags=true
+            // 已覆盖 taskTracker，此处不必再单独判断。
+            if (MaidUtils.hasActualWorkSignal(maid, level, true)) {
+                continue;
+            }
             if (MaidUtils.isOccupied(maid)) {
-                if (!MaidUtils.hasTaskTracker(maid.getUUID())) {
-                    MaidUtils.setOccupied(maid, false);
-                } else {
-                    continue;
-                }
+                MaidUtils.setOccupied(maid, false);
             }
             if (!MaidUtils.canAcceptWorker(level, machine)) {
                 continue;
@@ -714,6 +774,59 @@ public class OrderFetchBridge {
             }
         }
         return false;
+    }
+
+    /**
+     * 阶段 1b：订单已在背包，走到挂单夹把它夹进去（台满时的暂存落点）。
+     *
+     * <p>夹被拆 / 已被别单占用时改找该机器另一口空夹；都找不到就在原地等待
+     * （{@link #WAIT_TIMEOUT_TICKS}）后放弃，订单按 {@link #giveUp} 的规则掉在女仆脚下，绝不吞单。</p>
+     */
+    private static void placeIntoClip(ServerLevel level, EntityMaid maid, CompoundTag data) {
+        BlockPos machine = BlockPos.of(data.getLong(F_MACHINE));
+        BlockPos clipPos = BlockPos.of(data.getLong(F_CLIP));
+        if (!(level.getBlockEntity(clipPos) instanceof OrderClipBlockEntity clipBe) || !clipBe.isEmpty()) {
+            BlockPos alt = findEmptyClip(level, machine);
+            if (alt != null) {
+                data.putLong(F_CLIP, alt.asLong());
+                data.remove(F_WAIT_SINCE);
+                MaidUtils.moveToSide(maid, alt, MOVEMENT_SPEED);
+                return;
+            }
+            waitOrGiveUp(level, maid, data, "空挂单夹");
+            return;
+        }
+        double d = maid.distanceToSqr(clipPos.getX() + 0.5, clipPos.getY(), clipPos.getZ() + 0.5);
+        if (d > CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
+            MaidUtils.moveToSide(maid, clipPos, MOVEMENT_SPEED);
+            return;
+        }
+        IItemHandler inv = MaidUtils.getInventory(maid);
+        String orderId = data.getString(F_ORDER_ID);
+        ItemStack moving = extractOrderFromInventory(inv, orderId);
+        if (moving.isEmpty()) {
+            finish(level, maid, true); // 玩家从背包取走接手
+            return;
+        }
+        if (clipBe.storeOne(moving)) {
+            level.playSound(null, clipPos, SoundEvents.ITEM_FRAME_ADD_ITEM, SoundSource.BLOCKS, 0.8f, 1.0f);
+            Diag.flow("fetch.to_clip:" + orderId,
+                    "取单入台: 操作台已满，订单 {} 先夹进挂单夹 {}", orderId, clipPos);
+        } else {
+            Block.popResource(level, clipPos, moving);
+        }
+        maid.swing(InteractionHand.OFF_HAND);
+        finish(level, maid, true);
+    }
+
+    /** 该机器归属范围内第一口空挂单夹；没有返回 null。 */
+    private static BlockPos findEmptyClip(ServerLevel level, BlockPos machine) {
+        for (BlockPos pos : TaskManager.getInstance().getCachedEmptyClips(level, machine)) {
+            if (level.getBlockEntity(pos) instanceof OrderClipBlockEntity be && be.isEmpty()) {
+                return pos.immutable();
+            }
+        }
+        return null;
     }
 
     /** 原地等待并重试；返回 true 表示已超时结束。 */
@@ -770,6 +883,7 @@ public class OrderFetchBridge {
         data.remove(F_DELIVERY);
         data.remove(F_START);
         data.remove(F_WAIT_SINCE);
+        data.remove(F_TO_CLIP);
         data.remove(F_LOCK);
         MaidUtils.resetMaidState(maid);
     }

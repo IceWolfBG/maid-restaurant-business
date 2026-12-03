@@ -5,7 +5,7 @@
   "itemGroup.maid_restaurant_business": "女仆餐厅：营业中",
   "tooltips.maid_restaurant_business.shift_hint": "按住 Shift 查看详情",
   "tooltips.maid_restaurant_business.jiuhu_station": "将打包好的外卖袋放入，酒狐会透过隙间代为配送，稍后收益自动到账。可容纳五份外卖。",
-  "tooltips.maid_restaurant_business.schedule_board": "设置店铺的自动化排班与各项阈值，右键打开配置界面。",
+  "tooltips.maid_restaurant_business.schedule_board": "在打单机 16 格内右键可绑定最近的打单机并打开配置界面；未被绑定的打单机不会自动化。",
   "tooltips.maid_restaurant_business.order_clip": "夹挂一份待做订单，厨师会在操作台空闲时取下制作；侍者接待的到店订单也会夹在这里。",
   "jade.maid_restaurant_business.order_requirements": "§7订单需求：",
   "maid_restaurant_business.subtitle.closing_bell": "下班铃声响起",

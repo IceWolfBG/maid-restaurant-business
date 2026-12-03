@@ -3,17 +3,14 @@ package com.icewolf.maidrestaurant.business.core;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.mastermarisa.maid_restaurant.api.ICookCapability;
 import com.mastermarisa.maid_restaurant.api.IMaidStorage;
-import com.mastermarisa.maid_restaurant.capability.CapabilityRegistry;
 import com.mastermarisa.maid_restaurant.core.plan.MaidSupplySource;
 import com.mastermarisa.maid_restaurant.core.plan.SupplyTarget;
-import com.mastermarisa.maid_restaurant.core.storage.StorageRegistry;
 import com.mastermarisa.maid_restaurant.core.world.MaidWorldView;
 import com.mastermarisa.maid_restaurant.data.zone.AbstractZone;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.util.LogThrottle;
-import com.mastermarisa.maid_restaurant.utils.ChefScheduler;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -172,7 +169,7 @@ public final class KitchenStock {
         /**
          * 该厨师此刻能凑到的材料数量：<b>他自己随身</b> + <b>他自己执照储存区</b>。
          *
-         * <p><b>口径直接复用本体</b> {@link MaidSupplySource}（{@code ChefScheduler.getStorageZone(maid)}
+         * <p><b>口径直接复用本体</b> {@link MaidSupplySource}（{@code MaidRestaurantCompat.storageZone(maid)}
          * 整块区域，按距离排序、带位置缓存）——这正是本体 {@code NodePlanner} 判定材料、
          * {@code MaidGatherMaterialTask} 实际取料用的同一个来源。用它而不是自己遍历容器，
          * 才能保证「我判定有料」= 「女仆真能取到料」。
@@ -249,7 +246,7 @@ public final class KitchenStock {
                         continue;
                     }
                     try {
-                        IMaidStorage storage = StorageRegistry.tryGetAt(level, pos);
+                        IMaidStorage storage = MaidRestaurantCompat.storageAt(level, pos);
                         if (storage != null) {
                             total += storage.count(level, pos, ingredient);
                         }
@@ -381,13 +378,13 @@ public final class KitchenStock {
             }
             if (!supplyOk) {
                 // 读不到本体供给源（升级改名 / 没划储存区）：退回自己盘出来的容器。
-                // 这里只能按「整个容器」扣——StorageRegistry 不提供逐槽视图。
+                // 这里只能按「整个容器」扣——存储接口不提供逐槽视图。
                 for (BlockPos pos : containers) {
                     if (excluded != null && excluded.contains(pos.asLong())) {
                         continue;
                     }
                     try {
-                        IMaidStorage storage = StorageRegistry.tryGetAt(level, pos);
+                        IMaidStorage storage = MaidRestaurantCompat.storageAt(level, pos);
                         if (storage != null) {
                             int avail = storage.count(level, pos, ingredient)
                                     - reservedAt(reservedByBucket, bucketOf(level, pos), ingredient);
@@ -881,6 +878,10 @@ public final class KitchenStock {
         }
 
         void addCook(ServerLevel level, EntityMaid maid) {
+            // 0.5.4a 把选区挪到执照上，本体只在「饰品装上」那一刻同步一次 ChefInformation；
+            // 玩家在装备期间重新选区，女仆缓存的区域不会变——盘点前先按执照校正一遍。
+            // 0.5.3 没有 ZoneStorage，这里内部直接返回，不会动旧存档。
+            MaidRestaurantCompat.syncZonesFromLicense(maid);
             addWorkZone(level, maid);
             addStorageZone(level, maid);
         }
@@ -889,7 +890,7 @@ public final class KitchenStock {
         void addWorkZone(ServerLevel level, EntityMaid maid) {
             AbstractZone zone;
             try {
-                zone = ChefScheduler.getWorkZone(maid);
+                zone = MaidRestaurantCompat.workZone(maid);
                 // 读到了就是读到了：null 是「没划工作区」这个明确结论，不是未知
                 workZoneKnown = true;
             } catch (Throwable t) {
@@ -910,7 +911,7 @@ public final class KitchenStock {
                 if (pos == null || level.getBlockState(pos).isAir()) {
                     continue;
                 }
-                for (ICookCapability capability : CapabilityRegistry.getAll()) {
+                for (ICookCapability capability : MaidRestaurantCompat.allCapabilities()) {
                     if (capability == null || capability.getID() == null) {
                         continue;
                     }
@@ -931,7 +932,7 @@ public final class KitchenStock {
         void addStorageZone(ServerLevel level, EntityMaid maid) {
             AbstractZone zone;
             try {
-                zone = ChefScheduler.getStorageZone(maid);
+                zone = MaidRestaurantCompat.storageZone(maid);
             } catch (Throwable t) {
                 return;
             }
@@ -948,7 +949,7 @@ public final class KitchenStock {
                     continue;
                 }
                 try {
-                    if (StorageRegistry.tryGetAt(level, pos) != null) {
+                    if (MaidRestaurantCompat.storageAt(level, pos) != null) {
                         containers.add(pos.immutable());
                     }
                 } catch (Throwable ignored) {

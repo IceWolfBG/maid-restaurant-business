@@ -858,7 +858,7 @@ public class TaskManager {
                     countersAndFridges.add(pos.immutable());
                 }
                 try {
-                    if (com.mastermarisa.maid_restaurant.core.storage.StorageRegistry.tryGetAt(level, pos) != null) {
+                    if (MaidRestaurantCompat.storageAt(level, pos) != null) {
                         containers.add(pos.immutable());
                     }
                 } catch (Exception ignore) {

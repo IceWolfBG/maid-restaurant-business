@@ -318,7 +318,10 @@ public class DeliveryBridge {
                         finishDelivery(maid, false);
                         return;
                     }
-                    data.putString(TAG_CUSTOMER_ID, CustomerCompat.getCustomerId(customer));
+                    // 记实体 UUID：跨顾客类型（普通顾客 / 车万女仆）都稳定，
+                    // 不像 getCustomerId() 那样只对 CustomerEntity 有效。
+                    // 旧存档里可能还是 OTC 的 customer.id，findCustomerById 两种都认。
+                    data.putString(TAG_CUSTOMER_ID, customer.getUUID().toString());
                     data.putInt(TAG_STAGE, STAGE_GO_TO_CUSTOMER);
                     BlockPos targetPos = findSafeDeliveryPos(level, customer.blockPosition());
                     maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(targetPos, MOVEMENT_SPEED, 1));

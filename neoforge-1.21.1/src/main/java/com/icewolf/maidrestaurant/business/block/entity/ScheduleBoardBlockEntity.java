@@ -1,6 +1,7 @@
 package com.icewolf.maidrestaurant.business.block.entity;
 
 import com.icewolf.maidrestaurant.business.core.ActivationCache;
+import com.icewolf.maidrestaurant.business.core.ProgressionManager;
 import com.icewolf.maidrestaurant.business.menu.ScheduleBoardMenu;
 import com.icewolf.maidrestaurant.business.registry.ModBlockEntities;
 import com.icewolf.maidrestaurant.business.registry.ModSounds;
@@ -32,6 +33,8 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
     public static final String TAG_MACHINE_Y = "BoundMachineY";
     public static final String TAG_MACHINE_Z = "BoundMachineZ";
     public static final String TAG_HAS_MACHINE = "HasBoundMachine";
+    /** 绑定打单机的等级，服务端刷新后同步给客户端排班表界面用；未绑定时恒为 0。 */
+    public static final String TAG_BOUND_MACHINE_LEVEL = "BoundMachineLevel";
     
     // 自动化配置
     public static final String TAG_AUTO_ENABLED = "AutoEnabled";
@@ -67,6 +70,8 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
     private boolean hasBoundMachine = false;
     @Nullable
     private BlockPos boundMachinePos = null;
+    /** 只供 GUI 显示解锁状态；权威值在打单机里，这里由服务端定期同步。 */
+    private int boundMachineLevel = 0;
     
     // 自动化开关配置（默认全部开启）
     private boolean autoEnabled = true;
@@ -112,10 +117,32 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
         return this.boundMachinePos;
     }
 
+    /** 给 GUI 用的等级；服务端由打单机刷新，未绑定或未同步到时按 0 级算。 */
+    public int getBoundMachineLevel() {
+        return this.boundMachineLevel;
+    }
+
+    /** 从打单机读当前等级并同步给客户端；只在服务端调用，级别没变就不发包。 */
+    private void refreshBoundMachineLevel() {
+        if (this.level == null || this.level.isClientSide) {
+            return;
+        }
+        int level = 0;
+        if (this.hasBoundMachine && this.boundMachinePos != null
+                && this.level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+            level = ProgressionManager.getRestaurantLevel(serverLevel, this.boundMachinePos);
+        }
+        if (level != this.boundMachineLevel) {
+            this.boundMachineLevel = level;
+            this.syncToClient();
+        }
+    }
+
     public void bindMachine(BlockPos machinePos) {
         this.boundMachinePos = machinePos;
         this.hasBoundMachine = true;
         this.setChanged();
+        this.refreshBoundMachineLevel();
         // 如果已启用自动化，立即激活打单机
         if (this.autoEnabled && this.level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
             ActivationCache.activate(serverLevel, machinePos);
@@ -368,7 +395,10 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
             // 每100tick（5秒）检查一次，日出/日落检测不需要秒级精度
             if (gameTime - board.lastCheckTick < 100) return;
             board.lastCheckTick = gameTime;
-            
+
+            // 等级只影响 GUI 显示（业务逻辑仍由 ProgressionManager 实时读打单机），不参与营业时间判定
+            board.refreshBoundMachineLevel();
+
             // 全天模式或未绑定打单机时，完全不干预，直接返回
             if (board.workSchedule == SCHEDULE_ALL || !board.hasBoundMachine) {
                 return;
@@ -415,6 +445,7 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
             // 每次都喊一句「自动化已启动」是噪音；状态变化由总开关与拆除路径负责播报。
             // (不播报)
         }
+        this.refreshBoundMachineLevel();
     }
 
     // ========== 配方管理 ==========
@@ -469,6 +500,8 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
 
             @Nullable
             public AbstractContainerMenu createMenu(int id, Inventory inventory, Player player) {
+                // 打开界面时立刻取一次等级，避免刚升级还要等 5 秒轮询才显示解锁状态
+                ScheduleBoardBlockEntity.this.refreshBoundMachineLevel();
                 return new ScheduleBoardMenu(id, inventory, ScheduleBoardBlockEntity.this);
             }
         };
@@ -479,6 +512,10 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
         this.hasBoundMachine = tag.getBoolean(TAG_HAS_MACHINE);
         if (this.hasBoundMachine) {
             this.boundMachinePos = new BlockPos(tag.getInt(TAG_MACHINE_X), tag.getInt(TAG_MACHINE_Y), tag.getInt(TAG_MACHINE_Z));
+            this.boundMachineLevel = tag.getInt(TAG_BOUND_MACHINE_LEVEL);
+        } else {
+            this.boundMachinePos = null;
+            this.boundMachineLevel = 0;
         }
         this.autoEnabled = tag.contains(TAG_AUTO_ENABLED) ? tag.getBoolean(TAG_AUTO_ENABLED) : true;
         this.autoDelivery = tag.contains(TAG_AUTO_DELIVERY) ? tag.getBoolean(TAG_AUTO_DELIVERY) : true;
@@ -532,6 +569,7 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
             tag.putInt(TAG_MACHINE_X, this.boundMachinePos.getX());
             tag.putInt(TAG_MACHINE_Y, this.boundMachinePos.getY());
             tag.putInt(TAG_MACHINE_Z, this.boundMachinePos.getZ());
+            tag.putInt(TAG_BOUND_MACHINE_LEVEL, this.boundMachineLevel);
         }
         tag.putBoolean(TAG_AUTO_ENABLED, this.autoEnabled);
         tag.putBoolean(TAG_AUTO_DELIVERY, this.autoDelivery);

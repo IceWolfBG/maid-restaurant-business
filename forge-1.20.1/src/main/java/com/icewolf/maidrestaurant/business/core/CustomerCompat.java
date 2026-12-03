@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class CustomerCompat {
 
     private static final String TAG_NPC = "otc_npc";
+    private static final String TAG_WALKIN = "otc_walkin";
     private static final String TAG_ORDER_PREFIX = "otc_order:";
     private static final String TAG_TOUHOU_COMPLETION_ORDER_PREFIX = "otc_touhou_completion_order:";
 
@@ -167,52 +168,133 @@ public class CustomerCompat {
     }
 
     /**
-     * 查找指定订单ID的顾客
-     * 使用 LivingEntity.class，兼容 CustomerEntity 和车万女仆
+     * 该实体是不是 OTC 管理的顾客。
+     *
+     * <p>只认 OTC 自己打的标签（{@code otc_npc} 普通/车万女仆顾客、{@code otc_walkin} 走进来的顾客），
+     * 与 OTC 内部 {@code OrderNpcManager} 的筛选口径一致。
+     */
+    public static boolean isOtcCustomer(Entity entity) {
+        return hasCommandTag(entity, TAG_NPC) || hasCommandTag(entity, TAG_WALKIN);
+    }
+
+    /** 同一订单/顾客只告警一次；集合超过 512 条就整体清掉，避免长期运行无限增长。 */
+    private static boolean shouldWarnMissing(String key) {
+        if (WARNED_MISSING_BY_ORDER.size() > 512) {
+            WARNED_MISSING_BY_ORDER.clear();
+        }
+        return WARNED_MISSING_BY_ORDER.add(key);
+    }
+
+    /** 诊断用：把范围内所有 OTC 顾客的名字、是否坐着、标签列出来（最多 5 个）。 */
+    private static String describeNearbyNpcs(Level level, BlockPos center, double range) {
+        try {
+            List<LivingEntity> npcs = level.getEntitiesOfClass(LivingEntity.class,
+                    new AABB(center).inflate(range), c -> c.isAlive() && isOtcCustomer(c));
+            if (npcs.isEmpty()) return "无";
+            StringBuilder sb = new StringBuilder();
+            int shown = 0;
+            for (LivingEntity c : npcs) {
+                if (shown >= 5) {
+                    sb.append(" …共").append(npcs.size()).append("个");
+                    break;
+                }
+                if (shown > 0) sb.append(' ');
+                sb.append('[').append(c.getName().getString())
+                        .append(" chair=").append(isChairCustomer(c))
+                        .append(" tags=").append(c.getTags()).append(']');
+                shown++;
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "读取失败:" + t;
+        }
+    }
+
+    /**
+     * 查找指定订单ID的顾客。
+     *
+     * <p><b>判定口径必须与 OTC 官方 {@code OrderNpcManager.isNpcForOrder} 一致：只看订单标签
+     * （实体本体 / 坐骑 / 乘客上的 {@code otc_order:<id>}），不要求顾客正坐着。</b>
+     *
+     * <p>历史坑（0.3.2 之前"配送时找不到顾客"）：旧实现多加了 {@code isChairCustomer(c)} 过滤。
+     * 普通顾客 {@code CustomerEntity#isChairCustomer()} 是 {@code getVehicle() instanceof SeatEntity}，
+     * 而车万女仆顾客的坐姿是 {@code setInSittingPose}——OTC 会让她吃东西时下座
+     * （{@code standMaidOnChairForEating}），也可能压根没骑 SeatEntity。这时 vehicle 为 null，
+     * 我们判定"没有顾客"，但 OTC 侧订单、餐盘、顾客全都在，于是表现为
+     * "能自动接单、能做菜，女仆端着盘子走到一半说找不到顾客"。
+     *
+     * <p>椅子顾客仍然优先返回（同一订单理论上只有一个，这里只是防御）。
      */
     public static LivingEntity findCustomerByOrderId(Level level, BlockPos center, String orderId, double range) {
         if (level == null || center == null || orderId == null || orderId.isEmpty()) return null;
         AABB area = new AABB(center).inflate(range);
 
         List<LivingEntity> customers = level.getEntitiesOfClass(LivingEntity.class, area,
-            c -> c.isAlive() && isChairCustomer(c) && hasOrderTag(c, orderId));
+            c -> c.isAlive() && hasOrderTag(c, orderId));
         if (customers.isEmpty()) {
-            // 修复：没有找到匹配订单的顾客时，返回null而不是第一个顾客
-            // 避免把订单A的餐错误地配送给顾客B
-            // 日志节流：同一订单只在第一次未找到时 WARN（顾客离开后送餐会持续找不到，属正常分支，不刷屏）
-            if (WARNED_MISSING_BY_ORDER.add(orderId)) {
-                Diag.flow("customercompat:195", "findCustomerByOrderId: 未找到匹配订单 {} 的顾客", orderId);
+            // 没有找到匹配订单的顾客时返回 null，绝不能回退为"任意一个顾客"，
+            // 否则会把订单 A 的餐错误配送给顾客 B 并错误结算。
+            if (shouldWarnMissing(orderId)) {
+                // "顾客吃完离场后女仆才端到"属正常分支，所以 1 分钟最多一条 WARN；
+                // 但必须是 WARN —— 之前用 flow，默认静默等于零线索。
+                Diag.warnEvery("customer.missing_order", 1200L,
+                        "[找不到顾客] 订单 {} 在 {} 周围{}格内没有匹配顾客；附近 otc 顾客: {}",
+                        orderId, center, (int) range, describeNearbyNpcs(level, center, range));
             }
             return null;
         }
         // 找到了，清除该订单的未找到标记
         WARNED_MISSING_BY_ORDER.remove(orderId);
+        for (LivingEntity c : customers) {
+            if (isChairCustomer(c)) return c;
+        }
         return customers.get(0);
     }
 
     /**
-     * 查找指定顾客ID的顾客
+     * 查找指定顾客的顾客。
+     *
+     * <p>{@code customerId} 优先按<b>实体 UUID</b> 匹配（送餐发起时写入的就是它，跨顾客类型都稳定），
+     * 再退回按 OTC 的 {@code getCustomerId()} 匹配（兼容旧版本写在存档里的 id）。
+     * 候选集同样放宽到"所有活着的 OTC 顾客"，不再要求坐着——原因见
+     * {@link #findCustomerByOrderId}。
      */
     public static LivingEntity findCustomerById(Level level, BlockPos center, String customerId, double range) {
         if (level == null || center == null) return null;
         AABB area = new AABB(center).inflate(range);
-        List<LivingEntity> customers = level.getEntitiesOfClass(LivingEntity.class, area,
-            c -> c.isAlive() && isChairCustomer(c));
+        // 候选集不做任何标签/姿态过滤：UUID 是唯一身份，按它找绝不会认错人。
+        List<LivingEntity> all = level.getEntitiesOfClass(LivingEntity.class, area, LivingEntity::isAlive);
         if (customerId != null && !customerId.isEmpty()) {
-            for (LivingEntity c : customers) {
-                if (customerId.equals(getCustomerId(c))) {
+            for (LivingEntity c : all) {
+                if (customerId.equals(c.getUUID().toString())) {
                     return c;
                 }
             }
-            // 修复：没有找到匹配ID的顾客时，返回null而不是第一个顾客
-            if (WARNED_MISSING_BY_ORDER.add(customerId)) {
-                Diag.flow("customercompat:220", "findCustomerById: 未找到匹配ID {} 的顾客", customerId);
+            // 兼容旧存档：那时写的是 OTC 的 customer.id，只有 OTC 顾客才认得出
+            LivingEntity fallback = null;
+            for (LivingEntity c : all) {
+                if (!isOtcCustomer(c)) continue;
+                if (customerId.equals(getCustomerId(c))) {
+                    if (isChairCustomer(c)) return c;
+                    if (fallback == null) fallback = c;
+                }
+            }
+            if (fallback != null) return fallback;
+            // 没有找到匹配ID的顾客时返回 null，不回退为第一个顾客，避免送错人
+            if (shouldWarnMissing(customerId)) {
+                Diag.warnEvery("customer.missing_id", 1200L,
+                        "[找不到顾客] 顾客 {} 在 {} 周围{}格内没有匹配实体；附近 otc 顾客: {}",
+                        customerId, center, (int) range, describeNearbyNpcs(level, center, range));
             }
             return null;
         }
-        if (customers.isEmpty()) {
-            return null;
+        for (LivingEntity c : all) {
+            if (isOtcCustomer(c) && isChairCustomer(c)) return c;
         }
-        return customers.get(0);
+        for (LivingEntity c : all) {
+            if (isOtcCustomer(c)) return c;
+        }
+        return null;
     }
 }
+

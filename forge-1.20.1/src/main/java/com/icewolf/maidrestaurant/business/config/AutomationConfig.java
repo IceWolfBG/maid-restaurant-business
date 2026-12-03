@@ -20,7 +20,6 @@ public class AutomationConfig {
     public static final ForgeConfigSpec.BooleanValue WAITER_DELIVER;
     public static final ForgeConfigSpec.BooleanValue AUTO_WASH;
     public static final ForgeConfigSpec.BooleanValue AUTO_PRE_COOKING;
-    public static final ForgeConfigSpec.BooleanValue KEEP_MACHINE_OPEN;
 
     public static boolean autoAccept;
     public static boolean acceptDelivery;
@@ -28,36 +27,29 @@ public class AutomationConfig {
     public static boolean waiterDeliver;
     public static boolean autoWash;
     public static boolean autoPreCooking;
-    public static boolean keepMachineOpen;
 
     static {
         BUILDER.push("automation");
         AUTO_ACCEPT = BUILDER
-                .comment("自动接单开关（打单机旁有订单菜单展示框时生效；含到店顾客接待与打单机订单自动入台）")
+                .comment("自动接单总开关（默认开）：到店顾客接待、打单机订单自动入台、烹饪派单、点单铃都受它控制。排班表上还有一个单独的「自动接单」开关（打单机 3 级解锁），两处都为开才生效。")
                 .define("autoAccept", true);
         ACCEPT_DELIVERY = BUILDER
-                .comment("是否接外卖（配送）订单")
+                .comment("是否接外卖（配送）订单（默认关）。关闭时只接堂食订单。")
                 .define("acceptDelivery", false);
         AUTO_PACK = BUILDER
-                .comment("自动装盘/打包开关")
+                .comment("自动装盘/打包总开关（默认开）：侍者把台上的菜装盘、把外卖袋打包。排班表上还有单独的「装盘」开关。")
                 .define("autoPack", true);
         WAITER_DELIVER = BUILDER
-                .comment("侍者女仆自动送餐给顾客")
+                .comment("侍者女仆自动送餐（默认开）：堂食餐盘送到对应顾客、外卖袋送进酒狐速递站、玩家订单包裹送到送餐点。排班表上还有单独的「配送」开关。")
                 .define("waiterDeliver", true);
         AUTO_WASH = BUILDER
-                .comment("侍者女仆自动收脏盘子并洗碗")
+                .comment("自动收盘/洗碗/补货总开关（默认开）：收走脏盘、用洗碗机洗净放回盘子架、给货架补点单纸。排班表上还有「收盘」「洗碗」两个开关。")
                 .define("autoWash", true);
         AUTO_PRE_COOKING = BUILDER
                 .comment(
-                        "自动预烹饪：厨师提前烹饪挂单夹里订单所需的食物（订单尚未放入操作台时也会先做，成品优先存入冰箱）。",
-                        "需打单机达到自动预烹饪对应的等级才会生效。")
+                        "自动预烹饪（默认开）：厨师提前烹饪挂单夹里的预约单，成品直接进冰箱；订单还没放进操作台也会先做。",
+                        "需排班表开启「预烹饪」且打单机 4 级解锁，并要求打单机 24 格内至少有一台冰箱。")
                 .define("autoPreCooking", true);
-        KEEP_MACHINE_OPEN = BUILDER
-                .comment(
-                        "维持营业：检测到本店打单机被关掉（OTC 的营业开关）时自动帮你重新开启。",
-                        "关掉后打单机不生成顾客订单，主厨就没有活可派——这是「主厨完全不工作」最常见的原因。",
-                        "想真正停业请把排班表切成「歇业」，或把本项关掉后手动操作打单机。")
-                .define("keepMachineOpen", true);
         BUILDER.pop();
         SPEC = BUILDER.build();
 
@@ -67,7 +59,6 @@ public class AutomationConfig {
         waiterDeliver = true;
         autoWash = true;
         autoPreCooking = true;
-        keepMachineOpen = true;
     }
 
     @SubscribeEvent
@@ -79,7 +70,6 @@ public class AutomationConfig {
             waiterDeliver = WAITER_DELIVER.get();
             autoWash = AUTO_WASH.get();
             autoPreCooking = AUTO_PRE_COOKING.get();
-            keepMachineOpen = KEEP_MACHINE_OPEN.get();
         }
     }
 }

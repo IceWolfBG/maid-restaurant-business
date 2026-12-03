@@ -78,10 +78,11 @@ public class WalkInGreetBridge {
     private static final int RANGE_H = 24;
     private static final int RANGE_V = 8;
 
-    // 到达操作台后暂时没有空夹 / 操作台时的等待上限（10s）
-    private static final long WAIT_TIMEOUT_TICKS = 200L;
-    // 整个接待任务的总时长保底（30s），超时放弃，订单留在女仆背包
-    private static final long TOTAL_TIMEOUT_TICKS = 600L;
+    // 到达操作台后暂时没有空夹 / 操作台时的等待上限（15s）
+    private static final long WAIT_TIMEOUT_TICKS = 300L;
+    // 整个接待任务的总时长保底（60s）：两段路（女仆→顾客→操作台）共用，
+    // 24 格半径的大餐厅里 30s 会在正常走位时就被判超时
+    private static final long TOTAL_TIMEOUT_TICKS = 1200L;
 
     // 落单结果
     private static final int PLACE_ON_COUNTER = 0; // 已直接放上操作台槽0
@@ -282,7 +283,12 @@ public class WalkInGreetBridge {
 
         String taskId = TaskManager.getInstance().createTask(TaskManager.TYPE_GREET, best.npc.blockPosition(), best.machine);
         if (taskId == null) {
-            // 失败退避/无任务：回滚接待状态，不启动行走与气泡，避免失败紧循环
+            // 失败退避/无任务：完整回滚接待状态（含顾客身上的认领标记），不启动行走与气泡，避免失败紧循环。
+            // 只清一半会让这位女仆永久带着 TAG_NPC 被当成“在途接待”，顾客那边也被永久跳过。
+            best.npc.removeTag(CLAIMED_TAG);
+            data.remove(TAG_NPC);
+            data.remove(TAG_MACHINE);
+            data.remove(TAG_CLIP);
             data.remove(TAG_COUNTER);
             data.remove(TAG_STAGE);
             data.remove(TAG_START);
@@ -647,6 +653,10 @@ public class WalkInGreetBridge {
 
     private static void finishGreet(ServerLevel level, EntityMaid maid, boolean success) {
         CompoundTag data = maid.getPersistentData();
+        // 认领标记必须在这里统一摘掉：总时长超时 / 等待超时 / 顾客消失都从这条路径退出，
+        // 漏摘会让该顾客在整个生命周期里被 findWalkInNpcs 永久跳过（表现为“顾客坐着没人招呼”）。
+        // 必须先摘标记再清 TAG_NPC，否则就查不到顾客实体了。
+        releaseClaimed(level, data);
         // 订单始终留在女仆背包（成功时已夹入挂单夹、从背包取出；失败时保留，玩家可取），这里不处理物品
         if (success) {
             TaskManager.getInstance().completeTask(maid.getUUID());
@@ -662,6 +672,17 @@ public class WalkInGreetBridge {
         data.remove(TAG_WAIT_SINCE);
         data.remove(TAG_START);
         MaidUtils.resetMaidState(maid);
+    }
+
+    /** 摘掉顾客身上的「已被侍者认领」标记；顾客已不存在时什么也不做（幂等）。 */
+    private static void releaseClaimed(ServerLevel level, CompoundTag data) {
+        if (level == null || !data.contains(TAG_NPC)) {
+            return;
+        }
+        Entity npc = level.getEntity(data.getUUID(TAG_NPC));
+        if (npc instanceof LivingEntity living) {
+            living.removeTag(CLAIMED_TAG);
+        }
     }
 
     /** 女仆随身背包是否至少有一个空槽。 */

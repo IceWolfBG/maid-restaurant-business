@@ -16,19 +16,19 @@ public class GameplayConfig {
 
     public static final ForgeConfigSpec.BooleanValue LEVEL_BASED_PROGRESSION;
     public static final ForgeConfigSpec.EnumValue<PriorityMode> PRIORITY_MODE;
-    public static final ForgeConfigSpec.IntValue MAX_PENDING_ORDERS;
     public static final ForgeConfigSpec.IntValue ACCEPT_DELAY;
     public static final ForgeConfigSpec.IntValue MIN_PLATES_TO_WASH;
     public static final ForgeConfigSpec.DoubleValue FAVORABILITY_BONUS;
     public static final ForgeConfigSpec.IntValue BUBBLE_COOLDOWN;
+    public static final ForgeConfigSpec.IntValue RECIPE_MAX_DEPTH;
 
     public static boolean levelBasedProgression;
     public static PriorityMode priorityMode;
-    public static int maxPendingOrders;
     public static int acceptDelay;
     public static int minPlatesToWash;
     public static double favorabilityBonus;
     public static int bubbleCooldown;
+    public static int recipeMaxDepth;
 
     static {
         BUILDER.push("gameplay");
@@ -36,35 +36,36 @@ public class GameplayConfig {
                 .comment("是否按打单机等级解锁自动化功能（false=全部功能直接开启）")
                 .define("levelBasedProgression", true);
         PRIORITY_MODE = BUILDER
-                .comment("订单优先级：PRESTIGE=报酬优先, FIFO=先到先得")
+                .comment("订单优先级：PRESTIGE=报酬优先（先接钱多的单），FIFO=先到先得")
                 .defineEnum("priorityMode", PriorityMode.PRESTIGE);
-        MAX_PENDING_ORDERS = BUILDER
-                .comment("最大同时处理订单数")
-                .defineInRange("maxPendingOrders", 3, 1, 10);
         ACCEPT_DELAY = BUILDER
-                .comment("自动接单延迟（tick，20tick=1秒，默认200=10秒）")
+                .comment("自动接单延迟（tick，20tick=1秒，默认200=10秒）：打单机刷出新订单后等这么久才搬上操作台，避免玩家刚挂单就被拿走；0=立刻接。")
                 .defineInRange("acceptDelay", 200, 0, 1200);
         MIN_PLATES_TO_WASH = BUILDER
                 .comment(
-                        "自动洗碗的兜底阈值（1-10，默认10）：只在排班表没有设置阈值（≤0）时使用。",
-                        "排班表设了阈值就以排班表为准，本项不会再把它压回上限。")
+                        "洗碗阈值全局值（1-10，默认10）：所有店实际生效的阈值 = min(本值, 排班表设定值)。",
+                        "也就是本值是上限——排班表可以让女仆洗得更勤快（调低阈值），但压不低本值；调小本值则全店更早开始洗。",
+                        "默认 10 相当于完全交给排班表决定。该值同时兼作 OTC 包装货架补货的缺额阈值（同一个口径，不是两个数）。")
                 .defineInRange("minPlatesToWash", 10, 1, 10);
         FAVORABILITY_BONUS = BUILDER
-                .comment("女仆好感度每级的收益加成比例（0-1.0，默认0.1=10%，0级无加成，1级+10%，2级+20%，3级+30%）")
+                .comment("好感度小费倍率（0-1.0，默认0.1）：堂食送餐交付时，女仆好感等级 1/2/3 分别有 15%/20%/30% 概率触发小费，小费 = 订单报酬 × 好感等级 × 本值（上限为报酬的 300%）；0 = 关闭小费。")
                 .defineInRange("favorabilityBonus", 0.1, 0.0, 1.0);
         BUBBLE_COOLDOWN = BUILDER
                 .comment("女仆对话气泡冷却时间（tick，20tick=1秒，默认200=10秒，0=无冷却）")
                 .defineInRange("bubbleCooldown", 200, 0, 1200);
+        RECIPE_MAX_DEPTH = BUILDER
+                .comment("配方展开最大深度（1-10，默认6）：从成品的直接原料算第1层，层数越多越能吃掉排班表里的烹饪指南。")
+                .defineInRange("recipeMaxDepth", 6, 1, 10);
         BUILDER.pop();
         SPEC = BUILDER.build();
 
         levelBasedProgression = true;
         priorityMode = PriorityMode.PRESTIGE;
-        maxPendingOrders = 3;
         acceptDelay = 200;
         minPlatesToWash = 10;
         favorabilityBonus = 0.1;
         bubbleCooldown = 200;
+        recipeMaxDepth = 6;
     }
 
     @SubscribeEvent
@@ -72,17 +73,22 @@ public class GameplayConfig {
         if (event.getConfig().getSpec() == SPEC) {
             levelBasedProgression = LEVEL_BASED_PROGRESSION.get();
             priorityMode = PRIORITY_MODE.get();
-            maxPendingOrders = MAX_PENDING_ORDERS.get();
             acceptDelay = ACCEPT_DELAY.get();
             minPlatesToWash = MIN_PLATES_TO_WASH.get();
             favorabilityBonus = FAVORABILITY_BONUS.get();
             bubbleCooldown = BUBBLE_COOLDOWN.get();
+            recipeMaxDepth = RECIPE_MAX_DEPTH.get();
         }
     }
 
     /** 获取气泡冷却时间。 */
     public static long getBubbleCooldown() {
         return bubbleCooldown;
+    }
+
+    /** 配方展开的最大层数，从成品的直接原料算第 1 层。 */
+    public static int getRecipeMaxDepth() {
+        return Math.max(1, Math.min(10, recipeMaxDepth));
     }
 
     public enum PriorityMode {

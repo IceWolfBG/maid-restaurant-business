@@ -233,8 +233,6 @@ public final class CookingDispatcher {
     /** 缓存 OTC 打单机的 active 字段（它决定 OTC 本身会不会生成顾客订单）。 */
     private static java.lang.reflect.Field ACTIVE_FIELD;
     private static boolean ACTIVE_FIELD_RESOLVED;
-    /** 缓存 OTC 打单机的无参私有方法（refreshOrders / syncToClients），value 为 null 表示解析失败。 */
-    private static final Map<String, java.lang.reflect.Method> MACHINE_METHODS = new HashMap<String, java.lang.reflect.Method>();
     /** 本体请求池条目上的私有 owner 字段（用于「定向派给某位厨师」）；null = 解析失败，退回 FIFO。 */
     private static java.lang.reflect.Field ENTRY_OWNER_FIELD;
     private static boolean ENTRY_OWNER_RESOLVED;
@@ -273,9 +271,6 @@ public final class CookingDispatcher {
             pass.buildPendingIndex();
             for (BlockPos machine : ActivationCache.getActivatedMachines(level)) {
                 try {
-                    // 打单机不营业就不会生成顾客订单，先保活（可用 automation.keepMachineOpen 关掉）
-                    ensureMachineOpen(level, machine);
-
                     // ① 营业中的顾客订单：只认「操作台槽 0 里的订单」
                     if (AutomationConfig.autoAccept
                             && MaidUtils.isScheduleBoardEnabled(level, machine, MaidUtils.SCHED_AUTO_COOKING)
@@ -293,27 +288,6 @@ public final class CookingDispatcher {
             pass.syncServingZones();
         } catch (Throwable t) {
             MaidRestaurantBusiness.LOGGER.error("[烹饪派发] tick 异常", t);
-        }
-    }
-
-    // ==================== 打单机营业保活 ====================
-
-    /**
-     * OTC 的 {@code active} 是它自己的营业开关：关着时 {@code tick()} 直接 return，
-     * 既不刷新顾客订单也不生成到店顾客。本店已经启用自动化时把它拉回营业状态，
-     * 否则整条链路会「静默停摆」——表现为主厨完全没活干、日志一行没有。
-     */
-    private static void ensureMachineOpen(ServerLevel level, BlockPos machine) {
-        BlockEntity be = level.getBlockEntity(machine);
-        if (!(be instanceof OrderMachineBlockEntity)) {
-            return;
-        }
-        if (isMachineActive(be) || !AutomationConfig.keepMachineOpen) {
-            return;
-        }
-        if (activateMachine(level, machine, be)) {
-            verdict(level, machine, "打单机原本停业，已代为开启营业（否则不会生成顾客订单）");
-            Diag.debug("[烹饪派发] 打单机 {} 处于停业状态，已按 automation.keepMachineOpen 代为开启", machine);
         }
     }
 
@@ -1476,6 +1450,17 @@ public final class CookingDispatcher {
         }
 
         /**
+         * 气泡里的物品名沿用本体报缺时的格式：{@code ItemStack.getDisplayName()} 自带 COMMON 稀有度
+         * 的白色样式，直接传进 {@code Component.translatable} 会在车万白底 TYPE_2 气泡上变成白字；
+         * 本体 {@code MaidApproachWorkBlockTask} / {@code MaidGatherMaterialTask} 都是先
+         * {@code copy().withStyle(GRAY)} 再当参数传，这里照做，保持与本体的气泡完全一致。
+         */
+        private static Component bubbleName(Component name) {
+            return (name == null ? Component.literal("?") : name)
+                    .copy().withStyle(net.minecraft.ChatFormatting.GRAY);
+        }
+
+        /**
          * 没有任何配方时替厨师喊一声（本体 {@code Resolution.Reason.NO_RECIPE} 只在 GUI tooltip 里体现，
          * 气泡这里补上，免得「不派单 + 不提示」变成黑箱）。
          */
@@ -1485,7 +1470,7 @@ public final class CookingDispatcher {
             }
             lastSkipReason = "没有可用配方";
             bubble(maid, itemId, Component.translatable("message.business.cook.no_recipe",
-                    new ItemStack(item).getDisplayName()));
+                    bubbleName(new ItemStack(item).getDisplayName())));
         }
 
         /**
@@ -1517,13 +1502,13 @@ public final class CookingDispatcher {
                 Component tool = icon == null || icon.isEmpty()
                         ? Component.literal(plan.capability.getID() == null ? "?" : plan.capability.getID().toString())
                         : icon.getDisplayName();
-                text = Component.translatable("message.maid_restaurant.no_free_block", tool);
+                text = Component.translatable("message.maid_restaurant.no_free_block", bubbleName(tool));
                 lastSkipReason = (noWorkZone ? "缺厨具（没划工作区）：" : "缺厨具：") + tool.getString();
             } else if (!plan.missing.isEmpty()) {
                 CookingTreeBuilder.Missing first = plan.missing.get(0);
                 lastSkipReason = "缺少 " + first.displayName().getString()
                         + "（需" + first.need + "/有" + first.have + "）";
-                text = Component.translatable("message.maid_restaurant.missing_item", first.displayName());
+                text = Component.translatable("message.maid_restaurant.missing_item", bubbleName(first.displayName()));
             }
             if (text == null) {
                 return;
@@ -1724,7 +1709,10 @@ public final class CookingDispatcher {
             UUID owner = (dish.cook != null && dish.bind) ? dish.cook.getUUID() : null;
             try {
                 CookingRequest request = new CookingRequest(dish.plan.node);
-                b.enqueue(key.uuid(), request);
+                // 0.5.4a 的 enqueue 多了一个 createdAt 参数，走兼容层
+                if (!MaidRestaurantCompat.enqueueCooking(this.level, key.uuid(), request)) {
+                    return null;
+                }
                 boolean bound = owner != null && bindOwner(machine, request.id, owner);
                 ledger.put(new CookingLedger.Rec(request.id, dim, machine.asLong(), source.asLong(),
                         landing == null ? 0L : landing.asLong(), dish.itemId, reqCount, now, expiry,
@@ -2148,47 +2136,6 @@ public final class CookingDispatcher {
             return !resolveActiveField(be) || ACTIVE_FIELD.getBoolean(be);
         } catch (Throwable t) {
             return true;
-        }
-    }
-
-    /** 反射写 active=true 并刷新订单；成功返回 true。 */
-    private static boolean activateMachine(ServerLevel level, BlockPos pos, BlockEntity be) {
-        try {
-            if (!resolveActiveField(be)) {
-                return false;
-            }
-            ACTIVE_FIELD.setBoolean(be, true);
-            be.setChanged();
-            level.sendBlockUpdated(pos, be.getBlockState(), be.getBlockState(), 3);
-            // OTC 的订单只在 active 的 tick 里按 progress 定时刷新，刚开启时槽是空的；
-            // 主动刷一次，玩家不用再干等 orderMachineRefreshSeconds。
-            callMachineMethod(be, "syncToClients");
-            callMachineMethod(be, "refreshOrders");
-            return true;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    /** 反射调 OTC 打单机的无参私有方法（refreshOrders / syncToClients），失败静默。 */
-    private static void callMachineMethod(BlockEntity be, String name) {
-        try {
-            java.lang.reflect.Method method = MACHINE_METHODS.get(name);
-            if (method == null && !MACHINE_METHODS.containsKey(name)) {
-                try {
-                    java.lang.reflect.Method found = be.getClass().getDeclaredMethod(name);
-                    found.setAccessible(true);
-                    method = found;
-                } catch (Throwable ignored) {
-                    method = null;
-                }
-                MACHINE_METHODS.put(name, method);
-            }
-            if (method != null) {
-                method.invoke(be);
-            }
-        } catch (Throwable ignored) {
-            // 反射失败时退化为「等 OTC 自己刷新」，不影响主流程
         }
     }
 

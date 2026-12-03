@@ -52,7 +52,6 @@ public class CommandHandler {
                     fileContent = updateConfigValue(fileContent, "waiterDeliver", String.valueOf(AutomationConfig.waiterDeliver));
                     fileContent = updateConfigValue(fileContent, "autoWash", String.valueOf(AutomationConfig.autoWash));
                     fileContent = updateConfigValue(fileContent, "levelBasedProgression", String.valueOf(GameplayConfig.levelBasedProgression));
-                    fileContent = updateConfigValue(fileContent, "maxPendingOrders", String.valueOf(GameplayConfig.maxPendingOrders));
                     fileContent = updateConfigValue(fileContent, "searchRange", String.valueOf(PerformanceConfig.searchRange));
                     fileContent = updateConfigValue(fileContent, "acceptDelay", String.valueOf(GameplayConfig.acceptDelay));
                     fileContent = updateConfigValue(fileContent, "minPlatesToWash", String.valueOf(GameplayConfig.minPlatesToWash));
@@ -99,7 +98,6 @@ public class CommandHandler {
                     .then(Commands.literal("priorityMode")
                         .then(Commands.literal("PRESTIGE").executes(ctx -> setPriority(ctx, GameplayConfig.PriorityMode.PRESTIGE)))
                         .then(Commands.literal("FIFO").executes(ctx -> setPriority(ctx, GameplayConfig.PriorityMode.FIFO))))
-                    .then(Commands.literal("maxPendingOrders").then(Commands.argument("value", IntegerArgumentType.integer(1, 10)).executes(ctx -> setInt(ctx, "maxPendingOrders"))))
                     .then(Commands.literal("searchRange").then(Commands.argument("value", IntegerArgumentType.integer(4, 48)).executes(ctx -> setInt(ctx, "searchRange"))))
                     .then(Commands.literal("acceptDelay").then(Commands.argument("value", IntegerArgumentType.integer(0, 1200)).executes(ctx -> setInt(ctx, "acceptDelay"))))
                     .then(Commands.literal("minPlatesToWash").then(Commands.argument("value", IntegerArgumentType.integer(1, 10)).executes(ctx -> setInt(ctx, "minPlatesToWash"))))
@@ -122,10 +120,9 @@ public class CommandHandler {
             src.sendSuccess(() -> Component.literal("§e侍者送餐: §f" + AutomationConfig.waiterDeliver), false);
             src.sendSuccess(() -> Component.literal("§e自动洗碗: §f" + AutomationConfig.autoWash), false);
             src.sendSuccess(() -> Component.literal("§e优先级: §f" + GameplayConfig.priorityMode), false);
-            src.sendSuccess(() -> Component.literal("§e最大订单数: §f" + GameplayConfig.maxPendingOrders), false);
             src.sendSuccess(() -> Component.literal("§e搜索范围: §f" + PerformanceConfig.searchRange), false);
             src.sendSuccess(() -> Component.literal("§e自动接单延迟: §f" + GameplayConfig.acceptDelay + "tick (" + (GameplayConfig.acceptDelay / 20) + "秒)"), false);
-            src.sendSuccess(() -> Component.literal("§e洗碗阈值: §f" + GameplayConfig.minPlatesToWash + "个脏盘子"), false);
+            src.sendSuccess(() -> Component.literal("§e洗碗阈值(全局上限): §f" + GameplayConfig.minPlatesToWash + "个脏盘子"), false);
             src.sendSuccess(() -> Component.literal("§e等级解锁: §f" + GameplayConfig.levelBasedProgression + " §7(false=全部功能直接开启)"), false);
             src.sendSuccess(() -> Component.literal("§7修改: /mrb set <选项> <值>"), false);
             return 1;
@@ -190,10 +187,6 @@ public class CommandHandler {
         try {
             int value = IntegerArgumentType.getInteger(ctx, "value");
             switch (key) {
-                case "maxPendingOrders":
-                    GameplayConfig.maxPendingOrders = value;
-                    safeSetInt(GameplayConfig.MAX_PENDING_ORDERS, value);
-                    break;
                 case "searchRange":
                     PerformanceConfig.searchRange = value;
                     safeSetInt(PerformanceConfig.SEARCH_RANGE, value);
@@ -279,7 +272,6 @@ public class CommandHandler {
             AutomationConfig.waiterDeliver = AutomationConfig.WAITER_DELIVER.get();
             AutomationConfig.autoWash = AutomationConfig.AUTO_WASH.get();
             GameplayConfig.priorityMode = GameplayConfig.PRIORITY_MODE.get();
-            GameplayConfig.maxPendingOrders = GameplayConfig.MAX_PENDING_ORDERS.get();
             PerformanceConfig.searchRange = PerformanceConfig.SEARCH_RANGE.get();
             GameplayConfig.acceptDelay = GameplayConfig.ACCEPT_DELAY.get();
             GameplayConfig.minPlatesToWash = GameplayConfig.MIN_PLATES_TO_WASH.get();

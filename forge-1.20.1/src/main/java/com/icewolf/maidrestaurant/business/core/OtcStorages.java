@@ -3,7 +3,6 @@ package com.icewolf.maidrestaurant.business.core;
 import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.mastermarisa.maid_restaurant.api.IMaidStorage;
-import com.mastermarisa.maid_restaurant.core.storage.StorageRegistry;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -18,7 +17,8 @@ import net.minecraft.world.level.Level;
 import net.minecraftforge.items.IItemHandler;
 
 /**
- * 把 OTC 的两个容器接入女仆餐厅 0.5.x 的存储体系（{@link StorageRegistry}）。
+ * 把 OTC 的两个容器接入女仆餐厅 0.5.x 的存储体系（0.5.3 {@code StorageRegistry} /
+ * 0.5.4a {@code MaidStorageRegistry}，统一走 {@link MaidRestaurantCompat#registerStorage}）。
  *
  * <p>为什么需要这两个适配器：
  * <ul>
@@ -42,8 +42,11 @@ public final class OtcStorages {
     /** 在 mod 初始化时调用一次。 */
     public static void register() {
         try {
-            StorageRegistry.register(new CountertopStorage());
-            StorageRegistry.register(new RefrigeratorStorage());
+            MaidRestaurantCompat.registerStorage(new CountertopStorage());
+            MaidRestaurantCompat.registerStorage(new RefrigeratorStorage());
+            // 0.5.4a 删了 CombinedZoneWrapper，备餐区要换成我们自己的有序点集类型；
+            // 这里先把类型登记进本体的区域注册表，否则写档时 serialize 找不到 key
+            MaidRestaurantCompat.registerOrderedZone();
         } catch (Throwable t) {
             com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER
                     .error("注册 OTC 存储适配器失败（厨师将无法直接落菜/从冰箱取料）", t);
@@ -335,24 +338,24 @@ public final class OtcStorages {
                 SERVING_ZONES.put(maid.getUUID(), zone);
             }
             List<BlockPos> overflow = overflowTargets(maid.level(), landing);
-            List<com.mastermarisa.maid_restaurant.data.zone.AbstractZone> parts =
-                    new ArrayList<com.mastermarisa.maid_restaurant.data.zone.AbstractZone>();
-            var point = new com.mastermarisa.maid_restaurant.data.zone.PointsetZone();
-            point.add(landing);
-            // 顺序即优先级：第一个 zone 只有出单台，后面的才是溢出冰箱
-            parts.add(point);
-            var extra = new com.mastermarisa.maid_restaurant.data.zone.PointsetZone();
+            // 顺序即优先级：出单台在最前，溢出的冰箱在后。0.5.3 走本体 CombinedZoneWrapper，
+            // 0.5.4a 走我们自己的 OrderedPointZone（PointsetZone 是按坐标排序的 Set，会打乱优先级）
+            List<BlockPos> ordered = new ArrayList<BlockPos>(1 + overflow.size());
+            ordered.add(landing);
             for (BlockPos p : overflow) {
                 if (p != null && !p.equals(landing)) {
-                    extra.add(p);
+                    ordered.add(p);
                 }
             }
-            if (extra.size() > 0) {
-                parts.add(extra);
+            Object prep = MaidRestaurantCompat.orderedZone(ordered);
+            if (prep == null) {
+                return false;
             }
-            var prep = new com.mastermarisa.maid_restaurant.data.zone.CombinedZoneWrapper(parts);
-            var replaced = new com.mastermarisa.maid_restaurant.data.task_data.ChefInformation(
-                    info.getWorkZone(), info.getStorageZone(), prep);
+            com.mastermarisa.maid_restaurant.data.task_data.ChefInformation replaced =
+                    MaidRestaurantCompat.withPrep(info, prep);
+            if (replaced == null) {
+                return false;
+            }
             maid.setData(com.mastermarisa.maid_restaurant.init.ModTaskDataKeys.CHEF_INFO, replaced);
             zone.landing = landing;
             zone.overflow = overflow;

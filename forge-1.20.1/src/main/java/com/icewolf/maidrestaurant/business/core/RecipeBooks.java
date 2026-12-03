@@ -2,7 +2,6 @@ package com.icewolf.maidrestaurant.business.core;
 
 import com.icewolf.maidrestaurant.business.block.entity.ScheduleBoardBlockEntity;
 import com.mastermarisa.maid_restaurant.api.ICookCapability;
-import com.mastermarisa.maid_restaurant.capability.CapabilityRegistry;
 import com.mastermarisa.maid_restaurant.core.recipe.IngredientStack;
 import com.mastermarisa.maid_restaurant.core.recipe.RecipeCacheBuilder;
 import com.mastermarisa.maid_restaurant.core.tree.RecipeNode;
@@ -37,8 +36,12 @@ import net.minecraft.world.level.Level;
  */
 public final class RecipeBooks {
 
-    /** 从成品的直接子节点算第 1 层，最多展开到第 4 层。 */
-    public static final int MAX_DEPTH = 4;
+    /**
+     * 展开深度的旧常量，仅为兼容保留；实际判定走
+     * {@link com.icewolf.maidrestaurant.business.config.GameplayConfig#getRecipeMaxDepth()}。
+     * 从成品的直接子节点算第 1 层，默认最多展开到第 6 层。
+     */
+    public static final int MAX_DEPTH = 6;
 
     private static final ResourceLocation GUIDE_ID =
             new ResourceLocation("maid_restaurant", "cooking_guide");
@@ -118,7 +121,7 @@ public final class RecipeBooks {
             return "这本书没有配方，请先在烹饪指南里选一道菜";
         }
         if (level != null) {
-            ICookCapability capability = CapabilityRegistry.get(step.capabilityID());
+            ICookCapability capability = MaidRestaurantCompat.capability(step.capabilityID());
             if (capability == null) {
                 return "这本书用的厨具在当前存档里不存在（可能是缺少对应模组）";
             }
@@ -238,7 +241,7 @@ public final class RecipeBooks {
             CompoundTag rootTag = CookingGuideItem.getRecipeRoot(stack);
             RecipeNode root = RecipeNode.fromNBT(rootTag);
             RecipeStep step = root.getStep();
-            ICookCapability capability = CapabilityRegistry.get(step.capabilityID());
+            ICookCapability capability = MaidRestaurantCompat.capability(step.capabilityID());
             Recipe<?> recipe = recipeOf(level, step.recipeId());
             if (capability == null || recipe == null) {
                 return null;

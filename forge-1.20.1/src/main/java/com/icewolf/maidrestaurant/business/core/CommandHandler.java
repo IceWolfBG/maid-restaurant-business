@@ -34,7 +34,6 @@ public class CommandHandler {
                     .then(Commands.literal("priorityMode")
                         .then(Commands.literal("PRESTIGE").executes(ctx -> setPriority(ctx, GameplayConfig.PriorityMode.PRESTIGE)))
                         .then(Commands.literal("FIFO").executes(ctx -> setPriority(ctx, GameplayConfig.PriorityMode.FIFO))))
-                    .then(Commands.literal("maxPendingOrders").then(Commands.argument("value", IntegerArgumentType.integer(1, 10)).executes(ctx -> setInt(ctx, "maxPendingOrders"))))
                     .then(Commands.literal("searchRange").then(Commands.argument("value", IntegerArgumentType.integer(4, 48)).executes(ctx -> setInt(ctx, "searchRange"))))
                     .then(Commands.literal("acceptDelay").then(Commands.argument("value", IntegerArgumentType.integer(0, 1200)).executes(ctx -> setInt(ctx, "acceptDelay"))))
                     .then(Commands.literal("minPlatesToWash").then(Commands.argument("value", IntegerArgumentType.integer(1, 10)).executes(ctx -> setInt(ctx, "minPlatesToWash"))))
@@ -56,10 +55,9 @@ public class CommandHandler {
         src.sendSuccess(() -> Component.literal((String)("\u00a7e\u4f8d\u8005\u9001\u9910: \u00a7f" + AutomationConfig.waiterDeliver)), false);
         src.sendSuccess(() -> Component.literal((String)("\u00a7e\u81ea\u52a8\u6d17\u7897: \u00a7f" + AutomationConfig.autoWash)), false);
         src.sendSuccess(() -> Component.literal((String)("\u00a7e\u4f18\u5148\u7ea7: \u00a7f" + GameplayConfig.priorityMode)), false);
-        src.sendSuccess(() -> Component.literal((String)("\u00a7e\u6700\u5927\u8ba2\u5355\u6570: \u00a7f" + GameplayConfig.maxPendingOrders)), false);
         src.sendSuccess(() -> Component.literal((String)("\u00a7e\u641c\u7d22\u8303\u56f4: \u00a7f" + PerformanceConfig.searchRange)), false);
         src.sendSuccess(() -> Component.literal((String)("\u00a7e\u81ea\u52a8\u63a5\u5355\u5ef6\u8fdf: \u00a7f" + GameplayConfig.acceptDelay + "tick (" + (GameplayConfig.acceptDelay / 20) + "秒)")), false);
-        src.sendSuccess(() -> Component.literal((String)("\u00a7e\u6d17\u7897\u9608\u503c: \u00a7f" + GameplayConfig.minPlatesToWash + "个脏盘子")), false);
+        src.sendSuccess(() -> Component.literal((String)("\u00a7e\u6d17\u7897\u9608\u503c(\u5168\u5c40\u4e0a\u9650): \u00a7f" + GameplayConfig.minPlatesToWash + "个脏盘子")), false);
         src.sendSuccess(() -> Component.literal((String)("\u00a7e\u7b49\u7ea7\u89e3\u9501: \u00a7f" + GameplayConfig.levelBasedProgression + " \u00a77(false=\u5168\u90e8\u529f\u80fd\u76f4\u63a5\u5f00\u542f)")), false);
         src.sendSuccess(() -> Component.literal((String)"\u00a77\u4fee\u6539: /mrb set <\u9009\u9879> <\u503c>"), false);
         return 1;
@@ -111,11 +109,6 @@ public class CommandHandler {
     private static int setInt(CommandContext<CommandSourceStack> ctx, String key) {
         int value = IntegerArgumentType.getInteger(ctx, (String)"value");
         switch (key) {
-            case "maxPendingOrders": {
-                GameplayConfig.maxPendingOrders = value;
-                GameplayConfig.MAX_PENDING_ORDERS.set(value);
-                break;
-            }
             case "searchRange": {
                 PerformanceConfig.searchRange = value;
                 PerformanceConfig.SEARCH_RANGE.set(value);
@@ -198,7 +191,6 @@ public class CommandHandler {
         AutomationConfig.waiterDeliver = (Boolean)AutomationConfig.WAITER_DELIVER.get();
         AutomationConfig.autoWash = (Boolean)AutomationConfig.AUTO_WASH.get();
         GameplayConfig.priorityMode = (GameplayConfig.PriorityMode)(GameplayConfig.PRIORITY_MODE.get());
-        GameplayConfig.maxPendingOrders = (Integer)GameplayConfig.MAX_PENDING_ORDERS.get();
         PerformanceConfig.searchRange = (Integer)PerformanceConfig.SEARCH_RANGE.get();
         GameplayConfig.acceptDelay = (Integer)GameplayConfig.ACCEPT_DELAY.get();
         GameplayConfig.minPlatesToWash = (Integer)GameplayConfig.MIN_PLATES_TO_WASH.get();

@@ -47,7 +47,7 @@ public class TaskSafetyConfig {
 
     static {
         BUILDER.push("task_timeouts");
-        BUILDER.comment("任务超时时间设置（单位：tick，20tick = 1秒）");
+        BUILDER.comment("任务超时时间设置（单位：tick，20tick = 1秒）。点单铃任务固定 1800tick，不受本表影响。");
 
         TASK_TIMEOUT_PACKAGING = BUILDER
                 .comment("打包任务超时时间（默认600tick = 30秒）")
@@ -71,7 +71,7 @@ public class TaskSafetyConfig {
         BUILDER.comment("PENDING任务与超时重试设置");
 
         ASSIGNED_TASK_TIMEOUT = BUILDER
-                .comment("ASSIGNED任务女仆未开始交互超时时间（默认600tick = 30秒，超时后自动失败重新分配）")
+                .comment("ASSIGNED任务女仆未开始交互超时时间（默认600tick = 30秒，超时后自动失败并重新分配）")
                 .defineInRange("assignedTaskTimeout", 600, 100, 12000);
 
         PENDING_TASK_TIMEOUT = BUILDER

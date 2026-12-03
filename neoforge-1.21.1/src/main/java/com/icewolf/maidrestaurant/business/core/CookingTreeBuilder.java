@@ -2,11 +2,11 @@ package com.icewolf.maidrestaurant.business.core;
 
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.mastermarisa.maid_restaurant.api.ICookCapability;
-import com.mastermarisa.maid_restaurant.capability.CapabilityRegistry;
 import com.mastermarisa.maid_restaurant.core.recipe.IngredientStack;
 import com.mastermarisa.maid_restaurant.core.recipe.RecipeCacheBuilder;
 import com.mastermarisa.maid_restaurant.core.tree.RecipeNode;
 import com.mastermarisa.maid_restaurant.core.tree.RecipeStep;
+import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.util.Diag;
 import java.util.ArrayList;
 import java.util.List;
@@ -215,7 +215,7 @@ public final class CookingTreeBuilder {
      * 把一个叶子节点按排班表里的书展开成子树；不满足条件时原样返回叶子。
      *
      * <p>展开条件只有三条：<b>有书 + 厨房有这种厨具（由 {@link RecipeBooks#find} 判）+ 未超
-     * {@link RecipeBooks#MAX_DEPTH} 层</b>。刻意<b>不</b>在建成时检查「现在有没有成品」——
+     * {@code GameplayConfig.recipeMaxDepth}（默认 6，可在 gameplay.toml 调整） 层</b>。刻意<b>不</b>在建成时检查「现在有没有成品」——
      * 本体 {@code NodePlanner.resolve} 对挂了 step 的节点第一步就是 {@code fetch} 供给源，
      * 有成品就直接取、不开火。所以「有米饭就取、没米饭才做」是本体白送的，我们不用重复实现，
      * 也就不会出现「运行时发现没米饭→重建树→请求 id 变化→账本对不上」这种连锁问题。
@@ -234,7 +234,7 @@ public final class CookingTreeBuilder {
                                          EntityMaid cook, java.util.Set<net.minecraft.world.item.Item> path) {
         RecipeNode leaf = new RecipeNode(ingredient, need, null);
         leaf.setCount(need);
-        if (books == null || stock == null || need <= 0 || depth > RecipeBooks.MAX_DEPTH) {
+        if (books == null || stock == null || need <= 0 || depth > GameplayConfig.getRecipeMaxDepth()) {
             return leaf;
         }
         RecipeBooks.Expansion ex = books.find(level, ingredient, stock);
@@ -320,7 +320,7 @@ public final class CookingTreeBuilder {
         if (have >= need) {
             return need;
         }
-        if (books == null || stock == null || depth > RecipeBooks.MAX_DEPTH) {
+        if (books == null || stock == null || depth > GameplayConfig.getRecipeMaxDepth()) {
             recordMissing(sink, ingredient, need, have);
             return have;
         }
@@ -513,7 +513,7 @@ public final class CookingTreeBuilder {
                                    KitchenStock.CookStock stock, EntityMaid cook,
                                    StockQuery query, RecipeBooks books) {
         List<Choice> candidates = new ArrayList<Choice>();
-        for (ICookCapability capability : CapabilityRegistry.getAll()) {
+        for (ICookCapability capability : MaidRestaurantCompat.allCapabilities()) {
             List<net.minecraft.world.item.crafting.RecipeHolder<?>> recipes;
             try {
                 recipes = RecipeCacheBuilder.getAllRecipesFor(level.getRecipeManager(), capability.getRecipeType());

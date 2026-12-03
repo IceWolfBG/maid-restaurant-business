@@ -25,10 +25,10 @@ public class PerformanceConfig {
     static {
         BUILDER.push("performance");
         SEARCH_RANGE = BUILDER
-                .comment("女仆搜索范围（方块）")
+                .comment("统计「现成菜品」的搜索半径（方块，默认16）：以打单机为中心扫操作台与冰箱，用于派单时算还差几份。体积按立方增长，范围越大开销越高。")
                 .defineInRange("searchRange", 16, 4, 48);
         DISH_SCAN_RANGE = BUILDER
-                .comment("收盘子和洗碗的扫描范围（以打单机为中心，方块，默认24，最大48）")
+                .comment("自动收盘 / 洗碗 / 补货的扫描半径（方块，默认24，最大48）：以每台已激活打单机为中心，扫脏盘、洗碗机、盘子架、货架与储货方块。")
                 .defineInRange("dishScanRange", 24, 4, 48);
         DEBUG_PERFORMANCE = BUILDER
                 .comment(

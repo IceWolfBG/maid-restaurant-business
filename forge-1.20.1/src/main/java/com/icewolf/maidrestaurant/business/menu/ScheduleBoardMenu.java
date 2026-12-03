@@ -76,4 +76,7 @@ public class ScheduleBoardMenu extends AbstractContainerMenu {
     public boolean isBellEnabled() { return blockEntity != null && blockEntity.isBellEnabled(); }
     public boolean isAutoAccept() { return blockEntity != null && blockEntity.isAutoAccept(); }
     public String getScheduleName() { return blockEntity != null ? blockEntity.getScheduleName() : "全天"; }
+
+    /** 已绑定打单机的等级；未绑定 / 客户端尚未同步到时按 0 级算。 */
+    public int getRestaurantLevel() { return blockEntity != null ? blockEntity.getBoundMachineLevel() : 0; }
 }
