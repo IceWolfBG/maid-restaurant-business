@@ -7,10 +7,8 @@ import com.mastermarisa.maid_restaurant.core.recipe.RecipeCacheBuilder;
 import com.mastermarisa.maid_restaurant.core.tree.RecipeNode;
 import com.mastermarisa.maid_restaurant.core.tree.RecipeStep;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
-import com.icewolf.maidrestaurant.business.util.Diag;
 import java.util.ArrayList;
 import java.util.List;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
@@ -69,7 +67,9 @@ public final class CookingTreeBuilder {
     }
 
     /**
-     * 构建能做出 {@code count} 份 {@code output} 的<b>单层</b>配方树；无可用配方时返回 null。
+     * 构建能做出 {@code count} 份 {@code output} 的配方树；无可用配方时返回 null。
+     *
+     * <p>有书时整棵树按书（{@link RecipeBooks.Book}），没书时每层由 {@link AutoRecipes} 自动挑。
      *
      * @param stock 本店厨房盘点（可为 null，代表没有厨师上下文：厨具/材料两档都不参与比较）
      * @param cook  将要执行这道菜的厨师（用于估算随身材料，可为 null）
@@ -126,7 +126,9 @@ public final class CookingTreeBuilder {
     }
 
     /**
-     * @param books 这台打单机对应排班表里的配方书（可为 null = 不展开任何叶子，行为与 0.3.1 完全一致）
+     * @param books 这台打单机对应排班表里的配方书（可为 null = 没有书，全走自动展开）。
+     *              成品在书里被指定时<b>整棵树按书</b>、不做深度检查；否则走自动，
+     *              受 {@code recipeMaxDepth} 与 {@link #NODE_BUDGET} 约束。
      */
     public static Plan plan(ServerLevel level, ItemStack output, int count,
                             KitchenStock.CookStock stock, EntityMaid cook,
@@ -143,7 +145,15 @@ public final class CookingTreeBuilder {
         if (fromStock > 0) {
             return fetchPlan(output, count, fromStock);
         }
-        Pick pick = pickRecipe(level, output, count, stock, cook, query, books);
+        // ② 有书：整条路线按书走，和下面的自动展开互斥。
+        //    书是玩家手动画的树（可以比 recipeMaxDepth 更深），所以不做深度检查。
+        if (books != null) {
+            RecipeBooks.Book book = books.bookFor(output.getItem());
+            if (book != null) {
+                return planByBook(level, output, count, stock, cook, query, book);
+            }
+        }
+        Pick pick = pickRecipe(level, output, count, stock, cook, query);
         if (pick == null || pick.best == null) {
             return null;
         }
@@ -151,7 +161,7 @@ public final class CookingTreeBuilder {
         // 这一轮最多只能做「这位厨师材料够的量」；再按零头对齐（余数留给下一轮补）
         int serveCap = best.maxCraft * best.resultCount;
         int want = serveCap > 0 ? Math.min(count, serveCap) : count;
-        int serve = alignedServe(level, want, best, pick.candidates, stock, cook, query, books);
+        int serve = alignedServe(level, want, best, pick.candidates, stock, cook, query);
         int craftTimes = (serve + best.resultCount - 1) / best.resultCount;
         int totalOutput = craftTimes * best.resultCount;
         int waste = Math.max(0, totalOutput - count);
@@ -161,13 +171,14 @@ public final class CookingTreeBuilder {
         // 环检测的起点：成品自己已经在路径上，任何书都不许再"做出成品"
         java.util.Set<net.minecraft.world.item.Item> path = new java.util.HashSet<net.minecraft.world.item.Item>();
         path.add(output.getItem());
+        int[] budget = new int[]{NODE_BUDGET};
         for (IngredientStack input : best.inputs) {
             int need = ingredientCount(best.capability, best.recipe, input, serve, level);
             if (need <= 0) {
                 continue;
             }
-            // 有书 + 厨房有对应厨具 + 未超 4 层 → 展开成子树；否则仍是叶子，交给本体判「缺料/取料」
-            node.addChild(buildChild(level, input.getIngredient(), need, 1, books, stock, cook, path));
+            // 没书 → 自动展开：厨师有对应厨具就往下追，最多 recipeMaxDepth 层、单树 NODE_BUDGET 个节点
+            node.addChild(buildChild(level, input.getIngredient(), need, 1, budget, stock, path));
         }
         path.remove(output.getItem());
         return new Plan(node, count, best.canCraft, craftTimes, best.hasTool, best.resultCount,
@@ -209,42 +220,178 @@ public final class CookingTreeBuilder {
                 new ArrayList<Missing>(), true);
     }
 
+    /** 单棵树最多展开多少个节点（自动展开用）。超深链会指数膨胀，这里兜底。 */
+    private static final int NODE_BUDGET = 512;
+
+    /**
+     * 按玩家指定的书生成计划：整棵树原样使用，<b>不做深度检查</b>。
+     *
+     * <p>书是玩家在烹饪指南里手动画出来的路线，展开多少层由他决定，和
+     * {@code recipeMaxDepth}（自动展开的上限）无关——这是书相对于「自动」的唯一特权。
+     *
+     * <p>逐层校验设备：书里任何一层要求的厨具这位厨师没有，就判「缺厨具」并弹本体气泡，
+     * <b>绝不偷偷换成自动选的配方</b>。玩家写了书就是为了指定做法，偷换等于剥夺控制权。
+     */
+    private static Plan planByBook(ServerLevel level, ItemStack output, int count,
+                                   KitchenStock.CookStock stock, EntityMaid cook, StockQuery query,
+                                   RecipeBooks.Book book) {
+        RecipeNode node = RecipeBooks.copyOf(book.root);
+        if (node == null) {
+            return null;
+        }
+        node.setCount(count);
+        int resultCount = Math.max(1, book.resultCount);
+        int craftTimes = (count + resultCount - 1) / resultCount;
+        ICookCapability missingTool = firstMissingTool(level, node, stock);
+        if (missingTool != null) {
+            return new Plan(node, count, false, 0, false, resultCount, false, 0, 0, 0,
+                    missingTool, new ArrayList<Missing>(), false);
+        }
+        // 材料预检：沿书树算，书没展开的层按「要现成」检查。
+        // 不预检的话 canCraft 恒为 true，会派出一条注定 Impossible 的单，女仆领了又退。
+        List<Missing> missing = new ArrayList<Missing>();
+        collectBookMissing(level, node, count, stock, cook, query, missing, 0);
+        boolean canCraft = missing.isEmpty();
+        return new Plan(node, count, canCraft, canCraft ? craftTimes : 0, true, resultCount, false,
+                canCraft ? craftTimes * resultCount : 0,
+                canCraft ? Math.max(0, craftTimes * resultCount - count) : 0,
+                canCraft ? craftTimes : 0, null, missing, false);
+    }
+
+    /**
+     * 沿书树逐层核算材料：书展开到哪里就检查到哪里，<b>书没展开的层一律按「要现成」算</b>。
+     *
+     * <p>本体 {@code NodePlanner.resolve} 的第一步永远是 {@code fetch}，所以即使某个节点带着
+     * {@link RecipeStep}，只要储存区有现成就会被直接取用；既没现成、书里又没展开子层时，
+     * 本体判 {@code NO_SUPPLY}。这里照同一口径预检，避免派出一条注定做不出来的单。
+     *
+     * <p>子节点的份数用 {@code RecipeCacheBuilder.findStack} 拿缓存实例再折算——和本体
+     * {@code RecipeNode.required()} 完全一致，自己 {@code new Ingredient} 会匹配不上导致算 0。
+     */
+    private static void collectBookMissing(ServerLevel level, RecipeNode node, int need,
+                                           KitchenStock.CookStock stock, EntityMaid cook,
+                                           StockQuery query, List<Missing> sink, int depth) {
+        if (node == null || need <= 0 || sink == null || depth > RecipeBooks.MAX_BOOK_DEPTH) {
+            return;
+        }
+        List<RecipeNode> children = node.getChildren();
+        if (children.isEmpty()) {
+            int have = 0;
+            try {
+                have = stock == null ? 0
+                        : availOf(level, cook, stock, node.getIngredient(), need, query);
+            } catch (Throwable ignored) {
+            }
+            if (have < need) {
+                recordMissing(sink, node.getIngredient(), need, have);
+            }
+            return;
+        }
+        RecipeStep step = node.getStep();
+        if (step == null) {
+            return;
+        }
+        ICookCapability capability = MaidRestaurantCompat.capability(step.capabilityID());
+        Recipe<?> recipe = recipeOf(level, step.recipeId());
+        if (capability == null || recipe == null) {
+            return; // 进槽校验已经拦过，这里不重复报
+        }
+        for (RecipeNode child : children) {
+            int sub;
+            try {
+                IngredientStack stack = RecipeCacheBuilder.findStack(step.recipeId(), child.getIngredient());
+                if (stack == null) {
+                    sub = Math.max(1, child.getCount());
+                } else {
+                    sub = capability.getIngredientCount(recipe, need, stack, level.registryAccess());
+                }
+            } catch (Throwable t) {
+                sub = Math.max(1, child.getCount());
+            }
+            if (sub <= 0) {
+                continue;
+            }
+            collectBookMissing(level, child, sub, stock, cook, query, sink, depth + 1);
+        }
+    }
+
+    /** 书树里第一个「这位厨师没有的厨具」；全都满足返回 null。 */
+    private static ICookCapability firstMissingTool(ServerLevel level, RecipeNode node,
+                                                    KitchenStock.CookStock stock) {
+        if (node == null) {
+            return null;
+        }
+        RecipeStep step = node.getStep();
+        if (step != null) {
+            ICookCapability capability = MaidRestaurantCompat.capability(step.capabilityID());
+            if (capability == null || recipeOf(level, step.recipeId()) == null) {
+                return null; // 厨具/配方本身不存在：书在进槽时就被拦了，这里不重复报
+            }
+            if (stock != null && !stock.unknown() && !stock.hasCapability(step.capabilityID())) {
+                return capability;
+            }
+        }
+        for (RecipeNode child : node.getChildren()) {
+            ICookCapability missing = firstMissingTool(level, child, stock);
+            if (missing != null) {
+                return missing;
+            }
+        }
+        return null;
+    }
+
+    /** 按 id 取配方；失效/不存在返回 null。 */
+    private static Recipe<?> recipeOf(ServerLevel level, ResourceLocation recipeId) {
+        if (recipeId == null) {
+            return null;
+        }
+        try {
+            return level.getRecipeManager().byKey(recipeId).orElse(null);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     // ==================== 叶子展开（配方制） ====================
 
     /**
-     * 把一个叶子节点按排班表里的书展开成子树；不满足条件时原样返回叶子。
+     * 把一个叶子节点按<b>自动配方</b>展开成子树；不满足条件时原样返回叶子。
      *
-     * <p>展开条件只有三条：<b>有书 + 厨房有这种厨具（由 {@link RecipeBooks#find} 判）+ 未超
-     * {@code GameplayConfig.recipeMaxDepth}（默认 6，可在 gameplay.toml 调整） 层</b>。刻意<b>不</b>在建成时检查「现在有没有成品」——
-     * 本体 {@code NodePlanner.resolve} 对挂了 step 的节点第一步就是 {@code fetch} 供给源，
-     * 有成品就直接取、不开火。所以「有米饭就取、没米饭才做」是本体白送的，我们不用重复实现，
-     * 也就不会出现「运行时发现没米饭→重建树→请求 id 变化→账本对不上」这种连锁问题。
+     * <p>展开条件：<b>厨师工作区真有这种厨具（{@link AutoRecipes#pick} 内部判）+ 未超
+     * {@code GameplayConfig.recipeMaxDepth} 层 + 单树预算 {@link #NODE_BUDGET} 没用完 + 不构成环</b>。
+     *
+     * <p><b>刻意不查库存</b>：本体 {@code NodePlanner.resolve} 对每个节点第一步就是
+     * {@code fetch} 供给源，储存区有现成就不开火。建树时若因为「料不够」退回叶子，
+     * 玩家囤的半成品就永远轮不到本体去取，囤料失去意义。
      *
      * <p><b>子节点的 Ingredient 必须原样沿用 {@link RecipeCacheBuilder#getIngredientStacks}
-     * 里的实例</b>（{@link RecipeBooks.Expansion#inputs}）。本体
+     * 里的实例</b>（{@link AutoRecipes.Candidate#inputs}）。本体
      * {@code RecipeNode.getCachedIngredient()} 走 {@code findStack} + {@code IngredientUtil.equals}，
      * 后者按「物品列表 + tag 集合完全一致」比较；父配方若是 tag 原料（{@code #forge:cooked_rice}），
      * 自造 {@code Ingredient.of(单物品)} 会集合长度不等 → 匹配失败 → {@code required()} 返回 0 →
      * <b>本体静默少做料，不报错但菜永远做不完</b>。
      *
-     * @param path 递归路径上已出现过的产物物品，用于阻断 A→B→A 的循环（不能只看深度）
+     * @param budget 单树剩余可展开节点数，递归共享；耗尽即退回叶子
+     * @param path   递归路径上已出现过的产物物品，用于阻断 A→B→A 的循环（不能只看深度）
      */
     private static RecipeNode buildChild(ServerLevel level, Ingredient ingredient, int need, int depth,
-                                         RecipeBooks books, KitchenStock.CookStock stock,
-                                         EntityMaid cook, java.util.Set<net.minecraft.world.item.Item> path) {
+                                         int[] budget, KitchenStock.CookStock stock,
+                                         java.util.Set<net.minecraft.world.item.Item> path) {
         RecipeNode leaf = new RecipeNode(ingredient, need, null);
         leaf.setCount(need);
-        if (books == null || stock == null || need <= 0 || depth > GameplayConfig.getRecipeMaxDepth()) {
+        if (stock == null || need <= 0 || budget == null || budget[0] <= 0
+                || depth > GameplayConfig.getRecipeMaxDepth()) {
             return leaf;
         }
-        RecipeBooks.Expansion ex = books.find(level, ingredient, stock);
+        AutoRecipes.Candidate ex = AutoRecipes.pick(level, ingredient, need, stock, path);
         if (ex == null) {
             return leaf;
         }
-        net.minecraft.world.item.Item key = firstItem(ex.outputItems);
+        net.minecraft.world.item.Item key = ex.outputItem;
         if (key != null && path.contains(key)) {
-            return leaf; // 环：这份书会把路径上的东西再做一遍，退回叶子让本体去取现成
+            return leaf; // 环：这一支会把路径上的东西再做一遍，退回叶子让本体去取现成
         }
+        --budget[0];
         RecipeNode cooked = new RecipeNode(ingredient, need,
                 new RecipeStep(ex.capabilityId, ex.recipeId));
         cooked.setCount(need);
@@ -253,11 +400,21 @@ public final class CookingTreeBuilder {
         }
         boolean anyChild = false;
         for (IngredientStack input : ex.inputs) {
+            // 可复用工具（锅铲 / 菜刀 / 面粉筛）不是中间产物：
+            // ① 不随份数增长，永远只要 1 个；② 不许被「做出来」——否则某些模组里
+            //    「铁锅铲可合成」会让女仆先去打一把锅铲，白跑一趟还占工作区。
+            // 所以直接当叶子，由本体在运行时按「取现成」处理。
+            if (isReusableTool(input.getIngredient())) {
+                RecipeNode tool = new RecipeNode(input.getIngredient(), 1, null);
+                tool.setCount(1);
+                cooked.addChild(tool);
+                anyChild = true;
+                continue;
+            }
             int sub;
             try {
                 // 第二个参数是「要做出几份成品」，不是开火次数：
                 // 本体 getIngredientCount 内部自己 ceil(output / resultCount) 折算。
-                // 传开火次数会让「一次产 3 份、要 3 份」的配方只算 1 份的料 → 本体静默少做料。
                 sub = ex.capability.getIngredientCount(ex.recipe, need, input, level.registryAccess());
             } catch (Throwable t) {
                 sub = Math.max(1, input.getCount())
@@ -267,33 +424,14 @@ public final class CookingTreeBuilder {
                 continue;
             }
             cooked.addChild(buildChild(level, input.getIngredient(), sub, depth + 1,
-                    books, stock, cook, path));
+                    budget, stock, path));
             anyChild = true;
         }
         if (key != null) {
             path.remove(key);
         }
-        if (anyChild) {
-            // 归为「正常业务事件」：默认完全不输出，开 debugPerformance 后才进 debug.log，
-            // 且按物品 5 秒节流。0.3.2 实测时整条链路零日志没法复盘，但正常游玩也不该刷 INFO。
-            String itemId = itemIdOf(key);
-            Diag.flow("tree.expand:" + itemId,
-                    "[配方展开] 目标={} 需求={}份 层深={} 子节点={} 配方={}",
-                    itemId, need, depth, cooked.getChildren().size(), ex.recipeId);
-        }
         // 一个子节点都没有（配方输入全被判成不需要）→ 展开没有意义，保持叶子
         return anyChild ? cooked : leaf;
-    }
-
-    /** 物品 ID 字符串，仅用于日志（拿不到就返回 {@code "?"}）。 */
-    private static String itemIdOf(net.minecraft.world.item.Item item) {
-        if (item == null) return "?";
-        try {
-            ResourceLocation rl = BuiltInRegistries.ITEM.getKey(item);
-            return rl == null ? "?" : rl.toString();
-        } catch (Throwable t) {
-            return "?";
-        }
     }
 
     /**
@@ -307,7 +445,7 @@ public final class CookingTreeBuilder {
      * @param depth 从成品的直接子节点算第 1 层
      */
     private static int capacityOf(ServerLevel level, Ingredient ingredient, int need, int depth,
-                                  RecipeBooks books, KitchenStock.CookStock stock, EntityMaid cook,
+                                  int[] budget, KitchenStock.CookStock stock, EntityMaid cook,
                                   StockQuery query, java.util.Set<net.minecraft.world.item.Item> path,
                                   List<Missing> sink) {
         if (need <= 0) {
@@ -320,16 +458,17 @@ public final class CookingTreeBuilder {
         if (have >= need) {
             return need;
         }
-        if (books == null || stock == null || depth > GameplayConfig.getRecipeMaxDepth()) {
+        if (stock == null || budget == null || budget[0] <= 0
+                || depth > GameplayConfig.getRecipeMaxDepth()) {
             recordMissing(sink, ingredient, need, have);
             return have;
         }
-        RecipeBooks.Expansion ex = books.find(level, ingredient, stock);
+        AutoRecipes.Candidate ex = AutoRecipes.pick(level, ingredient, need - have, stock, path);
         if (ex == null) {
             recordMissing(sink, ingredient, need, have);
             return have;
         }
-        net.minecraft.world.item.Item key = firstItem(ex.outputItems);
+        net.minecraft.world.item.Item key = ex.outputItem;
         if (key != null && path.contains(key)) {
             recordMissing(sink, ingredient, need, have);
             return have;
@@ -339,6 +478,7 @@ public final class CookingTreeBuilder {
         if (key != null) {
             path.add(key);
         }
+        --budget[0];
         int affordableRuns = runs;
         for (IngredientStack input : ex.inputs) {
             if (isReusableTool(input.getIngredient())) {
@@ -357,7 +497,7 @@ public final class CookingTreeBuilder {
                 continue;
             }
             int got = capacityOf(level, input.getIngredient(), perRun * runs, depth + 1,
-                    books, stock, cook, query, path, sink);
+                    budget, stock, cook, query, path, sink);
             affordableRuns = Math.min(affordableRuns, got / perRun);
             if (affordableRuns <= 0) {
                 break;
@@ -477,7 +617,7 @@ public final class CookingTreeBuilder {
      */
     private static int alignedServe(ServerLevel level, int count, Choice best, List<Choice> candidates,
                                     KitchenStock.CookStock stock, EntityMaid cook,
-                                    StockQuery query, RecipeBooks books) {
+                                    StockQuery query) {
         int rc = best.resultCount;
         if (rc <= 1 || count <= rc) {
             return count;
@@ -496,7 +636,7 @@ public final class CookingTreeBuilder {
             }
             // 零头也要真能开火，否则订单会少交付一份——那比多做一份更糟
             int ready = countReadyInputs(level, c.capability, c.recipe, c.inputs, remainder, stock, cook,
-                    query, books);
+                    query);
             if (ready >= c.inputs.size()) {
                 return aligned;
             }
@@ -511,7 +651,7 @@ public final class CookingTreeBuilder {
 
     private static Pick pickRecipe(ServerLevel level, ItemStack output, int count,
                                    KitchenStock.CookStock stock, EntityMaid cook,
-                                   StockQuery query, RecipeBooks books) {
+                                   StockQuery query) {
         List<Choice> candidates = new ArrayList<Choice>();
         for (ICookCapability capability : MaidRestaurantCompat.allCapabilities()) {
             List<Recipe<?>> recipes;
@@ -584,11 +724,13 @@ public final class CookingTreeBuilder {
                             path.add(output.getItem());
                             List<Missing> sink = new ArrayList<Missing>();
                             avail = capacityOf(level, input.getIngredient(),
-                                    Math.max(need, craftTimes * need), 1, books, stock, cook, query,
-                                    path, sink);
+                                    Math.max(need, craftTimes * need), 1, new int[]{NODE_BUDGET},
+                                    stock, cook, query, path, sink);
                             // 只有真正被消耗的材料才限制产能
                             maxCraft = Math.min(maxCraft, avail / need);
-                            if (books != null && books.find(level, input.getIngredient(), stock) != null) {
+                            // 诊断/排序用：这个原料能不能自动做（能 = 女仆会自己做，不必提前囤）
+                            if (stock != null
+                                    && AutoRecipes.pick(level, input.getIngredient(), need, stock, path) != null) {
                                 ++expanded;
                             }
                             if (avail < need && sink.isEmpty()) {
@@ -666,7 +808,7 @@ public final class CookingTreeBuilder {
     private static int countReadyInputs(ServerLevel level, ICookCapability capability, Recipe<?> recipe,
                                         List<IngredientStack> inputs, int count,
                                         KitchenStock.CookStock stock, EntityMaid cook,
-                                        StockQuery query, RecipeBooks books) {
+                                        StockQuery query) {
         int ready = 0;
         for (IngredientStack input : inputs) {
             try {
@@ -678,8 +820,8 @@ public final class CookingTreeBuilder {
                 if (stock != null) {
                     java.util.Set<net.minecraft.world.item.Item> path =
                             new java.util.HashSet<net.minecraft.world.item.Item>();
-                    int avail = capacityOf(level, input.getIngredient(), need, 1, books, stock, cook,
-                            query, path, null);
+                    int avail = capacityOf(level, input.getIngredient(), need, 1, new int[]{NODE_BUDGET},
+                            stock, cook, query, path, null);
                     if (avail >= need) {
                         ready++;
                     }
@@ -747,33 +889,6 @@ public final class CookingTreeBuilder {
         } catch (Throwable ignored) {
         }
         return Math.max(1, input.getCount()) * Math.max(1, count);
-    }
-
-    /** 配方树摘要，供日志/调试命令输出。 */
-    public static String describe(RecipeNode node) {
-        StringBuilder sb = new StringBuilder();
-        describe(node, sb, 0);
-        return sb.toString();
-    }
-
-    private static void describe(RecipeNode node, StringBuilder sb, int depth) {
-        if (node == null) {
-            return;
-        }
-        if (depth > 0) {
-            sb.append(" + ");
-        }
-        ItemStack[] items = node.getIngredient() == null ? new ItemStack[0] : node.getIngredient().getItems();
-        String name = items.length > 0 && !items[0].isEmpty()
-                ? items[0].getItem().toString()
-                : "?";
-        sb.append(name).append('x').append(node.getCount());
-        if (node.getStep() != null) {
-            sb.append('[').append(node.getStep().recipeId()).append(']');
-        }
-        for (RecipeNode child : node.getChildren()) {
-            describe(child, sb, depth + 1);
-        }
     }
 
     /** 配方的完整候选信息（用于打分，不对外）。 */

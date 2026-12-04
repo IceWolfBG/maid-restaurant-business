@@ -40,7 +40,8 @@ public class GameplayConfig {
                 "默认 10 相当于完全交给排班表决定。该值同时兼作 OTC 包装货架补货的缺额阈值（同一个口径，不是两个数）。").defineInRange("minPlatesToWash", 10, 1, 10);
         FAVORABILITY_BONUS = BUILDER.comment("好感度小费倍率（0-1.0，默认0.1）：堂食送餐交付时，女仆好感等级 1/2/3 分别有 15%/20%/30% 概率触发小费，小费 = 订单报酬 × 好感等级 × 本值（上限为报酬的 300%）；0 = 关闭小费。").defineInRange("favorabilityBonus", 0.1, 0.0, 1.0);
         BUBBLE_COOLDOWN = BUILDER.comment("女仆对话气泡冷却时间（tick，20tick=1秒，默认200=10秒，0=无冷却）").defineInRange("bubbleCooldown", 200, 0, 1200);
-        RECIPE_MAX_DEPTH = BUILDER.comment("配方展开最大深度（1-10，默认6）：从成品的直接原料算第1层，层数越多越能吃掉排班表里的烹饪指南。").defineInRange("recipeMaxDepth", 6, 1, 10);
+        RECIPE_MAX_DEPTH = BUILDER.comment("自动展开最大深度（1-10，默认6）：没放烹饪指南的菜，女仆自己往下追几层（从成品的直接原料算第1层）。",
+                "玩家放了书的菜整条路线按书走，不受这个值限制——书里展开多深就做多深。").defineInRange("recipeMaxDepth", 6, 1, 10);
         BUILDER.pop();
         SPEC = BUILDER.build();
 
@@ -86,7 +87,7 @@ public class GameplayConfig {
         return bubbleCooldown;
     }
 
-    /** 配方展开的最大层数，从成品的直接原料算第 1 层。 */
+    /** 自动展开的最大层数（从成品的直接原料算第 1 层）。玩家放书的菜不受它限制。 */
     public static int getRecipeMaxDepth() {
         return Math.max(1, Math.min(10, recipeMaxDepth));
     }

@@ -54,7 +54,8 @@ public class GameplayConfig {
                 .comment("女仆对话气泡冷却时间（tick，20tick=1秒，默认200=10秒，0=无冷却）")
                 .defineInRange("bubbleCooldown", 200, 0, 1200);
         RECIPE_MAX_DEPTH = BUILDER
-                .comment("配方展开最大深度（1-10，默认6）：从成品的直接原料算第1层，层数越多越能吃掉排班表里的烹饪指南。")
+                .comment("自动展开最大深度（1-10，默认6）：没放烹饪指南的菜，女仆自己往下追几层（从成品的直接原料算第1层）。",
+                        "玩家放了书的菜整条路线按书走，不受这个值限制——书里展开多深就做多深。")
                 .defineInRange("recipeMaxDepth", 6, 1, 10);
         BUILDER.pop();
         SPEC = BUILDER.build();
@@ -86,7 +87,7 @@ public class GameplayConfig {
         return bubbleCooldown;
     }
 
-    /** 配方展开的最大层数，从成品的直接原料算第 1 层。 */
+    /** 自动展开的最大层数（从成品的直接原料算第 1 层）。玩家放书的菜不受它限制。 */
     public static int getRecipeMaxDepth() {
         return Math.max(1, Math.min(10, recipeMaxDepth));
     }

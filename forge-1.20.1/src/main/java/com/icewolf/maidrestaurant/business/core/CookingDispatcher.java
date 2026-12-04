@@ -1735,8 +1735,6 @@ public final class CookingDispatcher {
                             source, key.name(), dish.itemId, reqCount, dish.missing,
                             dish.cook == null ? "-" : dish.cook.getName().getString(), bound, request.id, landing,
                             mode, materialBrief(dish, outstanding));
-                    Diag.debug("[烹饪派发] 树 {} = {}",
-                            dish.itemId, CookingTreeBuilder.describe(dish.plan.node));
                     // 成品直取：把「本体供给源认为这道成品在哪几个容器、各几个」打出来。
                     // 排查「不做菜直接要成品」时，这一行能直接看出数的是哪口箱子/操作台。
                     if (dish.plan.fromStock && dish.stock != null && dish.plan.node != null) {

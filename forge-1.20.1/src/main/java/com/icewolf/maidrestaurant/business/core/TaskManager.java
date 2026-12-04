@@ -528,12 +528,12 @@ public class TaskManager {
     public void tick(long currentTick, ServerLevel level) {
         this.currentTick = currentTick;
 
-        // 性能调试：每100tick（5秒）汇总一次扫描/同步/缓存统计（默认关闭，正常游玩零刷屏）。
+        // 性能调试：每1200tick（60秒）汇总一次扫描/同步/缓存统计（默认关闭，正常游玩零刷屏）。
         // tick 每个维度都会调用，static 计数器为全局合计，同一 gameTime 只汇总一次，避免三维度重复打印。
-        if (PerformanceConfig.debugPerformance && currentTick > 0L && currentTick % 100L == 0L
+        if (PerformanceConfig.debugPerformance && currentTick > 0L && currentTick % 1200L == 0L
                 && lastPerfSummaryTick != currentTick) {
             lastPerfSummaryTick = currentTick;
-            MaidRestaurantBusiness.LOGGER.debug("[性能调试] 近5秒: 速递站找站扫描{}次(遍历{}chunk/{}个BE/{}μs), 进度同步实际{}/理论{}包, 洗碗脏盘/架子缓存命中{}次/立方回退{}次",
+            MaidRestaurantBusiness.LOGGER.debug("[性能调试] 近60秒: 速递站找站扫描{}次(遍历{}chunk/{}个BE/{}μs), 进度同步实际{}/理论{}包, 洗碗脏盘/架子缓存命中{}次/立方回退{}次",
                 perfStationScans, perfStationChunks, perfStationBEs, perfStationScanNanos / 1000L,
                 perfSyncSent, perfSyncWould, perfDishCacheHit, perfDishFallback);
             perfStationScans = 0; perfStationChunks = 0; perfStationBEs = 0; perfStationScanNanos = 0;

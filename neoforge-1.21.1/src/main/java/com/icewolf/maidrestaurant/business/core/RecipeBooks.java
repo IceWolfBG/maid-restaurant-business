@@ -27,21 +27,20 @@ import net.minecraft.world.level.Level;
 /**
  * 排班表 27 格「烹饪指南」的解析 / 校验 / 缓存 / 查找。
  *
- * <p>一本书就是本体 {@code CookingGuideItem} 的 {@code recipe_root} NBT，即一棵
- * {@link RecipeNode}。我们只接受<b>基础配方</b>：根节点带 {@link RecipeStep}，
- * 直接子节点全部是叶子。玩家在书里展开的更深层在 GUI 入口就被拒绝。
+ * <p>一本书就是本体 {@code CookingGuideItem} 的 {@code recipe_root} NBT，也就是一棵完整的
+ * {@link RecipeNode}（{@code deserializeNBT} 会读 {@code children}，所以书里玩家展开的子配方
+ * 是真实存在的）。
  *
- * <p>展开时只用这本书的「第一层」：根节点的 step + 用配方缓存重建的直接子节点。
- * 更深层由我们自己在 27 格里继续找书，形成多层树。
+ * <p><b>书管整条路线，和自动展开互斥</b>：
+ * <ul>
+ *   <li>成品在 27 格里有书 → <b>整棵树按书走</b>，玩家展开几层就是几层，不受
+ *       {@code recipeMaxDepth}（那是自动展开的上限）约束；</li>
+ *   <li>没有书 → 每一层都由 {@link AutoRecipes} 自动挑，受 {@code recipeMaxDepth} 约束。</li>
+ * </ul>
+ * 两者不混用：书里的某一层如果玩家没展开（节点 {@code step == null}），那它就是叶子，
+ * 要现成料，系统不会替它自动补。
  */
 public final class RecipeBooks {
-
-    /**
-     * 展开深度的旧常量，仅为兼容保留；实际判定走
-     * {@link com.icewolf.maidrestaurant.business.config.GameplayConfig#getRecipeMaxDepth()}。
-     * 从成品的直接子节点算第 1 层，默认最多展开到第 6 层。
-     */
-    public static final int MAX_DEPTH = 6;
 
     private static final ResourceLocation GUIDE_ID =
             ResourceLocation.fromNamespaceAndPath("maid_restaurant", "cooking_guide");
@@ -49,43 +48,67 @@ public final class RecipeBooks {
     /** boardPos.asLong() → 解析缓存。版本号由 BE 提供，变化即失效。 */
     private static final Map<Long, Cached> CACHE = new HashMap<Long, Cached>();
 
-    /** 一本书解析出来的可用配方（第一层）。 */
-    public static final class Expansion {
+    /**
+     * 一本书：玩家指定的那条完整路线。
+     *
+     * <p>{@link #root} 是缓存里共享的实例，本体执行时会往节点写 {@code progress}/{@code count},
+     * 所以每次使用前必须 {@link #copyOf} 一份。
+     */
+    public static final class Book {
         public final int slot;
-        /** 书根节点的产物 Ingredient（第一个候选物品的显示/索引用）。 */
-        public final Ingredient output;
-        /** 根节点产物的物品集合，用于叶子 Ingredient 的 test。 */
+        /** 整棵树（含玩家在指南里展开的子配方）。只读，使用前请 copy。 */
+        public final RecipeNode root;
+        /** 根节点产物的物品集合，用于按成品匹配。 */
         public final Set<Item> outputItems;
         public final ResourceLocation capabilityId;
         public final ResourceLocation recipeId;
-        public final ICookCapability capability;
-        public final Recipe<?> recipe;
-        /** 必须来自 {@link RecipeCacheBuilder#getIngredientStacks} 的原始实例。 */
-        public final List<IngredientStack> inputs;
         /** 单次产出份数，从配方结果取，不读书自身的 count。 */
         public final int resultCount;
 
-        Expansion(int slot, Ingredient output, Set<Item> outputItems,
-                  ResourceLocation capabilityId, ResourceLocation recipeId,
-                  ICookCapability capability, Recipe<?> recipe,
-                  List<IngredientStack> inputs, int resultCount) {
+        Book(int slot, RecipeNode root, Set<Item> outputItems,
+             ResourceLocation capabilityId, ResourceLocation recipeId, int resultCount) {
             this.slot = slot;
-            this.output = output;
+            this.root = root;
             this.outputItems = outputItems;
             this.capabilityId = capabilityId;
             this.recipeId = recipeId;
-            this.capability = capability;
-            this.recipe = recipe;
-            this.inputs = inputs;
             this.resultCount = resultCount;
         }
+    }
+
+    /**
+     * 书树的最大层数。
+     *
+     * <p>书是玩家在指南 GUI 里手动画的，正常深度远小于此；但 NBT 可以被外部工具伪造，
+     * 递归拷贝与逐层设备校验都需要一个硬上限，否则一棵畸形树能直接打爆调用栈。
+     */
+    public static final int MAX_BOOK_DEPTH = 64;
+
+    /** 深拷贝一棵书树：缓存实例会被本体写状态，多单共用会串味。超过 {@link #MAX_BOOK_DEPTH} 的层被截断。 */
+    public static RecipeNode copyOf(RecipeNode source) {
+        return copyOf(source, 0);
+    }
+
+    private static RecipeNode copyOf(RecipeNode source, int depth) {
+        if (source == null || depth > MAX_BOOK_DEPTH) {
+            return null;
+        }
+        RecipeNode copy = new RecipeNode(source.getIngredient(), source.getCount(), source.getStep());
+        copy.setCount(source.getCount());
+        for (RecipeNode child : source.getChildren()) {
+            RecipeNode childCopy = copyOf(child, depth + 1);
+            if (childCopy != null) {
+                copy.addChild(childCopy);
+            }
+        }
+        return copy;
     }
 
     private static final class Cached {
         final long version;
         /** 这份缓存属于哪个维度：BlockPos#asLong 不含维度，跨维度同坐标会撞同一个键。 */
         final String dim;
-        final List<Expansion> all = new ArrayList<Expansion>();
+        final List<Book> books = new ArrayList<Book>();
         final long stamp;
 
         Cached(long version, String dim, long stamp) {
@@ -121,12 +144,33 @@ public final class RecipeBooks {
             return "这本书没有配方，请先在烹饪指南里选一道菜";
         }
         if (level != null) {
-            ICookCapability capability = MaidRestaurantCompat.capability(step.capabilityID());
-            if (capability == null) {
-                return "这本书用的厨具在当前存档里不存在（可能是缺少对应模组）";
+            // 整棵树逐层校验：书里的每一层都会被执行，任何一层失效都会让女仆卡在半路
+            return validateTree(root, level);
+        }
+        return null;
+    }
+
+    /** 递归校验书树的每一层（厨具存在、配方能解析）。返回 {@code null} 表示整棵树都可用。 */
+    private static String validateTree(RecipeNode node, ServerLevel level) {
+        if (node == null) {
+            return null;
+        }
+        RecipeStep step = node.getStep();
+        if (step != null) {
+            if (step.capabilityID() == null || step.recipeId() == null) {
+                return "这本书有一层的配方数据不完整，请重新制作";
+            }
+            if (MaidRestaurantCompat.capability(step.capabilityID()) == null) {
+                return "这本书用到的厨具在当前存档里不存在（可能是缺少对应模组）";
             }
             if (recipeOf(level, step.recipeId()) == null) {
-                return "这本书对应的配方在当前存档里找不到，请重新制作";
+                return "这本书有一层对应的配方在当前存档里找不到，请重新制作";
+            }
+        }
+        for (RecipeNode child : node.getChildren()) {
+            String bad = validateTree(child, level);
+            if (bad != null) {
+                return bad;
             }
         }
         return null;
@@ -165,12 +209,7 @@ public final class RecipeBooks {
         if (step == null || step.capabilityID() == null || step.recipeId() == null) {
             return "这本书没有配方，请先在烹饪指南里选一道菜";
         }
-        for (RecipeNode child : root.getChildren()) {
-            if (child != null && child.getStep() != null) {
-                return "这本书里还有展开的子配方。本系统只认最基础的配方（一道菜 + 它的直接原料），"
-                        + "子配方请不要在书里展开——放到排班表后由系统按需展开。请先在烹饪指南里把子配方收掉";
-            }
-        }
+        // 书里展开的子配方现在是<b>合法且生效</b>的：整棵树就是这条菜的最终路线
         return null;
     }
 
@@ -228,31 +267,43 @@ public final class RecipeBooks {
             if (stack.isEmpty() || validate(stack, level) != null) {
                 continue;
             }
-            Expansion ex = parseBook(i, stack, level);
-            if (ex != null) {
-                next.all.add(ex);
+            Book book = parseBook(i, stack, level);
+            if (book != null) {
+                next.books.add(book);
             }
         }
         CACHE.put(key, next);
         return next;
     }
 
-    private static Expansion parseBook(int slot, ItemStack stack, ServerLevel level) {
+    private static Book parseBook(int slot, ItemStack stack, ServerLevel level) {
         try {
             CompoundTag rootTag = CookingGuideItem.getRecipeRoot(stack);
             RecipeNode root = RecipeNode.fromNBT(rootTag);
             RecipeStep step = root.getStep();
+            if (step == null || step.capabilityID() == null || step.recipeId() == null) {
+                return null;
+            }
             ICookCapability capability = MaidRestaurantCompat.capability(step.capabilityID());
             Recipe<?> recipe = recipeOf(level, step.recipeId());
             if (capability == null || recipe == null) {
                 return null;
             }
-            List<IngredientStack> inputs = RecipeCacheBuilder.getIngredientStacks(step.recipeId());
-            if (inputs == null || inputs.isEmpty()) {
-                // 配方缓存里没有这条配方时<b>不做展开</b>：退回 getRequiredIngredients 会得到
-                // 非缓存实例，本体 getCachedIngredient() 的 findStack 匹配不上 → required() 返回 0
-                // → 静默少放料。宁可不展开（等同没放这本书），也不要做出一道假菜。
-                return null;
+            // 老书只有根节点（玩家只选了一道菜、没在指南里往下展开）。本体 NodePlanner 要求
+            // 「带 step 且 children 非空」才开火，所以这里按配方缓存补一层直接原料——
+            // 这一层不是「自动展开」，而是配方自身的输入，补上才等价于「指定做法、原料要现成」。
+            // 玩家真展开过（children 非空）就原样用他的树。
+            if (root.getChildren().isEmpty()) {
+                List<IngredientStack> direct = RecipeCacheBuilder.getIngredientStacks(step.recipeId());
+                if (direct == null || direct.isEmpty()) {
+                    return null;
+                }
+                for (IngredientStack ingredientStack : direct) {
+                    RecipeNode child = new RecipeNode(ingredientStack.getIngredient(),
+                            Math.max(1, ingredientStack.getCount()), null);
+                    child.setCount(Math.max(1, ingredientStack.getCount()));
+                    root.addChild(child);
+                }
             }
             Set<Item> items = new HashSet<Item>();
             for (ItemStack s : root.getIngredient().getItems()) {
@@ -260,11 +311,14 @@ public final class RecipeBooks {
                     items.add(s.getItem());
                 }
             }
+            if (items.isEmpty()) {
+                return null;
+            }
             ItemStack result = recipe.getResultItem(level.registryAccess());
             int resultCount = result == null || result.isEmpty() ? 1 : Math.max(1, result.getCount());
-            return new Expansion(slot, root.getIngredient(), Collections.unmodifiableSet(items),
-                    step.capabilityID(), step.recipeId(), capability, recipe,
-                    Collections.unmodifiableList(new ArrayList<IngredientStack>(inputs)), resultCount);
+            // 整棵树原样保留：玩家在指南里展开的子配方就是最终路线，不再按「基础配方」截断
+            return new Book(slot, root, Collections.unmodifiableSet(items),
+                    step.capabilityID(), step.recipeId(), resultCount);
         } catch (Throwable t) {
             return null;
         }
@@ -272,46 +326,23 @@ public final class RecipeBooks {
 
     /** 当前排班表里有没有可用的食谱。 */
     public boolean isEmpty() {
-        return data == null || data.all.isEmpty();
+        return data == null || data.books.isEmpty();
     }
 
     /**
-     * 找一本能把 {@code leaf} 这个原料做出来的书。
+     * 找一本指定了这道<b>成品</b>的书。
      *
-     * <p>逐格扫描，跳过「配方失效 / 厨具不满足」的，返回第一个真正可用的 —— 不能首格命中即止，
-     * 否则玩家放了两本同产物不同做法的书时会废掉一本。
+     * <p>只按根产物匹配——书管的是整条路线，不再参与中间产物的选择。
+     * 同一道菜放了多本时取第一本（玩家想换做法就把旧书拿走）。
      */
-    public Expansion find(ServerLevel level, Ingredient leaf, KitchenStock.CookStock stock) {
-        if (data == null || leaf == null || leaf.isEmpty() || level == null) {
+    public Book bookFor(Item item) {
+        if (data == null || item == null) {
             return null;
         }
-        Set<Item> wanted = new HashSet<Item>();
-        for (ItemStack s : leaf.getItems()) {
-            if (!s.isEmpty()) {
-                wanted.add(s.getItem());
+        for (Book book : data.books) {
+            if (book.outputItems.contains(item)) {
+                return book;
             }
-        }
-        if (wanted.isEmpty()) {
-            return null;
-        }
-        for (Expansion ex : data.all) {
-            boolean matches = false;
-            for (Item item : ex.outputItems) {
-                if (wanted.contains(item)) {
-                    matches = true;
-                    break;
-                }
-            }
-            if (!matches) {
-                continue;
-            }
-            if (ex.recipe == null || ex.capability == null) {
-                continue;
-            }
-            if (stock != null && !stock.unknown() && !stock.hasCapability(ex.capabilityId)) {
-                continue;
-            }
-            return ex;
         }
         return null;
     }

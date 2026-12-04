@@ -543,12 +543,12 @@ public class TaskManager {
     public void tick(long currentTick, ServerLevel level) {
         this.currentTick = currentTick;
 
-        // 性能调试：每100tick（5秒）汇总一次（放在CHECK_INTERVAL节流之前，保证非扫描tick也能打印）。
+        // 性能调试：每1200tick（60秒）汇总一次（放在CHECK_INTERVAL节流之前，保证非扫描tick也能打印）。
         // tick 每个维度都会调用，static 计数器为全局合计，同一 gameTime 只汇总一次，避免三维度重复打印。
-        if (PerformanceConfig.debugPerformance && currentTick > 0 && currentTick % 100L == 0L
+        if (PerformanceConfig.debugPerformance && currentTick > 0 && currentTick % 1200L == 0L
                 && lastPerfSummaryTick != currentTick) {
             lastPerfSummaryTick = currentTick;
-            MaidRestaurantBusiness.LOGGER.debug("[性能调试] 近5秒: 速递站找站扫描={}次(遍历chunk={},方块实体={},耗时={}ms), 同步应发={}/实发={}, 洗碗缓存命中={}/回退立方扫描={}",
+            MaidRestaurantBusiness.LOGGER.debug("[性能调试] 近60秒: 速递站找站扫描={}次(遍历chunk={},方块实体={},耗时={}ms), 同步应发={}/实发={}, 洗碗缓存命中={}/回退立方扫描={}",
                 perfStationScans, perfStationChunks, perfStationBEs,
                 String.format("%.3f", perfStationScanNanos / 1_000_000.0),
                 perfSyncWould, perfSyncSent, perfDishCacheHit, perfDishFallback);
