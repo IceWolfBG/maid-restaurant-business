@@ -1,0 +1,6 @@
+{
+  "name": "设备",
+  "description": "排班表、菜单、点单铃、速递站",
+  "icon": "maid_restaurant_business:schedule_board",
+  "sortnum": 1
+}

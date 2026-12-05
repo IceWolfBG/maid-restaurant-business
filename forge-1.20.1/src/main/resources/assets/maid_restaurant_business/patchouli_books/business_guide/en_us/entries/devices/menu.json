@@ -1,0 +1,29 @@
+{
+  "name": "Restaurant Menu",
+  "icon": "maid_restaurant_business:restaurant_menu",
+  "category": "maid_restaurant_business:devices",
+  "sortnum": 1,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant_business:restaurant_menu",
+      "text": "A menu copies one machine's dishes.$(br2)1　Shift + right-click machine: copy dishes$(br)2　Right-click block: serving point$(br)3　Right-click air: order",
+      "title": "Three steps"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "The serving point must be within 24 blocks and in the same dimension.$(br2)Containers take the food inside; an ordinary block gets the plate on top.",
+      "title": "Serving point"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "One machine may carry several menus, each with its own price and look.$(br2)A menu ID, assigned on first bind, owns its price sheet.$(br2)Old menus need one more bind.",
+      "title": "Several menus"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "A menu can be handed over or left in the shop.$(br2)Orders pay from the Order to Cook wallet.$(br2)No cross-dimension; past 24 blocks it refuses.",
+      "title": "For customers"
+    }
+  ]
+}

@@ -50,8 +50,8 @@ public class RecipeManageScreen extends AbstractContainerScreen<RecipeManageMenu
                 GUI_WIDTH, GUI_HEIGHT, GUI_WIDTH, GUI_HEIGHT);
 
         // 标题画在贴图自带的深棕木牌上：浅金 + 关阴影（金字配黑阴影压在浅色纸上会晃眼）
-        drawCenteredNoShadow(graphics, Component.literal("配方管理"), y + 7, 0xF7D98C);
-        drawCenteredNoShadow(graphics, Component.literal("放入烹饪指南书，派单时按需展开"),
+        drawCenteredNoShadow(graphics, Component.translatable("screen.business.recipe.title"), y + 7, 0xF7D98C);
+        drawCenteredNoShadow(graphics, Component.translatable("screen.business.recipe.hint"),
                 y + HINT_Y, 0x7A5638);
     }
 

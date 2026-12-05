@@ -1,23 +1,22 @@
 package com.icewolf.maidrestaurant.business.core;
 
 
-import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
-import com.icewolf.maidrestaurant.business.util.Diag;
 import cn.breezeth.ordertocook.block.entity.DishwasherBlockEntity;
+import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
+import com.icewolf.maidrestaurant.business.util.Diag;
+import java.util.*;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
-
-import java.util.*;
 
 /**
  * 中心化任务管理器
@@ -366,7 +365,7 @@ public class TaskManager {
     }
 
     /**
-     * 丢弃一个尚未交付执行的任务（如定向分配失败、放弃占位），清理索引并释放其厨具占用。
+     * 丢弃一个尚未交付执行的任务（如定向分配失败、放弃占位），清理索引并释放其占用的目标位。
      */
     public void discardTask(String taskId) {
         if (taskId == null) return;
@@ -448,7 +447,7 @@ public class TaskManager {
             registerFailureBackoff(task.taskType, task.targetPos);
             long duration = currentTick - task.createTime;
             long sinceHeartbeat = currentTick - task.lastHeartbeat;
-            Diag.flow("taskmanager:450", "任务失败: id={} 类型={} 状态={} 女仆={} 目标={} 原因={} 已运行={}tick 最后心跳={}tick前", taskId, task.taskType, task.status, maidUUID, task.targetPos, reason, duration, sinceHeartbeat);
+            Diag.flow("task.fail", "任务失败: id={} 类型={} 状态={} 女仆={} 目标={} 原因={} 已运行={}tick 最后心跳={}tick前", taskId, task.taskType, task.status, maidUUID, task.targetPos, reason, duration, sinceHeartbeat);
         }
     }
 
@@ -498,7 +497,7 @@ public class TaskManager {
                 long timeout = getTaskTimeout(task.taskType);
                 long stuckThreshold = (long)(timeout * 1.5); // 超过超时时间1.5倍视为卡住
                 if (currentTick - task.lastHeartbeat > stuckThreshold) {
-                    Diag.flow("taskmanager:501", "TaskManager: 女仆 {} 的任务 {} 卡住超过 {} tick（阈值{}），强制释放", maidUUID, taskId, currentTick - task.lastHeartbeat, stuckThreshold);
+                    Diag.flow("task.stuck", "TaskManager: 女仆 {} 的任务 {} 卡住超过 {} tick（阈值{}），强制释放", maidUUID, taskId, currentTick - task.lastHeartbeat, stuckThreshold);
                     failTask(maidUUID, "任务卡住，强制释放");
                     return false;
                 }
@@ -518,7 +517,7 @@ public class TaskManager {
                 long assignedDuration = currentTick - task.assignTime;
                 if (assignedDuration > getAssignedTimeout()) {
                     toFail.add(task.taskId);
-                    Diag.flow("taskmanager:522", "[TaskManager] ASSIGNED任务超时: id={} 类型={} 女仆={} 分配时长={}tick（阈值{}），自动失败重新分配", task.taskId, task.taskType, task.assignedMaid, assignedDuration, getAssignedTimeout());
+                    Diag.flow("task.assigned_timeout", "[TaskManager] ASSIGNED任务超时: id={} 类型={} 女仆={} 分配时长={}tick（阈值{}），自动失败重新分配", task.taskId, task.taskType, task.assignedMaid, assignedDuration, getAssignedTimeout());
                 }
             }
         }
@@ -548,7 +547,7 @@ public class TaskManager {
         if (PerformanceConfig.debugPerformance && currentTick > 0 && currentTick % 1200L == 0L
                 && lastPerfSummaryTick != currentTick) {
             lastPerfSummaryTick = currentTick;
-            MaidRestaurantBusiness.LOGGER.debug("[性能调试] 近60秒: 速递站找站扫描={}次(遍历chunk={},方块实体={},耗时={}ms), 同步应发={}/实发={}, 洗碗缓存命中={}/回退立方扫描={}",
+            Diag.debug("[性能调试] 近60秒: 速递站找站扫描={}次(遍历chunk={},方块实体={},耗时={}ms), 同步应发={}/实发={}, 洗碗缓存命中={}/回退立方扫描={}",
                 perfStationScans, perfStationChunks, perfStationBEs,
                 String.format("%.3f", perfStationScanNanos / 1_000_000.0),
                 perfSyncWould, perfSyncSent, perfDishCacheHit, perfDishFallback);
@@ -571,7 +570,7 @@ public class TaskManager {
             try {
                 OrderBridge.tickOrders(level, businessManager);
             } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.error("TaskManager: 自动接单异常", t);
+                Diag.warnEvery("tick.auto_accept", 1200L, "TaskManager: 自动接单异常", t);
             }
         }
 
@@ -580,7 +579,7 @@ public class TaskManager {
         try {
             scanMachineArea(level);
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("TaskManager: 区域扫描异常", t);
+            Diag.warnEvery("tick.region_scan", 1200L, "TaskManager: 区域扫描异常", t);
         }
 
         // 清理ASSIGNED状态超时的任务（女仆未开始交互，自动失败重新分配）
@@ -598,7 +597,7 @@ public class TaskManager {
             // PENDING任务超时检测：如果超过30秒没有女仆领取，自动移除
             if (task.status == TaskStatus.PENDING) {
                 if (currentTick - task.createTime > getPendingTimeout()) {
-                    Diag.flow("taskmanager:603", "TaskManager: PENDING任务 {} 类型={} 超时（{}tick无女仆领取），自动移除", task.taskId, task.taskType, currentTick - task.createTime);
+                    Diag.flow("task.pending_timeout", "TaskManager: PENDING任务 {} 类型={} 超时（{}tick无女仆领取），自动移除", task.taskId, task.taskType, currentTick - task.createTime);
                     toRemove.add(task.taskId);
                 }
                 continue;
@@ -609,7 +608,7 @@ public class TaskManager {
             long timeout = getTaskTimeout(task.taskType);
             long hardStuckThreshold = (long) (timeout * getStuckMultiplier());
             if (task.createTime > 0 && currentTick - task.createTime > hardStuckThreshold) {
-                Diag.flow("taskmanager:615", "TaskManager: 任务 {} 类型={} 激进卡住检测触发（创建后{}tick超过阈值{}），强制释放，分配女仆={}", task.taskId, task.taskType, currentTick - task.createTime, hardStuckThreshold, task.assignedMaid);
+                Diag.flow("task.hard_stuck", "TaskManager: 任务 {} 类型={} 激进卡住检测触发（创建后{}tick超过阈值{}），强制释放，分配女仆={}", task.taskId, task.taskType, currentTick - task.createTime, hardStuckThreshold, task.assignedMaid);
                 // 强制释放
                 if (task.assignedMaid != null) {
                     tasksByMaid.remove(task.assignedMaid);
@@ -625,7 +624,7 @@ public class TaskManager {
 
             // 检查超时（基于心跳）
             if (currentTick - task.lastHeartbeat > timeout) {
-                Diag.flow("taskmanager:632", "TaskManager: 任务 {} 类型={} 超时（{}tick无心跳），重试次数={}", task.taskId, task.taskType, currentTick - task.lastHeartbeat, task.retryCount);
+                Diag.flow("task.no_heartbeat", "TaskManager: 任务 {} 类型={} 超时（{}tick无心跳），重试次数={}", task.taskId, task.taskType, currentTick - task.lastHeartbeat, task.retryCount);
 
                 if (task.retryCount < getMaxRetries()) {
                     // 重试：让原女仆重新执行

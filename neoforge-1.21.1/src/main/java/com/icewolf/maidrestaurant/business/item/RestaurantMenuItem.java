@@ -3,6 +3,7 @@ package com.icewolf.maidrestaurant.business.item;
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
 import com.icewolf.maidrestaurant.business.client.screen.RestaurantOrderScreen;
 import com.icewolf.maidrestaurant.business.core.PlayerOrderManager;
+import com.icewolf.maidrestaurant.business.util.TooltipWrap;
 import java.util.List;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -65,8 +66,8 @@ public class RestaurantMenuItem extends Item {
     }
 
     @Override
+    @OnlyIn(Dist.CLIENT)
     public void appendHoverText(ItemStack stack, net.minecraft.world.item.Item.TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
-        tooltip.add(Component.translatable("tooltip.business.restaurant_menu").withStyle(ChatFormatting.GRAY));
-        tooltip.add(Component.translatable("tooltip.business.restaurant_menu_wip").withStyle(ChatFormatting.DARK_RED));
+        TooltipWrap.add(tooltip, "tooltip.business.restaurant_menu", ChatFormatting.GRAY);
     }
 }

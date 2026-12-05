@@ -1,16 +1,21 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
-import com.icewolf.maidrestaurant.business.util.Diag;
 import cn.breezeth.ordertocook.core.ModConstants;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.util.ItemStackUtils;
-import com.icewolf.maidrestaurant.business.util.LogThrottle;
 import com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -38,13 +43,6 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemHandlerHelper;
-
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
 
 /**
  * 玩家订单点单铃召唤侍者（玩家自动接单扩展）。
@@ -271,7 +269,7 @@ public final class PlayerOrderBellBridge {
         // 否则「全程 1800tick」会在她走向操作台的路上到期，订单被当成 abandoned 掉回铃边。
         data.putLong(TAG_START, serverLevel.getGameTime());
         if (PerformanceConfig.debugPerformance) {
-            MaidRestaurantBusiness.LOGGER.debug("[点单铃] 玩家交单成功 侍者={} 订单={} 寻路操作台={} 兜底挂单夹={}",
+            Diag.flow("bell.submit", "[点单铃] 玩家交单成功 侍者={} 订单={} 寻路操作台={} 兜底挂单夹={}",
                     maid.getName().getString(), data.getString(TAG_ORDER_ID), landing.counter, landing.clip);
         }
         maid.swing(InteractionHand.OFF_HAND);
@@ -314,12 +312,12 @@ public final class PlayerOrderBellBridge {
                 try {
                     process(serverTick(maid, level), maid, level, manager);
                 } catch (Throwable t) {
-                    MaidRestaurantBusiness.LOGGER.error("[点单铃] 侍者 {} 推进异常，结束任务", maid.getName().getString(), t);
+                    Diag.error("[点单铃] 侍者 {} 推进异常，结束任务", maid.getName().getString(), t);
                     abandon(level, maid);
                 }
             }
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("[点单铃] tickActive 异常", t);
+            Diag.warnEvery("tick.bell", 1200L, "[点单铃] tickActive 异常", t);
         }
     }
 
@@ -370,7 +368,7 @@ public final class PlayerOrderBellBridge {
             return;
         }
         if (data.contains(TAG_START) && now - data.getLong(TAG_START) > TOTAL_TIMEOUT_TICKS) {
-            Diag.flow("playerorderbellbridge:373", "[点单铃] 侍者 {} 全程超时，结束任务", maid.getName().getString());
+            Diag.flow("bell.timeout", "[点单铃] 侍者 {} 全程超时，结束任务", maid.getName().getString());
             abandon(level, maid);
             return;
         }
@@ -400,7 +398,7 @@ public final class PlayerOrderBellBridge {
             if (now - since > WAIT_TICKS) {
                 // 玩家没交互：正常收尾，订单仍在玩家手里
                 if (PerformanceConfig.debugPerformance) {
-                    MaidRestaurantBusiness.LOGGER.debug("[点单铃] 侍者 {} 等单 5 秒无交互，正常结束",
+                    Diag.flow("bell.waiter_idle", "[点单铃] 侍者 {} 等单 5 秒无交互，正常结束",
                             maid.getName().getString());
                 }
                 finish(level, maid, false);
@@ -479,7 +477,7 @@ public final class PlayerOrderBellBridge {
         BlockPos counter = BlockPos.of(data.getLong(TAG_TARGET));
         if (PerformanceConfig.debugPerformance) {
             BlockEntity targetBe = level.getBlockEntity(counter);
-            MaidRestaurantBusiness.LOGGER.debug("[点单铃] 落单尝试 订单={} 操作台={} 目标方块={} 兜底挂单夹={}",
+            Diag.flow("bell.place_try", "[点单铃] 落单尝试 订单={} 操作台={} 目标方块={} 兜底挂单夹={}",
                     wantId, counter, targetBe == null ? "无" : targetBe.getClass().getSimpleName(),
                     data.contains(TAG_CLIP) ? BlockPos.of(data.getLong(TAG_CLIP)) : "无");
         }
@@ -517,7 +515,7 @@ public final class PlayerOrderBellBridge {
         // 先回背包，由上层决定等待还是掉铃边，绝不吞单
         returnOrderToBag(level, inv, order, maid.blockPosition());
         if (PerformanceConfig.debugPerformance) {
-            MaidRestaurantBusiness.LOGGER.debug("[点单铃] 落单兜底全失败 侍者={} 订单={} 空夹数={}",
+            Diag.flow("bell.place_fail", "[点单铃] 落单兜底全失败 侍者={} 订单={} 空夹数={}",
                     maid.getName().getString(), wantId,
                     TaskManager.getInstance().getCachedEmptyClips(level, machine).size());
         }
@@ -571,7 +569,7 @@ public final class PlayerOrderBellBridge {
             return;
         }
         if (PerformanceConfig.debugPerformance) {
-            MaidRestaurantBusiness.LOGGER.debug("[点单铃] 侍者 {} 等待{}超时，订单掉回铃边",
+            Diag.flow("bell.wait_timeout", "[点单铃] 侍者 {} 等待{}超时，订单掉回铃边",
                     maid.getName().getString(), what);
         }
         dropOrdersAtBell(level, maid, bell);
@@ -659,9 +657,6 @@ public final class PlayerOrderBellBridge {
     }
 
     private static EntityMaid findCandidate(ServerLevel level, BlockPos bell, BlockPos machine, Landing landing) {
-        if (!MaidUtils.canAcceptWorker(level, machine)) {
-            return null;
-        }
         EntityMaid best = null;
         double bestDist = Double.MAX_VALUE;
         StringBuilder skipped = com.icewolf.maidrestaurant.business.config.PerformanceConfig.debugPerformance
@@ -821,7 +816,7 @@ public final class PlayerOrderBellBridge {
         CompoundTag data = maid.getPersistentData();
         BlockPos bell = data.contains(TAG_BELL) ? BlockPos.of(data.getLong(TAG_BELL)) : maid.blockPosition();
         if (PerformanceConfig.debugPerformance) {
-            MaidRestaurantBusiness.LOGGER.debug("[点单铃] abandon 侍者={} 阶段={} 落点={} 订单={}",
+            Diag.flow("bell.abandon", "[点单铃] abandon 侍者={} 阶段={} 落点={} 订单={}",
                     maid.getName().getString(), data.getInt(TAG_STAGE),
                     data.contains(TAG_TARGET) ? BlockPos.of(data.getLong(TAG_TARGET)) : "无",
                     data.getString(TAG_ORDER_ID));

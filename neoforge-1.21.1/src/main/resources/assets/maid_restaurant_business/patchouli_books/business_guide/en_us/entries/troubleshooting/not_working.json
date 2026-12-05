@@ -1,0 +1,23 @@
+{
+  "name": "Maids Not Working",
+  "icon": "minecraft:redstone_torch",
+  "category": "maid_restaurant_business:troubleshooting",
+  "sortnum": 0,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "Check in order:$(br)1　machine named?$(br)2　license name matches?$(br)3　job correct?$(br)4　board bound, master switch on?$(br)5　toggle on, level high enough?",
+      "title": "Check in order"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "Still nothing:$(br)maid farther than 24 blocks$(br)no appliance or ingredient in the zones$(br)dine-in only, so takeout is not handled$(br)menu inert until the machine is bound and the point set",
+      "title": "Other causes"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "$(li)/mrb$(li)/mrb cookinfo$(li)/mrb diag$(br2)Settings, missing items and scheduling, in that order.$(br)Failures are silent by default; enable the debug switch in performance.toml.",
+      "title": "Diagnostics"
+    }
+  ]
+}

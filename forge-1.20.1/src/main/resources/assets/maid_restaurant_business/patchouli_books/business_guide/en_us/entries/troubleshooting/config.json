@@ -1,0 +1,23 @@
+{
+  "name": "Config",
+  "icon": "minecraft:writable_book",
+  "category": "maid_restaurant_business:troubleshooting",
+  "sortnum": 1,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "All in config/maid_restaurant_business/:$(br2)automation.toml　toggles$(br)gameplay.toml　levels, delay, tips, depth$(br)performance　scan radii; safety　timeouts$(br)takeout.toml　station",
+      "title": "Five files"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "Common settings:$(br2)acceptDelay 200 (10 s)$(br)priorityMode PRESTIGE or FIFO$(br)favorabilityBonus 0.1; 0 disables tips$(br)acceptDelivery false by default",
+      "title": "Common keys"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "An operator can change most settings in game:$(br2)/mrb set <key> <value>, for example /mrb set acceptDelivery true.$(br2)Applied at once, and written back.",
+      "title": "Quick edits"
+    }
+  ]
+}

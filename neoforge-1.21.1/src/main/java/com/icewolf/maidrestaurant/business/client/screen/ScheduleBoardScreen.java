@@ -40,15 +40,15 @@ public class ScheduleBoardScreen extends AbstractContainerScreen<ScheduleBoardMe
     private final List<FeatureButton> featureButtons = new ArrayList<FeatureButton>();
 
     private static final class FeatureButton {
-        final String name;
+        final String nameKey;
         final String color;
         final int requiredLevel;
         final BooleanSupplier state;
         Button button;
         String text = "";
 
-        FeatureButton(String name, String color, int requiredLevel, BooleanSupplier state) {
-            this.name = name;
+        FeatureButton(String nameKey, String color, int requiredLevel, BooleanSupplier state) {
+            this.nameKey = nameKey;
             this.color = color;
             this.requiredLevel = requiredLevel;
             this.state = state;
@@ -74,21 +74,21 @@ public class ScheduleBoardScreen extends AbstractContainerScreen<ScheduleBoardMe
 
         // ========== 总控设置区域 ==========
         // 营业时间按钮（点击循环切换白天/黑天/全天/歇业）
-        workScheduleBtn = addRenderableWidget(Button.builder(Component.literal("§e营业时间: " + menu.getScheduleName()), btn -> {
+        workScheduleBtn = addRenderableWidget(Button.builder(workScheduleText(menu.getWorkSchedule()), btn -> {
             int newVal = (menu.getWorkSchedule() + 1) % 4;
             net.neoforged.neoforge.network.PacketDistributor.sendToServer(new ScheduleBoardUpdatePacket(menu.getBlockPos(), ScheduleBoardUpdatePacket.TYPE_WORK_SCHEDULE, newVal));
-            btn.setMessage(Component.literal("§e营业时间: " + getScheduleName(newVal)));
+            btn.setMessage(workScheduleText(newVal));
         }).bounds(centerX, y + 28, 150, btnHeight).build());
         
         // 总自动化开关
-        autoEnabledBtn = addRenderableWidget(Button.builder(Component.literal(getToggleText(menu.isAutoEnabled())), btn -> {
+        autoEnabledBtn = addRenderableWidget(Button.builder(toggleText(menu.isAutoEnabled()), btn -> {
             boolean newVal = !menu.isAutoEnabled();
             net.neoforged.neoforge.network.PacketDistributor.sendToServer(new ScheduleBoardUpdatePacket(menu.getBlockPos(), ScheduleBoardUpdatePacket.TYPE_AUTO_ENABLED, newVal));
-            btn.setMessage(Component.literal(getToggleText(newVal)));
+            btn.setMessage(toggleText(newVal));
         }).bounds(centerX, y + 28 + rowGap, 150, btnHeight).build());
 
         // 自动接单开关（3 级解锁，等级不足时按钮显示「未解锁」且不响应点击）
-        autoAcceptBtn = addFeature("自动接单", "§b", 3, menu::isAutoAccept,
+        autoAcceptBtn = addFeature("screen.business.schedule_board.name.auto_accept", "§b", 3, menu::isAutoAccept,
                 v -> net.neoforged.neoforge.network.PacketDistributor.sendToServer(new ScheduleBoardUpdatePacket(menu.getBlockPos(), ScheduleBoardUpdatePacket.TYPE_AUTO_ACCEPT, v)),
                 centerX, y + 28 + rowGap * 2, 150, btnHeight);
 
@@ -96,32 +96,32 @@ public class ScheduleBoardScreen extends AbstractContainerScreen<ScheduleBoardMe
         int funcStartY = y + 28 + rowGap * 3 + 8;
 
         // 自动配送（0 级）
-        autoDeliveryBtn = addFeature("配送", "", 0, menu::isAutoDelivery,
+        autoDeliveryBtn = addFeature("screen.business.schedule_board.name.delivery", "", 0, menu::isAutoDelivery,
                 v -> net.neoforged.neoforge.network.PacketDistributor.sendToServer(new ScheduleBoardUpdatePacket(menu.getBlockPos(), ScheduleBoardUpdatePacket.TYPE_AUTO_DELIVERY, v)),
                 leftX, funcStartY, 85, btnHeight);
 
         // 自动装盘/打包（0 级）
-        autoPackagingBtn = addFeature("装盘", "", 0, menu::isAutoPackaging,
+        autoPackagingBtn = addFeature("screen.business.schedule_board.name.packaging", "", 0, menu::isAutoPackaging,
                 v -> net.neoforged.neoforge.network.PacketDistributor.sendToServer(new ScheduleBoardUpdatePacket(menu.getBlockPos(), ScheduleBoardUpdatePacket.TYPE_AUTO_PACKAGING, v)),
                 rightX, funcStartY, 85, btnHeight);
 
         // 自动烹饪（1 级）
-        autoCookingBtn = addFeature("烹饪", "", 1, menu::isAutoCooking,
+        autoCookingBtn = addFeature("screen.business.schedule_board.name.cooking", "", 1, menu::isAutoCooking,
                 v -> net.neoforged.neoforge.network.PacketDistributor.sendToServer(new ScheduleBoardUpdatePacket(menu.getBlockPos(), ScheduleBoardUpdatePacket.TYPE_AUTO_COOKING, v)),
                 leftX, funcStartY + rowGap, 85, btnHeight);
 
         // 自动预烹饪（4 级）
-        autoPreCookingBtn = addFeature("预烹饪", "", 4, menu::isAutoPreCooking,
+        autoPreCookingBtn = addFeature("screen.business.schedule_board.name.pre_cooking", "", 4, menu::isAutoPreCooking,
                 v -> net.neoforged.neoforge.network.PacketDistributor.sendToServer(new ScheduleBoardUpdatePacket(menu.getBlockPos(), ScheduleBoardUpdatePacket.TYPE_AUTO_PRE_COOKING, v)),
                 rightX, funcStartY + rowGap, 85, btnHeight);
 
         // 自动收盘子（2 级）
-        autoCollectBtn = addFeature("收盘", "", 2, menu::isAutoCollect,
+        autoCollectBtn = addFeature("screen.business.schedule_board.name.collect", "", 2, menu::isAutoCollect,
                 v -> net.neoforged.neoforge.network.PacketDistributor.sendToServer(new ScheduleBoardUpdatePacket(menu.getBlockPos(), ScheduleBoardUpdatePacket.TYPE_AUTO_COLLECT, v)),
                 leftX, funcStartY + rowGap * 2, 85, btnHeight);
 
         // 自动洗碗（2 级）
-        autoWashBtn = addFeature("洗碗", "", 2, menu::isAutoWash,
+        autoWashBtn = addFeature("screen.business.schedule_board.name.wash", "", 2, menu::isAutoWash,
                 v -> net.neoforged.neoforge.network.PacketDistributor.sendToServer(new ScheduleBoardUpdatePacket(menu.getBlockPos(), ScheduleBoardUpdatePacket.TYPE_AUTO_WASH, v)),
                 rightX, funcStartY + rowGap * 2, 85, btnHeight);
 
@@ -129,14 +129,14 @@ public class ScheduleBoardScreen extends AbstractContainerScreen<ScheduleBoardMe
 
         // ========== 洗碗阈值区域 ==========
         int washAreaY = funcStartY + rowGap * 3 + 6;
-        int washBtnY = washAreaY + 14;
+        int washBtnY = washAreaY + 15;
         int smallBtnHeight = 16;
         
         // 铃铛声开关
-        bellEnabledBtn = addRenderableWidget(Button.builder(Component.literal("§e铃声 " + getOnOff(menu.isBellEnabled())), btn -> {
+        bellEnabledBtn = addRenderableWidget(Button.builder(Component.translatable("screen.business.schedule_board.bell", onOff(menu.isBellEnabled())), btn -> {
             boolean newVal = !menu.isBellEnabled();
             net.neoforged.neoforge.network.PacketDistributor.sendToServer(new ScheduleBoardUpdatePacket(menu.getBlockPos(), ScheduleBoardUpdatePacket.TYPE_BELL_ENABLED, newVal));
-            btn.setMessage(Component.literal("§e铃声 " + getOnOff(newVal)));
+            btn.setMessage(Component.translatable("screen.business.schedule_board.bell", onOff(newVal)));
         }).bounds(leftX, washBtnY, 52, smallBtnHeight).build());
         
         // 洗碗阈值减号
@@ -152,8 +152,8 @@ public class ScheduleBoardScreen extends AbstractContainerScreen<ScheduleBoardMe
         }).bounds(x + GUI_WIDTH - 98, washBtnY, 18, smallBtnHeight).build());
 
         // ========== 配方管理入口 ==========
-        int recipeBtnY = washAreaY + 50;
-        addRenderableWidget(Button.builder(Component.literal("§d配方管理"), btn -> {
+        int recipeBtnY = washAreaY + 52;
+        addRenderableWidget(Button.builder(Component.translatable("screen.business.schedule_board.recipe_btn"), btn -> {
             // 1.21.1 的 MenuType 只有两参工厂，客户端要先把坐标存在静态里，开屏时读
             RecipeManageMenu.setPendingBlockPos(menu.getBlockPos());
             net.neoforged.neoforge.network.PacketDistributor.sendToServer(new OpenRecipeMenuPacket(menu.getBlockPos()));
@@ -165,16 +165,18 @@ public class ScheduleBoardScreen extends AbstractContainerScreen<ScheduleBoardMe
         return !GameplayConfig.levelBasedProgression || menu.getRestaurantLevel() >= requiredLevel;
     }
 
-    private String featureText(FeatureButton f) {
+    /** 按钮文案：全部走语言键，随客户端语言切换；未解锁时只留灰字提示。 */
+    private Component featureText(FeatureButton f) {
+        Component name = Component.translatable(f.nameKey);
         if (!isUnlocked(f.requiredLevel)) {
-            return "§7" + f.name + ": 未解锁";
+            return Component.translatable("screen.business.schedule_board.feature.locked", name);
         }
-        return f.color + f.name + ": " + getOnOff(f.state.getAsBoolean());
+        return Component.literal(f.color).append(name).append(": ").append(onOff(f.state.getAsBoolean()));
     }
 
-    private Button addFeature(String name, String color, int requiredLevel, BooleanSupplier state,
+    private Button addFeature(String nameKey, String color, int requiredLevel, BooleanSupplier state,
                               Consumer<Boolean> setter, int x, int y, int w, int h) {
-        FeatureButton f = new FeatureButton(name, color, requiredLevel, state);
+        FeatureButton f = new FeatureButton(nameKey, color, requiredLevel, state);
         f.button = Button.builder(Component.literal(""), btn -> {
             if (!isUnlocked(f.requiredLevel)) {
                 return;
@@ -189,7 +191,7 @@ public class ScheduleBoardScreen extends AbstractContainerScreen<ScheduleBoardMe
     /** 服务端等级同步到达后，把按钮文案与可点击状态刷成最新值。 */
     private void refreshFeatureButtons() {
         for (FeatureButton f : featureButtons) {
-            String text = featureText(f);
+            String text = featureText(f).getString();
             if (!text.equals(f.text)) {
                 f.text = text;
                 f.button.setMessage(Component.literal(text));
@@ -198,22 +200,21 @@ public class ScheduleBoardScreen extends AbstractContainerScreen<ScheduleBoardMe
         }
     }
 
-    private String getToggleText(boolean enabled) {
-        return enabled ? "总开关: 开" : "总开关: 关";
+    private static Component scheduleName(int schedule) {
+        int s = (schedule >= 0 && schedule <= 3) ? schedule : 2;
+        return Component.translatable("screen.business.schedule_board.schedule." + s);
     }
 
-    private String getOnOff(boolean on) {
-        return on ? "§a开" : "§c关";
+    private static Component workScheduleText(int schedule) {
+        return Component.translatable("screen.business.schedule_board.work_schedule", scheduleName(schedule));
     }
-    
-    private String getScheduleName(int schedule) {
-        return switch (schedule) {
-            case 0 -> "白天";
-            case 1 -> "黑天";
-            case 2 -> "全天";
-            case 3 -> "歇业";
-            default -> "全天";
-        };
+
+    private static Component toggleText(boolean enabled) {
+        return Component.translatable("screen.business.schedule_board.toggle." + (enabled ? "on" : "off"));
+    }
+
+    private static Component onOff(boolean on) {
+        return Component.translatable("screen.business.schedule_board.state." + (on ? "on" : "off"));
     }
 
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
@@ -236,16 +237,16 @@ public class ScheduleBoardScreen extends AbstractContainerScreen<ScheduleBoardMe
         graphics.blit(BG_TEXTURE, x, y, GUI_WIDTH, GUI_HEIGHT, 0, 0, 128, 128, 128, 128);
 
         // 标题文字
-        graphics.drawCenteredString(this.font, Component.literal("§6§l✦ 排班表 ✦"), x + GUI_WIDTH / 2, y + 8, 0xFF4A2C0A);
+        graphics.drawCenteredString(this.font, Component.translatable("screen.business.schedule_board.title"), x + GUI_WIDTH / 2, y + 8, 0xFF4A2C0A);
 
         // ========== 总控设置区域 ==========
         // 区域标签（在按钮上方）
-        graphics.drawCenteredString(this.font, Component.literal("§7§o── 总控设置 ──"), x + GUI_WIDTH / 2, y + 20, 0xFF6B4423);
+        graphics.drawCenteredString(this.font, Component.translatable("screen.business.schedule_board.section.control"), x + GUI_WIDTH / 2, y + 20, 0xFF6B4423);
 
         // ========== 功能开关区域 ==========
         int funcStartY = y + 28 + rowGap * 3 + 8;
         // 区域标签（在按钮上方）
-        graphics.drawCenteredString(this.font, Component.literal("§7§o── 功能开关 ──"), x + GUI_WIDTH / 2, funcStartY - 10, 0xFF6B4423);
+        graphics.drawCenteredString(this.font, Component.translatable("screen.business.schedule_board.section.feature"), x + GUI_WIDTH / 2, funcStartY - 10, 0xFF6B4423);
 
         // ========== 洗碗阈值区域 ==========
         int washAreaY = funcStartY + rowGap * 3 + 6;
@@ -254,12 +255,12 @@ public class ScheduleBoardScreen extends AbstractContainerScreen<ScheduleBoardMe
         graphics.fill(x + 12, washAreaY, x + GUI_WIDTH - 12, washAreaY + 1, 0x808B6914);
         graphics.fill(x + 12, washAreaY + 35, x + GUI_WIDTH - 12, washAreaY + 36, 0x808B6914);
         // 洗碗阈值标签
-        graphics.drawCenteredString(this.font, Component.literal("§6§l洗碗阈值"), x + GUI_WIDTH / 2, washAreaY + 4, 0xFF4A2C0A);
+        graphics.drawCenteredString(this.font, Component.translatable("screen.business.schedule_board.section.wash"), x + GUI_WIDTH / 2, washAreaY + 3, 0xFF4A2C0A);
         // 洗碗阈值数值（显示在加减按钮中间）
-        graphics.drawCenteredString(this.font, Component.literal("§l§e" + menu.getMinPlatesToWash() + " §r§7盘"), x + GUI_WIDTH / 2 + 5, washAreaY + 18, 0xFF4A2C0A);
+        graphics.drawCenteredString(this.font, Component.translatable("screen.business.schedule_board.wash_count", menu.getMinPlatesToWash()), x + GUI_WIDTH / 2 + 5, washAreaY + 18, 0xFF4A2C0A);
 
         // ========== 配方管理区域 ==========
-        graphics.drawCenteredString(this.font, Component.literal("§7§o── 配方管理 ──"),
+        graphics.drawCenteredString(this.font, Component.translatable("screen.business.schedule_board.section.recipe"),
                 x + GUI_WIDTH / 2, washAreaY + 39, 0xFF6B4423);
     }
 

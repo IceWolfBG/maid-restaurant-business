@@ -1,0 +1,23 @@
+{
+  "name": "顾客点单",
+  "icon": "minecraft:written_book",
+  "category": "maid_restaurant_business:business",
+  "sortnum": 0,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "右键空气打开点单界面。$(br2)左侧为菜品，通过加减按钮调整份数，最多 6 种、每种 6 份，最低 0 份。$(br2)光标悬停在图标上显示菜名，超过 8 道时用滚轮翻页。",
+      "title": "界面"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "普通 30 分钟，按原价；加急 15 分钟，1.5 倍；特急 10 分钟，2 倍。$(br2)小费四档：0、10%、20%、30%，计入总价并归店。$(br2)未打包即超时全额退款；已打包后超时，退还一半。",
+      "title": "时限与小费"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "外带交付外卖袋，按下单了价格的 1.8 倍结算。$(br2)堂食交付餐盘，右键开盖，按菜品种类分次食用，最多 3 批，仅下单者可开。$(br2)开盖即结算。",
+      "title": "堂食与外带"
+    }
+  ]
+}

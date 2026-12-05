@@ -1,0 +1,25 @@
+{
+  "name": "Order Bell & Clip",
+  "icon": "maid_restaurant:order_bell",
+  "category": "maid_restaurant_business:devices",
+  "sortnum": 2,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant:order_bell",
+      "text": "Right-click the bell to summon a waiter, then right-click that waiter within 5 seconds.$(br2)Miss it and the waiter leaves, the order staying with the player.",
+      "title": "The bell"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "All three must hold:$(br)1　autoAccept true in automation.toml$(br)2　Auto-accept on at the board$(br)3　machine at level 3$(br2)An active machine within 24 blocks is required too; one bell, one waiter.",
+      "title": "Response conditions"
+    },
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant_business:order_clip",
+      "text": "The waiter puts the order in the first countertop slot or an empty clip.$(br2)If both are full it declines and returns the order.",
+      "title": "The clip"
+    }
+  ]
+}

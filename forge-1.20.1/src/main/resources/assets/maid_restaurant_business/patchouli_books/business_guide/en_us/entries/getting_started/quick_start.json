@@ -1,0 +1,35 @@
+{
+  "name": "Four Steps",
+  "icon": "ordertocook:order_machine",
+  "category": "maid_restaurant_business:getting_started",
+  "sortnum": 1,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "ordertocook:order_machine",
+      "text": "Name the machine via \"Restaurant Naming\" on its screen.$(br2)An unnamed machine still prints tickets, but no license matches it, so maids skip its orders.",
+      "title": "1. Name the machine"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "Countertop serves; dishes land there, and the fridge stores them for the countertop to draw.$(br2)Dishwasher washes plates, shelf keeps them; ingredients go in the storage zone.",
+      "title": "2. Build the service area"
+    },
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant_business:schedule_board",
+      "text": "Place it within 16 blocks (8 vertically) and interact to bind the nearest machine.$(br2)One board per machine; see $(l:maid_restaurant_business:devices/schedule_board)Schedule Board$().",
+      "title": "3. Bind the board"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "Chef: Chef job, Chef License, shop name, zones.$(br2)Waiter: Waiter job, Waiter License, same name.$(br2)Shift + right-click the machine to copy its name onto the license.",
+      "title": "4. Issue licenses"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "Shift + right-click the machine to copy dishes; a plain right-click only opens it.$(br2)Right-click a block for the serving point, air to order; details in $(l:maid_restaurant_business:devices/menu)Restaurant Menu$().",
+      "title": "5. Start taking orders"
+    }
+  ]
+}

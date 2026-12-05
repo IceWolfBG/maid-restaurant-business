@@ -48,7 +48,7 @@ public class CommandHandler {
 
     private static int showStatus(CommandContext<CommandSourceStack> ctx) {
         CommandSourceStack src = (CommandSourceStack)ctx.getSource();
-        src.sendSuccess(() -> Component.literal((String)"\u00a76=== \u5973\u4ec6\u9910\u5385\uff1a\u7ecf\u8425 \u914d\u7f6e ==="), false);
+        src.sendSuccess(() -> Component.literal((String)"\u00a76=== \u5973\u4ec6\u9910\u5385\uff1a\u8425\u4e1a\u4e2d \u914d\u7f6e ==="), false);
         src.sendSuccess(() -> Component.literal((String)("\u00a7e\u81ea\u52a8\u63a5\u5355: \u00a7f" + AutomationConfig.autoAccept)), false);
         src.sendSuccess(() -> Component.literal((String)("\u00a7e\u63a5\u5916\u5356\u5355: \u00a7f" + AutomationConfig.acceptDelivery)), false);
         src.sendSuccess(() -> Component.literal((String)("\u00a7e\u81ea\u52a8\u88c5\u76d8: \u00a7f" + AutomationConfig.autoPack)), false);

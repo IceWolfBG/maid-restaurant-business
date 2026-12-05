@@ -1,0 +1,29 @@
+{
+  "name": "排班表",
+  "icon": "maid_restaurant_business:schedule_board",
+  "category": "maid_restaurant_business:devices",
+  "sortnum": 0,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant_business:schedule_board",
+      "text": "排班表用来激活自动化，一个打单机只能绑定一个排班表。$(br2)在打单机 16 格内放下且交互，自动绑定最近的打单机。",
+      "title": "绑定"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "关闭总开关会停止整店运作。$(br2)营业时间沿用打单机自身的开关：全天常开，歇业常关，白天与黑天分别在日出、日落时切换一次。$(br2)铃声为收工提示音，可关闭；洗碗阈值决定脏盘累积到多少块才开始清洗，范围 1 至 10。",
+      "title": "总控"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "功能随打单机等级逐项开放，等级不足时按钮为禁用状态，点击无响应。$(br2)各级开放的内容见 $(l:maid_restaurant_business:automation/levels)等级解锁$()。",
+      "title": "功能与等级"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "配方页放入烹饪指南后，女仆按书执行，不受展开深度限制。$(br2)未放书时由模组自行展开，最多 6 层。$(br2)锅铲、菜刀、筛子按工具计，各需一份。",
+      "title": "配方来源"
+    }
+  ]
+}

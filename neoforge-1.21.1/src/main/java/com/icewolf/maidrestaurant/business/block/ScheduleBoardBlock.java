@@ -113,7 +113,7 @@ public class ScheduleBoardBlock extends BaseEntityBlock {
         // 尝试自动绑定最近的打单机
         if (!board.hasBoundMachine()) {
             if (board.tryBindNearestMachine(level)) {
-                player.sendSystemMessage(Component.literal("§a排班表已自动绑定最近的打单机"));
+                player.sendSystemMessage(Component.translatable("message.business.board.bound"));
             } else {
                 // 检查是否因为打单机已被其他排班表绑定
                 boolean hasMachineButBound = false;
@@ -125,9 +125,9 @@ public class ScheduleBoardBlock extends BaseEntityBlock {
                     }
                 }
                 if (hasMachineButBound) {
-                    player.sendSystemMessage(Component.literal("§c附近的打单机已被其他排班表绑定，一个打单机只能绑定一个排班表"));
+                    player.sendSystemMessage(Component.translatable("message.business.board.bound_elsewhere"));
                 } else {
-                    player.sendSystemMessage(Component.literal("§e未找到打单机，请确保打单机在16格范围内"));
+                    player.sendSystemMessage(Component.translatable("message.business.board.no_machine"));
                 }
             }
         }

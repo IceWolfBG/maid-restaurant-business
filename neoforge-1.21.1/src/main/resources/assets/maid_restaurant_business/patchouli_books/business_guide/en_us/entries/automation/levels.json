@@ -1,0 +1,18 @@
+{
+  "name": "Unlock Levels",
+  "icon": "minecraft:experience_bottle",
+  "category": "maid_restaurant_business:automation",
+  "sortnum": 2,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "The level lives on the machine.$(br2)$(li)0　Delivery, Plating$(li)1　Cooking$(li)2　Collect, Washing$(li)3　Auto-accept$(li)4　Pre-cooking$(br2)Each toggle is described under $(l:maid_restaurant_business:devices/schedule_board)Schedule Board$().",
+      "title": "Levels"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "To skip levels, an operator may run:$(br2)/mrb set levelBasedProgression false$(br2)Every toggle opens at once; the value is also written back.",
+      "title": "Skipping levels"
+    }
+  ]
+}

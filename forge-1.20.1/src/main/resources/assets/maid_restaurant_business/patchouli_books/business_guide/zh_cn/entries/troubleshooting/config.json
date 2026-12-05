@@ -1,0 +1,23 @@
+{
+  "name": "配置",
+  "icon": "minecraft:writable_book",
+  "category": "maid_restaurant_business:troubleshooting",
+  "sortnum": 1,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "配置文件均位于 config/maid_restaurant_business/：$(br)automation.toml　开关、外卖$(br)gameplay.toml　等级、优先级、延迟、小费$(br)performance.toml　搜索半径$(br)safety.toml　超时$(br)takeout.toml　速递站",
+      "title": "五个文件"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "常用配置项：$(br2)acceptDelay 默认 200，即 10 秒$(br)priorityMode：PRESTIGE 按金额，FIFO 先到先得$(br)favorabilityBonus 默认 0.1，设为 0 关闭好感小费$(br)acceptDelivery 默认 false",
+      "title": "常用键"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "多数设置无需手改文件，由管理员执行 $(br)/mrb set <键> <值> 即可。$(br2)例如 /mrb set acceptDelivery true。$(br2)修改即时生效并写回文件。",
+      "title": "快捷修改"
+    }
+  ]
+}

@@ -1,22 +1,19 @@
 package com.icewolf.maidrestaurant.business.core;
 
+import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
+import com.icewolf.maidrestaurant.business.util.Diag;
+import java.lang.reflect.Method;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
-import java.lang.reflect.Method;
 
 /**
  * 打包/装盘兼容工具类
  * 同时支持 Forge 版本（CountertopAutomationApi）和 Fabric 版本（直接调用 TakeoutBoxBlockEntity 方法）
  */
 public class PackagingCompat {
-    private static final Logger LOGGER = LogManager.getLogger("PackagingCompat");
     private static Boolean hasAutomationApi = null;
     private static Method executeMethod = null;
     private static Class<?> actionClass = null;
@@ -44,7 +41,7 @@ public class PackagingCompat {
                 tryPackOrderMethod = TakeoutBoxBlockEntity.class.getMethod("tryPackOrder", Player.class);
                 tryPlateOrderMethod = TakeoutBoxBlockEntity.class.getMethod("tryPlateOrder", Player.class);
             } catch (NoSuchMethodException ex) {
-                LOGGER.error("PackagingCompat: 无法获取 tryPackOrder/tryPlateOrder 方法", ex);
+                Diag.error("PackagingCompat: 无法获取 tryPackOrder/tryPlateOrder 方法", ex);
             }
         }
     }
@@ -75,7 +72,7 @@ public class PackagingCompat {
                     return (Boolean) successMethod.invoke(result);
                 }
             } catch (Exception e) {
-                LOGGER.error("PackagingCompat: CountertopAutomationApi.execute 调用失败", e);
+                Diag.warnEvery("pack.api.execute_fail", 1200L, "PackagingCompat: CountertopAutomationApi.execute 调用失败", e);
             }
             return false;
         } else {
@@ -94,7 +91,7 @@ public class PackagingCompat {
                     }
                 }
             } catch (Exception e) {
-                LOGGER.error("PackagingCompat: TakeoutBoxBlockEntity 方法调用失败", e);
+                Diag.warnEvery("pack.api.direct_fail", 1200L, "PackagingCompat: TakeoutBoxBlockEntity 方法调用失败", e);
             }
             return false;
         }

@@ -1,5 +1,6 @@
 package com.icewolf.maidrestaurant.business.item;
 
+import com.icewolf.maidrestaurant.business.util.TooltipWrap;
 import java.util.List;
 import javax.annotation.Nullable;
 import net.minecraft.ChatFormatting;
@@ -34,7 +35,7 @@ public class TooltipBlockItem extends BlockItem {
         super.appendHoverText(stack, level, tooltip, flag);
         if (Screen.hasShiftDown()) {
             for (String key : tooltipKeys) {
-                tooltip.add(Component.translatable(key).withStyle(ChatFormatting.GRAY));
+                TooltipWrap.add(tooltip, key, ChatFormatting.GRAY);
             }
         } else {
             tooltip.add(Component.translatable("tooltips.maid_restaurant_business.shift_hint")

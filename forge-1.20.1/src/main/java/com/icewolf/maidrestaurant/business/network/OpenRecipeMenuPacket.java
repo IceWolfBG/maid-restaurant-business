@@ -48,7 +48,7 @@ public class OpenRecipeMenuPacket {
             }
             NetworkHooks.openScreen(sender,
                     new SimpleMenuProvider((id, inv, p) ->
-                            new RecipeManageMenu(id, inv, board), Component.literal("配方管理")),
+                            new RecipeManageMenu(id, inv, board), Component.translatable("screen.business.recipe.title")),
                     buf -> buf.writeBlockPos(msg.pos));
         });
         ctx.get().setPacketHandled(true);

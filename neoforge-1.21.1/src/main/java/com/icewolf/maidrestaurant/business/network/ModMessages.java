@@ -92,5 +92,24 @@ public class ModMessages {
                 if (context.player() instanceof net.minecraft.server.level.ServerPlayer sp) payload.handle(sp);
             })
         );
+        registrar.playToServer(
+            ShopConfigRequestPacket.TYPE,
+            ShopConfigRequestPacket.STREAM_CODEC,
+            (payload, context) -> context.enqueueWork(() -> {
+                if (context.player() instanceof net.minecraft.server.level.ServerPlayer sp) payload.handle(sp);
+            })
+        );
+        registrar.playToClient(
+            ShopConfigSyncPacket.TYPE,
+            ShopConfigSyncPacket.STREAM_CODEC,
+            (payload, context) -> context.enqueueWork(payload::handleClient)
+        );
+        registrar.playToServer(
+            MenuPriceSetPacket.TYPE,
+            MenuPriceSetPacket.STREAM_CODEC,
+            (payload, context) -> context.enqueueWork(() -> {
+                if (context.player() instanceof net.minecraft.server.level.ServerPlayer sp) payload.handle(sp);
+            })
+        );
     }
 }

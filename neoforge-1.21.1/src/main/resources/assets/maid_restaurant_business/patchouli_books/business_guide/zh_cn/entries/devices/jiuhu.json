@@ -1,0 +1,24 @@
+{
+  "name": "酒狐速递站",
+  "icon": "maid_restaurant_business:jiuhu_station",
+  "category": "maid_restaurant_business:devices",
+  "sortnum": 3,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant_business:jiuhu_station",
+      "text": "仅处理下单了的外卖订单。$(br2)经饭店菜单下的订单不经过此处，由女仆直接送至送餐点。",
+      "title": "配送范围"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "女仆将外卖袋送至站内，站按距离计算送达时间。$(br2)时间到后由隙间送出，订单完成，收益按等级扣除手续费后记入店主。",
+      "title": "送出方式"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "基础速度 2 格每秒，每级加 2，5 级封顶。$(br2)手续费 40% 起，每级减 5%，下限 20%。$(br2)使用下单了的升级装置右键升级。",
+      "title": "数值"
+    }
+  ]
+}

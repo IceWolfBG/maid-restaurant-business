@@ -5,7 +5,7 @@ license = "MIT"
 [[mods]]
 modId = "maid_restaurant_business"
 version = "${mod_version}"
-displayName = "[女仆餐厅：营业中] Maid Restaurant: Business (1.21.1 NeoForge)"
+displayName = "Maid Restaurant: Business"
 authors = "IceWolf"
 logoFile = "maid_restaurant_business.png"
 iconFile = "maid_restaurant_business.png"

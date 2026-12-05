@@ -1,0 +1,23 @@
+{
+  "name": "女仆不工作",
+  "icon": "minecraft:redstone_torch",
+  "category": "maid_restaurant_business:troubleshooting",
+  "sortnum": 0,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "按顺序核对：$(br)1　打单机是否已命名$(br)2　执照店名是否与之一致$(br)3　女仆职业是否正确$(br)4　排班表是否已绑定、总开关是否开启$(br)5　对应功能是否开启、等级是否足够",
+      "title": "逐项排查"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "仍无响应时，检查：$(br)女仆与机器的距离是否超过 24 格$(br)执照划定的区域内是否缺少厨具或食材$(br)若仅接堂食，外卖订单不会被处理$(br)菜单无法点单时，需先绑定机器再设定送餐点",
+      "title": "其他原因"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "$(li)/mrb$(li)/mrb cookinfo$(li)/mrb diag$(br2)依次列出当前设置、缺少的材料与调度状态。$(br)失败与放弃的明细默认不打印，需打开 performance.toml 的调试开关。",
+      "title": "诊断手段"
+    }
+  ]
+}

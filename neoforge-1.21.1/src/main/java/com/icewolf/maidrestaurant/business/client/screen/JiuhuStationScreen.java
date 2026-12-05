@@ -74,7 +74,7 @@ public class JiuhuStationScreen extends AbstractContainerScreen<JiuhuStationMenu
         int lvl = this.menu.getUpgradeLevel();
         int speed = TakeoutConfig.baseDeliverySpeed + lvl * TakeoutConfig.speedPerLevel;
         double actualFee = Math.max(TakeoutConfig.minFee, TakeoutConfig.baseFee - lvl * TakeoutConfig.feePerLevel);
-        g.drawString(this.font, speed + "格/秒",
+        g.drawString(this.font, net.minecraft.network.chat.Component.translatable("screen.business.jiuhu.speed", speed),
                 this.leftPos + 25, this.topPos + 72, 0xF0E0B8, false);
         String fee = Math.round(actualFee * 100.0) + "%";
         g.drawString(this.font, fee, this.leftPos + 139, this.topPos + 72, 0xF0E0B8, false);

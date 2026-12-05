@@ -1,0 +1,23 @@
+{
+  "name": "定价与外观",
+  "icon": "minecraft:gold_ingot",
+  "category": "maid_restaurant_business:business",
+  "sortnum": 1,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "设置按钮仅店主可见，即打单机的店长，或在机器尚无归属时第一个用菜单绑定它的玩家。$(br2)其他玩家看不到该按钮，伪造的数据包同样会被拒绝。",
+      "title": "修改权限"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "倍率范围 0.1 至 100，默认 1.00，可直接在数字框输入。$(br2)计算顺序为：先乘倍率并取整（最低 1），再乘时限系数，最后加小费。$(br2)倍率按菜单保存，同一台机器上的两份菜单可有不同定价。",
+      "title": "倍率"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "标题与背景图在同一页修改。$(br2)图片须为 PNG，不超过 512 KB，最长边不超过 1024 像素。$(br2)上传后顾客打开界面即可看到。",
+      "title": "标题与背景"
+    }
+  ]
+}

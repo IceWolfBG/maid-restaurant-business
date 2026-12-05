@@ -1,0 +1,17 @@
+{
+  "name": "Overview",
+  "icon": "maid_restaurant_business:guide_book",
+  "category": "maid_restaurant_business:getting_started",
+  "sortnum": 0,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "This mod replaces none of its dependencies; it adds management over an existing ticket and kitchen flow.$(br2)Tickets from Order to Cook, cooking from licensed maids, pricing and settlement from this mod.",
+      "title": "Position"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "Four layers, sharing the same maids and the same machine:$(br2)Maid Restaurant: licenses, jobs$(br)Order to Cook: machine, coins$(br)Cooking mods: appliances, dishes$(br)This mod: board, menus, prices"
+    }
+  ]
+}

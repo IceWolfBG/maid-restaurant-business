@@ -1,0 +1,6 @@
+{
+  "name": "Devices",
+  "description": "Board, menu, bell, station",
+  "icon": "maid_restaurant_business:schedule_board",
+  "sortnum": 1
+}

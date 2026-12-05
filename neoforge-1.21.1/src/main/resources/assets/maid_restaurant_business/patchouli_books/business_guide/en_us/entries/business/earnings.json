@@ -1,0 +1,28 @@
+{
+  "name": "Settlement",
+  "icon": "ordertocook:chef_coin_100",
+  "category": "maid_restaurant_business:business",
+  "sortnum": 2,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "Payments sit in escrow and settle once.$(br2)Unpacked or opened: all to the shop.$(br2)Timeout before packing: full refund; after packing: half back, half to the shop.",
+      "title": "Escrow"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "The owner is paid on unpack or open: coins to the inventory.$(br2)Offline, the sum waits per machine; right-click to collect later.$(br2)Anyone else only opens the machine's screen.",
+      "title": "Payout"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "Favour 1, 2 or 3 rolls 15%, 20%, 30% for a bonus on delivery.$(br2)Tip = payment x favour x 0.1, at most 300%.$(br2)It goes to the maid's owner, apart from the order.",
+      "title": "Favour tips"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "Commission applies to takeout only: 40% down to 20% at level 5.$(br2)Restaurant Menu orders never enter the station; the shop keeps it all.",
+      "title": "Commission"
+    }
+  ]
+}

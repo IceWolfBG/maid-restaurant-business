@@ -1,8 +1,8 @@
 package com.icewolf.maidrestaurant.business.core;
 
-import cn.breezeth.ordertocook.core.ModConstants;
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
 import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
+import cn.breezeth.ordertocook.core.ModConstants;
 import cn.breezeth.ordertocook.item.OrderItem;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
@@ -11,7 +11,6 @@ import com.icewolf.maidrestaurant.business.config.AutomationConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.util.ItemStackUtils;
-import com.icewolf.maidrestaurant.business.util.LogThrottle;
 import com.mastermarisa.maid_restaurant.core.plan.MaidSupplySource;
 import com.mastermarisa.maid_restaurant.core.plan.SupplyTarget;
 import com.mastermarisa.maid_restaurant.core.request.CookingRequest;
@@ -32,6 +31,7 @@ import java.util.Set;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.NonNullList;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
@@ -41,7 +41,6 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.core.registries.BuiltInRegistries;
 
 /**
  * OTC 订单 → 女仆餐厅 0.5.x 烹饪请求的派发器。
@@ -288,7 +287,7 @@ public final class CookingDispatcher {
             }
             pass.syncServingZones();
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("[烹饪派发] tick 异常", t);
+            Diag.warnEvery("tick.cooking", 1200L, "[烹饪派发] tick 异常", t);
         }
     }
 
@@ -1643,8 +1642,7 @@ public final class CookingDispatcher {
                             f.setAccessible(true);
                             ENTRY_OWNER_FIELD = f;
                         } catch (Throwable t) {
-                            MaidRestaurantBusiness.LOGGER.warn(
-                                    "[烹饪派发] 无法定位请求归属字段（本体可能升级了），退回 FIFO 认领", t);
+                            Diag.warn("dispatch.owner_field", "[烹饪派发] 无法定位请求归属字段（本体可能升级了），退回 FIFO 认领", t);
                         }
                     }
                     if (ENTRY_OWNER_FIELD == null) {

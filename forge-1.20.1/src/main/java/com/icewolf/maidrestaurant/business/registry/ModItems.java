@@ -1,5 +1,6 @@
 package com.icewolf.maidrestaurant.business.registry;
 
+import com.icewolf.maidrestaurant.business.item.GuideBookItem;
 import com.icewolf.maidrestaurant.business.item.RestaurantMenuItem;
 import com.icewolf.maidrestaurant.business.item.TooltipBlockItem;
 import com.icewolf.maidrestaurant.business.registry.ModBlocks;
@@ -19,6 +20,7 @@ public class ModItems {
     public static final RegistryObject<Item> ORDER_CLIP = ITEMS.register("order_clip", () -> new TooltipBlockItem((Block)ModBlocks.ORDER_CLIP.get(), new Item.Properties(), "tooltips.maid_restaurant_business.order_clip"));
     public static final RegistryObject<Item> RENDER_PROXY = ITEMS.register("render_proxy", () -> new Item(new Item.Properties()));
     public static final RegistryObject<Item> RESTAURANT_MENU = ITEMS.register("restaurant_menu", () -> new RestaurantMenuItem(new Item.Properties()));
+    public static final RegistryObject<Item> GUIDE_BOOK = ITEMS.register("guide_book", () -> new GuideBookItem(new Item.Properties().stacksTo(1)));
 
     public static void register(IEventBus eventBus) {
         ITEMS.register(eventBus);

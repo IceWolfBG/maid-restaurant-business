@@ -24,6 +24,7 @@ public class ModCreativeTabs {
                     output.accept(ModItems.JIUHU_STATION.get());
                     output.accept(ModItems.ORDER_CLIP.get());
                     output.accept(ModItems.RESTAURANT_MENU.get());
+                    output.accept(ModItems.GUIDE_BOOK.get());
                 })
                 .build()
         );

@@ -1,9 +1,9 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
-import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import java.lang.reflect.Field;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -40,7 +40,7 @@ public final class ProgressionManager {
                     // 尝试下一个字段名
                 }
             }
-            Diag.flow("progressionmanager:42", "Progression: failed to get restaurant level for machine at {}, all field names failed, defaulting to 0", machinePos);
+            Diag.warn("level.unknown_machine", "Progression: failed to get restaurant level for machine at {}, all field names failed, defaulting to 0", machinePos);
         }
         return 0;
     }
@@ -70,13 +70,5 @@ public final class ProgressionManager {
 
     public static boolean isAutoPreCookingUnlocked(ServerLevel level, BlockPos machinePos) {
         return ProgressionManager.isUnlocked(level, machinePos, LEVEL_AUTO_PRE_COOK);
-    }
-
-    public static int getMaxWorkers(ServerLevel level, BlockPos machinePos) {
-        int restaurantLevel = ProgressionManager.getRestaurantLevel(level, machinePos);
-        if (restaurantLevel >= 8) {
-            return 10;
-        }
-        return Math.min(restaurantLevel + 1, 10);
     }
 }

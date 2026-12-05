@@ -1,15 +1,15 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.DishwasherBlockEntity;
-import com.icewolf.maidrestaurant.business.util.Diag;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
-import com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.core.BusinessManager;
 import com.icewolf.maidrestaurant.business.core.MaidUtils;
 import com.icewolf.maidrestaurant.business.core.ProgressionManager;
+import com.icewolf.maidrestaurant.business.util.Diag;
+import com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper;
 import com.mojang.authlib.GameProfile;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
@@ -22,14 +22,14 @@ import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.ai.memory.MemoryModuleType;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
@@ -120,7 +120,7 @@ public class DishwashingBridge {
             }
         }
         catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("Dishwashing: isDirtyStage check failed", t);
+            Diag.error("Dishwashing: isDirtyStage check failed", t);
         }
         return false;
     }
@@ -153,7 +153,7 @@ public class DishwashingBridge {
             }
         }
         catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("Error in dishwashing scan", t);
+            Diag.warnEvery("tick.dishwashing", 1200L, "Error in dishwashing scan", t);
         }
     }
 
@@ -177,7 +177,7 @@ public class DishwashingBridge {
             // 总超时保护：300tick（15秒）
             long taskDuration = now - task.startTime;
             if (taskDuration > 300L) {
-                Diag.flow("dishwashingbridge:171", "收盘子: 任务总超时（{}tick），强制结束 女仆={}", taskDuration, maid.getName().getString());
+                Diag.flow("dish.collect_timeout", "收盘子: 任务总超时（{}tick），强制结束 女仆={}", taskDuration, maid.getName().getString());
                 TaskManager.getInstance().failTask(maid.getUUID(), "collect plate timeout");
                 task.cleanup();
                 it.remove();
@@ -264,7 +264,7 @@ public class DishwashingBridge {
             if (task.dishwasherPos != null && now % 10L == 0L) {
                 BlockEntity be = level.getBlockEntity(task.dishwasherPos);
                 if (!(be instanceof DishwasherBlockEntity)) {
-                    Diag.flow("dishwashingbridge:240", "洗碗: 洗碗机 {} 已消失，立即结束任务 女仆={} 当前状态={}", task.dishwasherPos, maid.getName().getString(), task.state);
+                    Diag.flow("dish.machine_gone", "洗碗: 洗碗机 {} 已消失，立即结束任务 女仆={} 当前状态={}", task.dishwasherPos, maid.getName().getString(), task.state);
                     TaskManager.getInstance().failTask(maid.getUUID(), "dishwasher disappeared");
                     task.cleanup();
                     it.remove();
@@ -275,7 +275,7 @@ public class DishwashingBridge {
             // 总超时保护：如果任务持续超过1200tick（60秒），强制结束，避免女仆永远卡住
             long taskDuration = now - task.startTime;
             if (taskDuration > 1200L) {
-                Diag.flow("dishwashingbridge:252", "洗碗: 任务总超时（{}tick，阈值1200tick），强制结束 女仆={} 当前状态={} 洗碗机={} 当前盘子={}", taskDuration, maid.getName().getString(), task.state, task.dishwasherPos, task.currentPlatePos);
+                Diag.flow("dish.timeout", "洗碗: 任务总超时（{}tick，阈值1200tick），强制结束 女仆={} 当前状态={} 洗碗机={} 当前盘子={}", taskDuration, maid.getName().getString(), task.state, task.dishwasherPos, task.currentPlatePos);
                 TaskManager.getInstance().failTask(maid.getUUID(), "dishwashing task total timeout");
                 task.cleanup();
                 it.remove();
@@ -296,7 +296,7 @@ public class DishwashingBridge {
                         break;
                     }
                     if (task.dishwasherPos == null) {
-                        Diag.flow("dishwashingbridge:274", "洗碗: 无洗碗机位置，任务结束 女仆={}", maid.getName().getString());
+                        Diag.flow("dish.no_machine_pos", "洗碗: 无洗碗机位置，任务结束 女仆={}", maid.getName().getString());
                         TaskManager.getInstance().failTask(maid.getUUID(), "no dishwasher position");
                         task.cleanup();
                         it.remove();
@@ -316,7 +316,7 @@ public class DishwashingBridge {
                     if (now - task.lastChange > 200L) {
                         BlockEntity be = level.getBlockEntity(task.dishwasherPos);
                         if (!(be instanceof DishwasherBlockEntity)) {
-                            Diag.flow("dishwashingbridge:294", "洗碗：洗碗机不存在，任务结束");
+                            Diag.flow("dish.machine_missing", "洗碗：洗碗机不存在，任务结束");
                             TaskManager.getInstance().failTask(maid.getUUID(), "dishwasher not exist in state 2");
                             task.cleanup();
                             it.remove();
@@ -334,7 +334,7 @@ public class DishwashingBridge {
                     }
                     // 移动超时保护：如果在state 2停留超过200tick还没到，结束任务
                     if (now - task.lastChange > 200L && task.state == 2) {
-                        Diag.flow("dishwashingbridge:309", "洗碗: 去洗碗机移动超时，结束任务 女仆={} 洗碗机={}", maid.getName().getString(), task.dishwasherPos);
+                        Diag.flow("dish.move_timeout", "洗碗: 去洗碗机移动超时，结束任务 女仆={} 洗碗机={}", maid.getName().getString(), task.dishwasherPos);
                         TaskManager.getInstance().failTask(maid.getUUID(), "move to dishwasher timeout");
                         task.cleanup();
                         it.remove();
@@ -351,7 +351,7 @@ public class DishwashingBridge {
                         task.lastChange = now;
                         break;
                     }
-                    Diag.flow("dishwashingbridge:324", "洗碗：放入脏盘子失败，结束任务 女仆={}", maid.getName().getString());
+                    Diag.flow("dish.insert_fail", "洗碗：放入脏盘子失败，结束任务 女仆={}", maid.getName().getString());
                     TaskManager.getInstance().failTask(maid.getUUID(), "insert dirty plates failed");
                     task.cleanup();
                     it.remove();
@@ -363,7 +363,7 @@ public class DishwashingBridge {
                         break;
                     }
                     if (now - task.lastChange <= 200L) break;
-                    Diag.flow("dishwashingbridge:336", "洗碗：等待超时，结束任务 女仆={}", maid.getName().getString());
+                    Diag.flow("dish.wait_timeout", "洗碗：等待超时，结束任务 女仆={}", maid.getName().getString());
                     TaskManager.getInstance().failTask(maid.getUUID(), "wait for clean plates timeout");
                     task.cleanup();
                     it.remove();
@@ -379,7 +379,7 @@ public class DishwashingBridge {
                     if (task.lastChange == 0) task.lastChange = now;
                     BlockPos rackPos = DishwashingBridge.findNearestPlateRack(level, maid);
                     if (rackPos == null) {
-                        Diag.flow("dishwashingbridge:352", "洗碗：未找到盘子架，任务结束");
+                        Diag.flow("dish.no_rack", "洗碗：未找到盘子架，任务结束");
                         MaidChatBubbleHelper.waiterPlateRackNotFound(maid);
                         TaskManager.getInstance().completeTask(maid.getUUID());
                         task.cleanup();
@@ -393,7 +393,7 @@ public class DishwashingBridge {
                     }
                     // 移动超时保护：如果在state 6停留超过200tick还没到，结束任务
                     if (now - task.lastChange > 200L) {
-                        Diag.flow("dishwashingbridge:366", "洗碗: 去盘子架移动超时，结束任务 女仆={} 盘子架={}", maid.getName().getString(), rackPos);
+                        Diag.flow("dish.rack_move_timeout", "洗碗: 去盘子架移动超时，结束任务 女仆={} 盘子架={}", maid.getName().getString(), rackPos);
                         TaskManager.getInstance().failTask(maid.getUUID(), "move to plate rack timeout");
                         task.cleanup();
                         it.remove();
@@ -429,7 +429,7 @@ public class DishwashingBridge {
                 return cached;
             }
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("[洗碗] 脏盘缓存查询异常，回退立方扫描", t);
+            Diag.warnEvery("dish.cache.dirty", 1200L, "[洗碗] 脏盘缓存查询异常，回退立方扫描", t);
         }
         if (PerformanceConfig.debugPerformance) TaskManager.perfDishFallback++;
         return scanNearestDirtyPlate(level, maid);
@@ -464,7 +464,7 @@ public class DishwashingBridge {
                 return cached;
             }
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("[洗碗] 盘子架缓存查询异常，回退立方扫描", t);
+            Diag.warnEvery("dish.cache.rack", 1200L, "[洗碗] 盘子架缓存查询异常，回退立方扫描", t);
         }
         if (PerformanceConfig.debugPerformance) TaskManager.perfDishFallback++;
         return scanNearestPlateRack(level, maid);
@@ -603,7 +603,7 @@ public class DishwashingBridge {
             }
         }
         catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("Error collecting dirty plate via use", t);
+            Diag.error("Error collecting dirty plate via use", t);
         }
         // 备用方案：直接移除方块（不产生掉落物），然后给女仆一个脏盘子
         level.removeBlock(pos, false);
@@ -659,7 +659,7 @@ public class DishwashingBridge {
             return true;
         }
         catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("Error inserting dirty plates", t);
+            Diag.error("Error inserting dirty plates", t);
             return false;
         }
     }
@@ -702,7 +702,7 @@ public class DishwashingBridge {
             }
         }
         catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("Error taking clean plates", t);
+            Diag.error("Error taking clean plates", t);
         }
     }
 
@@ -880,7 +880,7 @@ public class DishwashingBridge {
                     // 调用 MaidUtils.resetMaidState 彻底重置女仆状态
                     MaidUtils.resetMaidState(maid);
                 } catch (Throwable t) {
-                    Diag.warn("dishwashingbridge:848", "收盘子任务清理时MaidUtils.resetMaidState 失败", t);
+                    Diag.warn("dish.reset_fail_collect", "收盘子任务清理时MaidUtils.resetMaidState 失败", t);
                     // 回退：手动清理
                     try {
                         maid.getNavigation().stop();
@@ -924,7 +924,7 @@ public class DishwashingBridge {
                     // 调用 MaidUtils.resetMaidState 彻底重置女仆状态
                     MaidUtils.resetMaidState(maid);
                 } catch (Throwable t) {
-                    Diag.warn("dishwashingbridge:892", "洗碗任务清理时MaidUtils.resetMaidState 失败", t);
+                    Diag.warn("dish.reset_fail_wash", "洗碗任务清理时MaidUtils.resetMaidState 失败", t);
                     // 回退：手动清理
                     try {
                         maid.getNavigation().stop();
@@ -954,7 +954,7 @@ public class DishwashingBridge {
             useMethod.setAccessible(true);
             return (InteractionResult) useMethod.invoke(state.getBlock(), state, level, pos, player, hit);
         } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.error("反射调用useWithoutItem失败", e);
+            Diag.error("反射调用useWithoutItem失败", e);
             return InteractionResult.FAIL;
         }
     }

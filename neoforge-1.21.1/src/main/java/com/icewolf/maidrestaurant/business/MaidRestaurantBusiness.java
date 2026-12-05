@@ -7,6 +7,7 @@ import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.config.TaskSafetyConfig;
 import com.icewolf.maidrestaurant.business.core.ActivationCache;
 import com.icewolf.maidrestaurant.business.core.BusinessManager;
+import com.icewolf.maidrestaurant.business.core.GuideGift;
 import com.icewolf.maidrestaurant.business.core.MaidUtils;
 import com.icewolf.maidrestaurant.business.core.RuntimeState;
 import com.icewolf.maidrestaurant.business.core.OrderBridge;
@@ -73,6 +74,14 @@ public class MaidRestaurantBusiness {
         event.registerBlock(Capabilities.ItemHandler.BLOCK,
                 (level, pos, state, blockEntity, side) -> blockEntity instanceof OrderClipBlockEntity clip ? clip.getViewHandler() : null,
                 ModBlocks.ORDER_CLIP.get());
+    }
+
+    /** 开局送一本《经营指南》：每个存档、每个玩家一次（标记写在玩家持久化数据里）。 */
+    @SubscribeEvent
+    public void onPlayerLoggedIn(net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerLoggedInEvent event) {
+        if (event.getEntity() instanceof net.minecraft.server.level.ServerPlayer sp) {
+            GuideGift.giveIfNeeded(sp);
+        }
     }
 
     @SubscribeEvent

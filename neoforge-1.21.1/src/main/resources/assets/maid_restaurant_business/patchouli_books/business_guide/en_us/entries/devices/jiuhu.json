@@ -1,0 +1,24 @@
+{
+  "name": "Jiuhu Delivery Station",
+  "icon": "maid_restaurant_business:jiuhu_station",
+  "category": "maid_restaurant_business:devices",
+  "sortnum": 3,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant_business:jiuhu_station",
+      "text": "Handles Order to Cook takeout tickets only.$(br2)Restaurant Menu orders skip it - a maid takes them to the serving point.",
+      "title": "Scope"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "A maid carries the bag into the station, which times the run by distance.$(br2)When the timer ends the bag leaves through the gap, and the shop is paid after commission.",
+      "title": "Delivery"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "Base speed 2 blocks per second, +2 per level, capped at 5.$(br2)Commission 40% at first, -5% per level, floor 20%.$(br2)Upgrade with Order to Cook's upgrade device.",
+      "title": "Figures"
+    }
+  ]
+}

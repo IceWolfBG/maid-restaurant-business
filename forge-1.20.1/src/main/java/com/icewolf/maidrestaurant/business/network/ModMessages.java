@@ -57,5 +57,17 @@ public class ModMessages {
             OpenRecipeMenuPacket::encode,
             OpenRecipeMenuPacket::decode,
             OpenRecipeMenuPacket::handle);
+        INSTANCE.registerMessage(id++, ShopConfigRequestPacket.class,
+            ShopConfigRequestPacket::encode,
+            ShopConfigRequestPacket::decode,
+            ShopConfigRequestPacket::handle);
+        INSTANCE.registerMessage(id++, ShopConfigSyncPacket.class,
+            ShopConfigSyncPacket::encode,
+            ShopConfigSyncPacket::decode,
+            ShopConfigSyncPacket::handle);
+        INSTANCE.registerMessage(id++, MenuPriceSetPacket.class,
+            MenuPriceSetPacket::encode,
+            MenuPriceSetPacket::decode,
+            MenuPriceSetPacket::handle);
     }
 }

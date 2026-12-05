@@ -1,0 +1,25 @@
+{
+  "name": "点单铃与挂单夹",
+  "icon": "maid_restaurant:order_bell",
+  "category": "maid_restaurant_business:devices",
+  "sortnum": 2,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant:order_bell",
+      "text": "现场点单使用点单铃。$(br2)右键铃召唤一名侍者，并在 5 秒内右键该侍者交付订单。$(br2)超过时限侍者离开，订单仍保留在玩家手中。",
+      "title": "点单铃"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "以下三项须同时满足：$(br)1　automation.toml 中 autoAccept 为 true$(br)2　排班表的「自动接单」开启$(br)3　打单机达到 3 级$(br2)此外，铃 24 格内须存在已激活的打单机。同一只铃同时只等待一名侍者。",
+      "title": "响应条件"
+    },
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant_business:order_clip",
+      "text": "侍者将订单放入操作台第一格，或夹在空挂单夹上。$(br2)两处均满时侍者不接单，订单退回玩家。",
+      "title": "挂单夹"
+    }
+  ]
+}

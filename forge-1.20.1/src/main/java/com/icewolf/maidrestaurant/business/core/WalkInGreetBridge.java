@@ -1,16 +1,16 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
-import com.icewolf.maidrestaurant.business.util.Diag;
 import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
+import cn.breezeth.ordertocook.core.ModConstants;
 import cn.breezeth.ordertocook.core.OrderGenerator;
 import cn.breezeth.ordertocook.core.OrderNpcManager;
-import cn.breezeth.ordertocook.core.ModConstants;
 import cn.breezeth.ordertocook.core.WalkInNpcManager;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.block.OrderClipBlock;
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -137,7 +137,7 @@ public class WalkInGreetBridge {
                 assignGreetTask(level, maid, manager, inFlightByMachine, assignedByMachine, capacityCache);
             }
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("到店接待 tick 出错", t);
+            Diag.warnEvery("tick.greet", 1200L, "到店接待 tick 出错", t);
         }
     }
 
@@ -208,10 +208,6 @@ public class WalkInGreetBridge {
             }
             // 店名闸门：不同餐厅的女仆不接待本店顾客
             if (!RestaurantOwner.canServe(level, maid, machine)) {
-                continue;
-            }
-            // 员工上限
-            if (!MaidUtils.canAcceptWorker(level, machine)) {
                 continue;
             }
             // 该机器归属的操作台（按机器缓存、局部圆扫）
@@ -312,7 +308,7 @@ public class WalkInGreetBridge {
         long now = level.getGameTime();
         // 总时长保底超时：放弃任务，订单留在女仆背包
         if (data.contains(TAG_START) && now - data.getLong(TAG_START) > TOTAL_TIMEOUT_TICKS) {
-            Diag.flow("walkingreetbridge:310", "到店接待: 女仆 {} 接待总时长超限，放弃任务（订单保留在背包）", maid.getName().getString());
+            Diag.flow("greet.timeout", "到店接待: 女仆 {} 接待总时长超限，放弃任务（订单保留在背包）", maid.getName().getString());
             finishGreet(level, maid, false);
             return;
         }
@@ -324,7 +320,7 @@ public class WalkInGreetBridge {
         int stage = data.getInt(TAG_STAGE);
         if (stage == STAGE_GO_TO_NPC) {
             if (!(ne instanceof LivingEntity npc) || !npc.isAlive()) {
-                Diag.flow("walkingreetbridge:322", "到店接待: 女仆 {} 的顾客已消失，结束接待任务", maid.getName().getString());
+                Diag.flow("greet.customer_gone", "到店接待: 女仆 {} 的顾客已消失，结束接待任务", maid.getName().getString());
                 finishGreet(level, maid, false);
                 return;
             }
@@ -403,7 +399,7 @@ public class WalkInGreetBridge {
             return false;
         }
         if (now - data.getLong(TAG_WAIT_SINCE) > WAIT_TIMEOUT_TICKS) {
-            Diag.flow("walkingreetbridge:401", "到店接待: 女仆 {} 等待{}超时，放弃任务（订单保留在背包）", maid.getName().getString(), what);
+            Diag.flow("greet.wait_timeout", "到店接待: 女仆 {} 等待{}超时，放弃任务（订单保留在背包）", maid.getName().getString(), what);
             finishGreet(level, maid, false);
             return true;
         }
@@ -491,7 +487,7 @@ public class WalkInGreetBridge {
         ItemStack order = OrderGenerator.generateWalkInOrder(
                 level, npc.blockPosition(), orderLevel, spawnTick, customerName, menuFoods);
         if (order == null || order.isEmpty()) {
-            Diag.flow("walkingreetbridge:489", "到店接待: 为顾客 {} 生成订单失败", npc.getUUID());
+            Diag.flow("greet.create_order_fail", "到店接待: 为顾客 {} 生成订单失败", npc.getUUID());
             return false;
         }
 
@@ -523,14 +519,14 @@ public class WalkInGreetBridge {
         // 订单放进女仆随身背包（卡住时玩家可从背包取出手动接手）
         IItemHandler inv = MaidUtils.getInventory(maid);
         if (inv == null) {
-            Diag.flow("walkingreetbridge:521", "到店接待: 女仆 {} 背包不可用，订单在顾客位置掉落", maid.getName().getString());
+            Diag.flow("greet.no_inventory", "到店接待: 女仆 {} 背包不可用，订单在顾客位置掉落", maid.getName().getString());
             Block.popResource(level, npc.blockPosition(), order);
             return false;
         }
         ItemStack remainder = ItemHandlerHelper.insertItemStacked(inv, order.copy(), false);
         if (!remainder.isEmpty()) {
             // 理论上分配前已确认有空槽，兜底防止吞单
-            Diag.flow("walkingreetbridge:528", "到店接待: 女仆 {} 背包放不下订单，多余订单在顾客位置掉落", maid.getName().getString());
+            Diag.flow("greet.inv_full", "到店接待: 女仆 {} 背包放不下订单，多余订单在顾客位置掉落", maid.getName().getString());
             Block.popResource(level, npc.blockPosition(), remainder);
             return false;
         }

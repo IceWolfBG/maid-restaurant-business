@@ -2,6 +2,7 @@ package com.icewolf.maidrestaurant.business.util;
 
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
+import com.icewolf.maidrestaurant.business.util.Diag;
 
 /**
  * 统一日志门面：把「正常业务事件」与「真异常」分开，避免正常游玩时日志刷屏。
@@ -16,6 +17,16 @@ import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
  *   <li>{@link #error} —— <b>异常</b>：直接带堆栈输出，必须能被玩家/我们一眼看到，不做节流。</li>
  * </ol>
  *
+ *
+ * <p><b>热路径约定</b>（每 tick / 每单都会走到的位置）：
+ * <ul>
+ *   <li>每 tick 的兜底 {@code catch}：{@link #warnEvery} + 1200 tick，例如
+ *       {@code Diag.warnEvery("tick.delivery", 1200L, "...", t)}。一个持久异常只写一份堆栈，不再每 tick 一行。</li>
+ *   <li>每单/每次交付都可能重复失败的节点（发薪、反射交付、塞速递站）：{@link #warnEvery} + 600 tick。</li>
+ *   <li>{@link #error} 只给「一次性初始化、存档读写、注册」这类不会重复触发的异常；放在热路径上等于刷屏。</li>
+ *   <li>节流键一律用语义名（{@code deliver.no_owner}），不要写 {@code 文件名:行号}——行号会随重构漂移，
+ *       等于每次都换一个新桶，历史节流状态失效。</li>
+ * </ul>
  * <p>为什么不直接用 {@code LOGGER.warn}：SLF4J 的 WARN 不归 {@code debugPerformance} 管，
  * 一旦某条 warn 落在每 tick/每轮派发路径上，正常玩就会把日志刷满，而真正的报错被淹没。
  */

@@ -4,12 +4,14 @@ import com.icewolf.maidrestaurant.business.client.render.JiuhuStationRenderer;
 import com.icewolf.maidrestaurant.business.client.screen.JiuhuStationScreen;
 import com.icewolf.maidrestaurant.business.client.screen.RecipeManageScreen;
 import com.icewolf.maidrestaurant.business.client.screen.ScheduleBoardScreen;
-import com.icewolf.maidrestaurant.business.registry.ModBlockEntities;
 import com.icewolf.maidrestaurant.business.menu.JiuhuStationMenu;
 import com.icewolf.maidrestaurant.business.menu.RecipeManageMenu;
 import com.icewolf.maidrestaurant.business.menu.ScheduleBoardMenu;
+import com.icewolf.maidrestaurant.business.registry.ModBlockEntities;
 import com.icewolf.maidrestaurant.business.registry.ModBlocks;
 import com.icewolf.maidrestaurant.business.registry.ModMenuTypes;
+import com.icewolf.maidrestaurant.business.util.Diag;
+import java.lang.reflect.Method;
 import net.minecraft.client.gui.screens.MenuScreens;
 import net.minecraft.client.renderer.ItemBlockRenderTypes;
 import net.minecraft.client.renderer.RenderType;
@@ -17,10 +19,8 @@ import net.minecraft.world.inventory.MenuType;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
-
-import java.lang.reflect.Method;
+import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 
 @EventBusSubscriber(modid = "maid_restaurant_business", bus = EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
 public class ClientSetup {
@@ -49,7 +49,7 @@ public class ClientSetup {
             registerMethod.invoke(null, ModMenuTypes.RECIPE_MANAGE.get(), recipeConstructor);
 
         } catch (Exception e) {
-            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.error("客户端 Screen 注册失败", e);
+            Diag.error("客户端 Screen 注册失败", e);
         }
     }
 

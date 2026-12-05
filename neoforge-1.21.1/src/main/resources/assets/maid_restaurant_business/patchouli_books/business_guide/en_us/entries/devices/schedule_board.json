@@ -1,0 +1,29 @@
+{
+  "name": "Schedule Board",
+  "icon": "maid_restaurant_business:schedule_board",
+  "category": "maid_restaurant_business:devices",
+  "sortnum": 0,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant_business:schedule_board",
+      "text": "The board turns automation on, and one machine takes one board only.$(br2)Place it within 16 blocks of the machine and interact to bind the nearest one.",
+      "title": "Binding"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "Master switch stops the shop.$(br2)Business hours follow the machine: Always, Closed, or Day and Night.$(br2)Bell is the closing chime, switchable; wash threshold runs 1 to 10 plates.",
+      "title": "Master controls"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "Toggles unlock by level; below the level a button is disabled.$(br2)What each level opens: $(l:maid_restaurant_business:automation/levels)Unlock Levels$().",
+      "title": "Toggles by level"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "A Cooking Guide makes maids follow the book, ignoring the depth limit.$(br2)Without one the mod expands recipes, up to 6 levels.$(br)Tools (spatula, knife, sieve) need one each.",
+      "title": "Recipe source"
+    }
+  ]
+}

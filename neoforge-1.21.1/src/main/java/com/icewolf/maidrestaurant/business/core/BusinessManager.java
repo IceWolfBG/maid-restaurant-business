@@ -2,6 +2,7 @@ package com.icewolf.maidrestaurant.business.core;
 
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -117,7 +118,7 @@ public class BusinessManager {
         try {
             PlayerOrderEscrow.get(server).tick(server, server.overworld());
         } catch (Throwable t2) {
-            MaidRestaurantBusiness.LOGGER.error("Escrow tick error", t2);
+            Diag.warnEvery("tick.escrow", 1200L, "Escrow tick error", t2);
         }
     }
 
@@ -129,7 +130,7 @@ public class BusinessManager {
             try {
                 action.accept(level);
             } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.error("Business tick error in dimension {} ({})",
+                Diag.warnEvery("tick.dimension", 1200L, "Business tick error in dimension {} ({})",
                         level.dimension().location(), phase, t);
             }
         }

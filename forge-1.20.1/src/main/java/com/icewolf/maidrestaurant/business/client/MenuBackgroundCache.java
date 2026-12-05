@@ -4,6 +4,7 @@ import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.core.MenuBgConstants;
 import com.icewolf.maidrestaurant.business.network.MenuBgRequestPacket;
 import com.icewolf.maidrestaurant.business.network.ModMessages;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import com.mojang.blaze3d.platform.NativeImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -84,7 +85,7 @@ public final class MenuBackgroundCache {
                 PENDING.remove(name);
             }
         } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.warn("MenuBackgroundCache: failed to load builtin bg", e);
+            Diag.warn("menu.bg.builtin", "MenuBackgroundCache: failed to load builtin bg", e);
             PENDING.remove(name);
             FAILED.add(name);
         }
@@ -175,7 +176,7 @@ public final class MenuBackgroundCache {
             DIM.put(name, new int[]{img.getWidth(), img.getHeight()});
             LUMA.put(name, luma);
         } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.warn("MenuBackgroundCache: failed to load bg {}", name, e);
+            Diag.warn("menu.bg.load", "MenuBackgroundCache: failed to load bg {}", name, e);
             FAILED.add(name);
         }
     }

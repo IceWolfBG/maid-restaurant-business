@@ -1,0 +1,29 @@
+{
+  "name": "饭店菜单",
+  "icon": "maid_restaurant_business:restaurant_menu",
+  "category": "maid_restaurant_business:devices",
+  "sortnum": 1,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant_business:restaurant_menu",
+      "text": "菜单将某台打单机的菜品转为可点单的条目。$(br2)1　Shift + 右键打单机读取菜品；机器尚无店主时，使用者成为店主$(br)2　右键方块设定送餐点$(br)3　右键空气进入点单$(br2)三项齐备后方可打开界面。",
+      "title": "三步绑定"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "送餐点须位于打单机 24 格内，且处于同一维度。$(br2)对容器交互时餐品放入容器；对普通方块交互时餐盘落在该格。",
+      "title": "送餐点"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "一台打单机可挂多份菜单，各自独立保存价格、标题与背景。$(br2)首次绑定时分配菜单 ID，价目表以该 ID 归属。$(br2)旧版菜单没有 ID，需重新绑定一次。",
+      "title": "多份菜单"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "菜单可交给顾客，也可留在店内供人取用。$(br2)右键空气进入点单，费用从下单了的钱包扣除。$(br2)不支持跨维度；送餐点超出 24 格时会有提示。",
+      "title": "顾客点单"
+    }
+  ]
+}

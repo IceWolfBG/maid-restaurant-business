@@ -52,7 +52,7 @@ public class MenuBgFilePickerScreen extends Screen {
     private void refresh() {
         entries.clear();
         File parent = dir.getParentFile();
-        if (parent != null) entries.add(new Entry(true, ".. (上级目录)", parent));
+        if (parent != null) entries.add(new Entry(true, Component.translatable("screen.business.filepicker.up").getString(), parent));
         File[] files = dir.listFiles();
         if (files != null) {
             List<File> dirs = new ArrayList<>();
@@ -96,7 +96,8 @@ public class MenuBgFilePickerScreen extends Screen {
             if (yy + rowH < listY || yy > listY + listH) continue;
             Entry e = this.entries.get(i);
             int color = e.dir ? 0xFF9FC0E8 : 0xFFEDE2C8;
-            String label = (e.dir ? "[目录] " : "[图片] ") + e.name;
+            String label = (e.dir ? Component.translatable("screen.business.filepicker.dir").getString()
+                    : Component.translatable("screen.business.filepicker.png").getString()) + e.name;
             graphics.drawString(this.font, label, listX + 4, yy + 5, color);
             this.hits.add(new Hit("", e.file, listX, yy, listW, rowH));
         }

@@ -4,6 +4,7 @@ import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
@@ -12,9 +13,9 @@ import com.mojang.brigadier.context.CommandContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
-import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
 
 @EventBusSubscriber(modid = MaidRestaurantBusiness.MOD_ID, bus = EventBusSubscriber.Bus.GAME)
 public class CommandHandler {
@@ -28,7 +29,7 @@ public class CommandHandler {
             configValue.set(value);
             saveConfigToFile();
         } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.warn("配置保存失败（运行时值已生效）: " + e.getMessage());
+            Diag.warn("config.save_fail", "配置保存失败（运行时值已生效）: " + e.getMessage());
         }
     }
     
@@ -63,7 +64,7 @@ public class CommandHandler {
                 }
             }
         } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.warn("配置保存失败: " + e.getMessage());
+            Diag.warn("config.save_fail", "配置保存失败: " + e.getMessage());
         }
     }
     
@@ -78,7 +79,7 @@ public class CommandHandler {
             configValue.set(value);
             saveConfigToFile();
         } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.warn("配置保存失败（运行时值已生效）: " + e.getMessage());
+            Diag.warn("config.save_fail", "配置保存失败（运行时值已生效）: " + e.getMessage());
         }
     }
 
@@ -127,7 +128,7 @@ public class CommandHandler {
             src.sendSuccess(() -> Component.literal("§7修改: /mrb set <选项> <值>"), false);
             return 1;
         } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.error("CommandHandler.showStatus 执行失败", e);
+            Diag.error("CommandHandler.showStatus 执行失败", e);
             ctx.getSource().sendFailure(Component.literal("命令执行失败: " + e.getMessage()));
             return 0;
         }
@@ -165,7 +166,7 @@ public class CommandHandler {
             ctx.getSource().sendSuccess(() -> Component.literal("§a已设置 " + key + " = " + value), false);
             return 1;
         } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.error("CommandHandler.setBool 执行失败, key=" + key, e);
+            Diag.error("CommandHandler.setBool 执行失败, key=" + key, e);
             ctx.getSource().sendFailure(Component.literal("命令执行失败: " + e.getMessage()));
             return 0;
         }
@@ -177,7 +178,7 @@ public class CommandHandler {
             ctx.getSource().sendSuccess(() -> Component.literal("§a已设置优先级 = " + mode), false);
             return 1;
         } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.error("CommandHandler.setPriority 执行失败", e);
+            Diag.error("CommandHandler.setPriority 执行失败", e);
             ctx.getSource().sendFailure(Component.literal("命令执行失败: " + e.getMessage()));
             return 0;
         }
@@ -203,7 +204,7 @@ public class CommandHandler {
             ctx.getSource().sendSuccess(() -> Component.literal("§a已设置 " + key + " = " + value), false);
             return 1;
         } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.error("CommandHandler.setInt 执行失败, key=" + key, e);
+            Diag.error("CommandHandler.setInt 执行失败, key=" + key, e);
             ctx.getSource().sendFailure(Component.literal("命令执行失败: " + e.getMessage()));
             return 0;
         }
@@ -279,7 +280,7 @@ public class CommandHandler {
             ctx.getSource().sendSuccess(() -> Component.literal("§a配置已从文件重新加载"), false);
             return 1;
         } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.error("CommandHandler.reloadConfig 执行失败", e);
+            Diag.error("CommandHandler.reloadConfig 执行失败", e);
             ctx.getSource().sendFailure(Component.literal("命令执行失败: " + e.getMessage()));
             return 0;
         }

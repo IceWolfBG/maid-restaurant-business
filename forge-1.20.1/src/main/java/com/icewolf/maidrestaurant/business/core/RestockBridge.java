@@ -1,11 +1,12 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
-import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper;
+import com.mastermarisa.maid_restaurant.api.IMaidStorage;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -20,7 +21,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
-import com.mastermarisa.maid_restaurant.api.IMaidStorage;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.Ingredient;
@@ -84,7 +84,7 @@ public class RestockBridge {
         try {
             tickTasks(level);
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("[补货] 任务推进异常", t);
+            Diag.warnEvery("tick.restock", 1200L, "[补货] 任务推进异常", t);
         }
         Set<BlockPos> pending = pendingByDim.remove(level.dimension().location());
         if (pending == null || pending.isEmpty()) return;
@@ -93,7 +93,7 @@ public class RestockBridge {
             try {
                 scanAndStart(level, machinePos, manager);
             } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.error("[补货] 扫描启动异常 machine={}", machinePos, t);
+                Diag.warnEvery("tick.restock.scan", 1200L, "[补货] 扫描启动异常 machine={}", machinePos, t);
             }
         }
     }
@@ -227,7 +227,7 @@ public class RestockBridge {
                 }
             }
         } catch (Throwable t) {
-            Diag.warn("restockbridge:230", "[补货] 可达皮革容器扫描出错", t);
+            Diag.warn("restock.scan_fail", "[补货] 可达皮革容器扫描出错", t);
         }
         result.sort((a, b) -> Double.compare(a.distSqr(targetShelf), b.distSqr(targetShelf)));
         return result;
@@ -253,7 +253,7 @@ public class RestockBridge {
 
             // 总超时保底（500tick=25秒：去容器200 + 去货架200 + 余量）
             if (now - task.startTime > 500L) {
-                Diag.flow("restockbridge:256", "[补货] 任务总超时，强制结束 女仆={} 货架={}", maid.getName().getString(), task.shelfPos);
+                Diag.flow("restock.timeout", "[补货] 任务总超时，强制结束 女仆={} 货架={}", maid.getName().getString(), task.shelfPos);
                 TaskManager.getInstance().failTask(maid.getUUID(), "restock timeout");
                 task.cleanup();
                 it.remove();
@@ -353,7 +353,7 @@ public class RestockBridge {
                     }
                     if (!task.isMoving(maid, now)) {
                         // 连续 100tick（5秒）没移动才判超时（真正卡住 / 走不到），结束任务
-                        Diag.flow("restockbridge:356", "[补货] 去货架移动停滞超时（连续5秒不移动），结束 女仆={} 货架={}", maid.getName().getString(), task.shelfPos);
+                        Diag.flow("restock.move_stall", "[补货] 去货架移动停滞超时（连续5秒不移动），结束 女仆={} 货架={}", maid.getName().getString(), task.shelfPos);
                         TaskManager.getInstance().failTask(maid.getUUID(), "move to shelf stuck");
                         task.cleanup();
                         it.remove();
@@ -367,7 +367,7 @@ public class RestockBridge {
                     try {
                         put = putLeatherToShelf(level, maid, task.shelfPos);
                     } catch (Throwable t) {
-                        MaidRestaurantBusiness.LOGGER.error("[补货] 放入货架异常 女仆={} 货架={}", maid.getName().getString(), task.shelfPos, t);
+                        Diag.warnEvery("restock.shelf_insert_fail", 600L, "[补货] 放入货架异常 女仆={} 货架={}", maid.getName().getString(), task.shelfPos, t);
                     }
                     TaskManager.getInstance().completeTask(maid.getUUID());
                     task.cleanup();
@@ -414,7 +414,7 @@ public class RestockBridge {
         try {
             extracted = storage.extract(level, pos, leather, want, false);
         } catch (Throwable t) {
-            Diag.warn("restockbridge:417", "[补货] 从存储抽取皮革失败 pos={}", pos, t);
+            Diag.warn("restock.extract_leather_fail", "[补货] 从存储抽取皮革失败 pos={}", pos, t);
             return 0;
         }
         if (extracted == null || extracted.isEmpty()) return 0;
@@ -544,7 +544,7 @@ public class RestockBridge {
                 try {
                     MaidUtils.resetMaidState(maid);
                 } catch (Throwable t) {
-                    Diag.warn("restockbridge:544", "[补货] 清理时resetMaidState失败", t);
+                    Diag.warn("restock.reset_fail", "[补货] 清理时resetMaidState失败", t);
                     try {
                         maid.getNavigation().stop();
                         maid.getBrain().eraseMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.WALK_TARGET);

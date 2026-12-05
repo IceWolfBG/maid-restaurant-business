@@ -1,10 +1,9 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
-import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
-import com.icewolf.maidrestaurant.business.util.LogThrottle;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import com.mastermarisa.maid_restaurant.data.restaurant.RestaurantKey;
 import com.mastermarisa.maid_restaurant.item.ChefLicenseItem;
 import com.mastermarisa.maid_restaurant.item.WaiterLicenseItem;
@@ -144,7 +143,7 @@ public final class RestaurantOwner {
                 return new License(first, chef, ownerName, now);
             }
         } catch (Throwable t) {
-            Diag.warn("restaurantowner:146", "[餐厅归属] 读取女仆执照失败 maid={}", maid.getUUID(), t);
+            Diag.warn("owner.read_license_fail", "[餐厅归属] 读取女仆执照失败 maid={}", maid.getUUID(), t);
         }
         return new License(null, null, null, now);
     }

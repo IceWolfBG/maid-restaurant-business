@@ -1,0 +1,23 @@
+{
+  "name": "订单流程",
+  "icon": "ordertocook:order",
+  "category": "maid_restaurant_business:automation",
+  "sortnum": 1,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "打单机出单后，订单移至操作台，派发给主厨烹饪。$(br2)成品落在备餐区，随后装盘或打包，由侍者送出。$(br2)每个环节各有独立开关，任一环节关闭，流程即在此中断。",
+      "title": "流程"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "打单机刷新出一批新订单后，自动接单会等待 10 秒再取单，留出时间让玩家先看清并挑走想接的那一单。$(br2)全局 autoAccept 与排班表的「自动接单」须同时开启。",
+      "title": "接单延迟"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "默认只承接堂食。$(br2)需要外卖时，将 acceptDelivery 改为 true，在排班表开启配送，并放置速递站。$(br2)否则外卖订单会停留在打单机上。",
+      "title": "仅堂食"
+    }
+  ]
+}

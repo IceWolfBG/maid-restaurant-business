@@ -1,13 +1,12 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
-import com.icewolf.maidrestaurant.business.util.Diag;
 import cn.breezeth.ordertocook.core.ModConstants;
 import cn.breezeth.ordertocook.core.OrderGenerator;
 import cn.breezeth.ordertocook.util.CoinUtils;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
-import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.state.properties.DirectionProperty;
+import com.icewolf.maidrestaurant.business.util.Diag;
+import com.icewolf.maidrestaurant.business.util.ItemStackUtils;
 import java.lang.reflect.Field;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,6 +16,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.resources.ResourceLocation;
@@ -26,21 +27,22 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.player.Player;
-import net.neoforged.neoforge.items.IItemHandler;
-import net.neoforged.neoforge.items.ItemHandlerHelper;
-import net.neoforged.neoforge.items.wrapper.InvWrapper;
-import com.icewolf.maidrestaurant.business.util.ItemStackUtils;
+import net.minecraft.world.level.block.state.properties.DirectionProperty;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
+import net.neoforged.neoforge.items.IItemHandler;
+import net.neoforged.neoforge.items.ItemHandlerHelper;
+import net.neoforged.neoforge.items.wrapper.InvWrapper;
 
 /**
  * 玩家之间通过下单了(OTC)相互下单买菜的核心逻辑。
@@ -58,6 +60,8 @@ public final class PlayerOrderManager {
     public static final String M_MENU_LEVEL = "MenuLevel";
     public static final String M_MENU_TITLE = "MenuTitle";
     public static final String M_MENU_BG = "MenuBg";
+    /** 菜单 ID：同一台打单机下的每份菜单各一个，作为价目表的归属。 */
+    public static final String M_MENU_ID = "MenuId";
     // ===== 订单 / 包裹 NBT 键 =====
     public static final String PLAYER_ORDER = "PlayerOrder";
     public static final String PLAYER_PACKAGE = "PlayerPackage";
@@ -65,6 +69,8 @@ public final class PlayerOrderManager {
     public static final String BUYER_NAME = "BuyerName";
     public static final String PLAYER_DELIVERY_POS = "PlayerDeliveryPos";
     public static final String UNPACKED = "PlayerUnpacked";
+    /** 下单时快照的店铺定价倍率（百分比，100 = ×1.0）：店主中途改倍率不影响在途单。 */
+    public static final String NBT_PRICE_MULT = "PriceMult";
     // ===== 堂食餐盘标记 =====
     public static final String DINEIN_ORDER = "DineInOrder";
     public static final String DINEIN_AT_POINT = "DineInAtPoint";
@@ -98,35 +104,135 @@ public final class PlayerOrderManager {
         return t < 0 ? 0 : (t >= TIP_TIER_COUNT ? TIP_TIER_COUNT - 1 : t);
     }
 
-    /**
-     * 按档位计算订单最终金额（客户端 GUI 与服务端共用，保证口径一致）。
-     * 基础餐费复用 OTC 算价；时限金额与小费金额分别按百分比四舍五入（整数运算、确定性）。
-     * 最终 = round(基础 × 时限系数) + round(基础 × 小费比例)，最高组合 ≈ 2.3 倍。
-     */
-    public static int computeTotalPrice(CompoundTag foodList, int machineLevel, int timeTier, int tipTier) {
-        return computeTotalPrice(foodList, machineLevel, timeTier, tipTier, false);
+    // ===== 店铺配置：定价倍率与店主判定 =====
+
+    /** 菜单配置索引键：维度#打单机#菜单ID。同一台打单机可挂多份菜单，各有一份价目表。 */
+    public static String shopKey(ServerLevel level, BlockPos machine, String menuId) {
+        return ShopConfig.key(level.dimension().location().toString(), machine.asLong(), menuId);
     }
 
-    public static int computeTotalPrice(CompoundTag foodList, int machineLevel, int timeTier, int tipTier, boolean dineIn) {
+    /** 某份菜单的定价倍率（百分比整数，100 = ×1.0）。 */
+    public static int shopMult(ServerLevel level, BlockPos machine, String menuId) {
+        if (level == null || machine == null) return ShopConfig.MULT_DEFAULT;
+        return ShopConfig.get(level).multOfMenu(
+                level.dimension().location().toString(), machine.asLong(), menuId);
+    }
+
+    /** 菜单 NBT 里的菜单 ID（同店多份菜单各一个）；缺失返回空串。 */
+    public static String menuIdOf(CompoundTag tag) {
+        if (tag == null) return "";
+        String id = tag.getString(M_MENU_ID);
+        return id == null ? "" : id.trim();
+    }
+
+    /** 给菜单补一个菜单 ID（已有则原样返回），并强制同步手持栏。 */
+    public static String ensureMenuId(ServerPlayer player, ItemStack menu) {
+        if (menu == null || menu.isEmpty()) return "";
+        CompoundTag tag = com.icewolf.maidrestaurant.business.util.ItemStackUtils.getOrCreateTag(menu);
+        String id = tag.getString(M_MENU_ID);
+        if (id != null && !id.isBlank()) return id;
+        id = java.util.UUID.randomUUID().toString();
+        tag.putString(M_MENU_ID, id);
+        if (player != null) player.containerMenu.broadcastChanges();
+        return id;
+    }
+
+    /** 手持菜单→（打单机坐标, 菜单ID）；未绑定或维度不符返回 {@code null}。 */
+    public record MenuRef(BlockPos machine, String menuId) {}
+
+    /**
+     * 手持菜单的归属（网络包统一入口）。
+     *
+     * @param ensureId 是否在缺少菜单 ID 时补一个（仅限店主操作时使用，避免路人随手改菜单）
+     */
+    public static MenuRef heldMenuRef(ServerLevel level, ServerPlayer player, boolean ensureId) {
+        ItemStack menu = heldMenu(player);
+        if (menu.isEmpty()) return null;
+        CompoundTag tag = com.icewolf.maidrestaurant.business.util.ItemStackUtils.getTag(menu);
+        if (tag == null) return null;
+        BlockPos machine = menuMachine(tag);
+        if (machine == null) return null;
+        String dim = tag.getString(M_DIM);
+        if (!dim.equals(level.dimension().location().toString())) return null;
+        String id = ensureId ? ensureMenuId(player, menu) : menuIdOf(tag);
+        return new MenuRef(machine, id);
+    }
+
+    /** 玩家手持的饭店菜单（主手优先，其次副手）；都不是则返回空栈。 */
+    public static ItemStack heldMenu(Player player) {
+        if (player == null) return ItemStack.EMPTY;
+        ItemStack main = player.getMainHandItem();
+        if (main.getItem() instanceof com.icewolf.maidrestaurant.business.item.RestaurantMenuItem) return main;
+        ItemStack off = player.getOffhandItem();
+        if (off.getItem() instanceof com.icewolf.maidrestaurant.business.item.RestaurantMenuItem) return off;
+        return ItemStack.EMPTY;
+    }
+
+    /** 菜单 NBT 里绑定的打单机坐标；未绑定返回 {@code null}。 */
+    public static BlockPos menuMachine(CompoundTag tag) {
+        if (tag == null || !tag.contains(M_MACHINE)) return null;
+        return BlockPos.of(tag.getLong(M_MACHINE));
+    }
+
+    /** 「这台打单机是不是这位玩家的店」：店主名非空且与玩家名一致。 */
+    public static boolean isShopOwner(ServerLevel level, BlockPos machine, Player player) {
+        if (level == null || machine == null || player == null) return false;
+        String owner = RestaurantOwner.machineOwnerRaw(level, machine);
+        return owner != null && !owner.isBlank() && owner.equals(player.getGameProfile().getName());
+    }
+
+    /**
+     * 按档位计算订单最终金额（客户端 GUI 与服务端共用，保证口径一致）。
+     * 基础餐费复用 OTC 算价；店铺定价倍率先乘上去，再叠加时限档与小费档。
+     *
+     * @param mult 店铺定价倍率（百分比整数，100 = ×1.0），取值会被钳到 [0.1, 100]
+     */
+    public static int computeTotalPrice(CompoundTag foodList, int machineLevel, int mult, int timeTier, int tipTier,
+                                        boolean dineIn) {
         int base = computeBasePrice(foodList, machineLevel, dineIn);
         if (base <= 0) return 0;
+        int priced = pricedBase(base, mult);
         timeTier = clampTimeTier(timeTier);
         tipTier = clampTipTier(tipTier);
-        int timePrice = (base * TIME_TIER_RATE[timeTier] + 50) / 100;
-        int tipPrice = (base * TIP_TIER_RATE[tipTier] + 50) / 100;
+        int timePrice = (priced * TIME_TIER_RATE[timeTier] + 50) / 100;
+        int tipPrice = (priced * TIP_TIER_RATE[tipTier] + 50) / 100;
         return timePrice + tipPrice;
     }
 
-    /** 按小费档位计算小费金额（基于基础餐费，四舍五入）；用于结算收款消息展示。 */
+    /** 倍率后的实付单价：四舍五入，并兜底至少 1 金币（0.1 倍 × 便宜菜可能取整成 0）。 */
+    public static int pricedBase(int base, int mult) {
+        if (base <= 0) return 0;
+        int m = ShopConfig.clampMult(mult);
+        int v = (base * m + 50) / 100;
+        return Math.max(1, v);
+    }
+
+    /** 按小费档位计算小费金额（基于倍率后的实付单价，四舍五入）；用于结算收款消息展示。 */
+    public static int computeTipAmount(CompoundTag foodList, int machineLevel, int mult, int tipTier, boolean dineIn) {
+        int base = computeBasePrice(foodList, machineLevel, dineIn);
+        if (base <= 0) return 0;
+        int priced = pricedBase(base, mult);
+        tipTier = clampTipTier(tipTier);
+        return (priced * TIP_TIER_RATE[tipTier] + 50) / 100;
+    }
+
+    /** 兼容旧调用口径（1 倍定价）。 */
+    public static int computeTotalPrice(CompoundTag foodList, int machineLevel, int timeTier, int tipTier) {
+        return computeTotalPrice(foodList, machineLevel, ShopConfig.MULT_DEFAULT, timeTier, tipTier, false);
+    }
+
+    /** 堂食/外带分流：堂食按 OTC 原价（Delivery=false，无 1.8 倍外带倍率）。1 倍定价的兼容口径。 */
+    public static int computeTotalPrice(CompoundTag foodList, int machineLevel, int timeTier, int tipTier, boolean dineIn) {
+        return computeTotalPrice(foodList, machineLevel, ShopConfig.MULT_DEFAULT, timeTier, tipTier, dineIn);
+    }
+
+    /** 按小费档位计算小费金额（基于基础餐费，四舍五入）；1 倍定价的兼容口径。 */
     public static int computeTipAmount(CompoundTag foodList, int machineLevel, int tipTier) {
-        return computeTipAmount(foodList, machineLevel, tipTier, false);
+        return computeTipAmount(foodList, machineLevel, ShopConfig.MULT_DEFAULT, tipTier, false);
     }
 
     public static int computeTipAmount(CompoundTag foodList, int machineLevel, int tipTier, boolean dineIn) {
-        int base = computeBasePrice(foodList, machineLevel, dineIn);
-        if (base <= 0) return 0;
-        tipTier = clampTipTier(tipTier);
-        return (base * TIP_TIER_RATE[tipTier] + 50) / 100;
+        return computeTipAmount(foodList, machineLevel, ShopConfig.MULT_DEFAULT, tipTier, dineIn);
     }
 
     private PlayerOrderManager() {}
@@ -136,6 +242,11 @@ public final class PlayerOrderManager {
         if (!(level.getBlockEntity(machine) instanceof OrderMachineBlockEntity boundMachine)) {
             player.displayClientMessage(Component.translatable("message.business.menu.need_machine"), true);
             return;
+        }
+        // 绑定同时认领店主：OTC 的 restaurantOwner 为空时写入本人，
+        // 让「先绑定的人」成为店老板，也只有老板能改店铺级设置（定价倍率/标题/背景）。
+        if (player instanceof net.minecraft.server.level.ServerPlayer sp) {
+            boundMachine.setOwnerIfEmpty(sp);
         }
         List<Item> foods = OrderMachineBlockEntity.getMenuFoodsForMachine(level, machine);
         CompoundTag foodsTag = new CompoundTag();
@@ -154,6 +265,10 @@ public final class PlayerOrderManager {
         tag.put(M_FOODS, foodsTag);
         tag.putLong(M_READ_TICK, level.getGameTime());
         tag.putInt(M_MENU_LEVEL, boundMachine.snapshotStats().level());
+        // 菜单 ID：同一台打单机可以挂多份菜单，每份有自己的价目表
+        if (player instanceof ServerPlayer sp) {
+            ensureMenuId(sp, menu);
+        }
         tag.remove(M_DELIVERY_POS);
         ItemStackUtils.setTag(menu, tag);
         player.displayClientMessage(Component.translatable("message.business.menu.bound", foodsTag.size()), true);
@@ -280,9 +395,11 @@ public final class PlayerOrderManager {
         OrderMachineBlockEntity mbe =
                 level.getBlockEntity(machine) instanceof OrderMachineBlockEntity m ? m : null;
         int machineLevel = mbe != null ? mbe.snapshotStats().level() : 0;
+        // 定价倍率按这份菜单从服务端记录取，客户端传来的数字一律不认（防伪造低倍菜单）
+        int mult = shopMult(level, machine, menuIdOf(tag));
 
-        int price = computeTotalPrice(foodList, machineLevel, timeTier, tipTier, dineIn);
-        int tipAmount = computeTipAmount(foodList, machineLevel, tipTier, dineIn);
+        int price = computeTotalPrice(foodList, machineLevel, mult, timeTier, tipTier, dineIn);
+        int tipAmount = computeTipAmount(foodList, machineLevel, mult, tipTier, dineIn);
         if (price <= 0) {
             fail(buyer, "message.business.order.price_fail");
             return;
@@ -296,7 +413,7 @@ public final class PlayerOrderManager {
         }
 
         // 扣款后冻结于托管台账，买家拆包确认收货时才给店铺到账
-        ItemStack order = createPlayerOrder(level, machine, mbe, foodList, buyer, dp, price, timeTier, dineIn);
+        ItemStack order = createPlayerOrder(level, machine, mbe, foodList, buyer, dp, price, timeTier, dineIn, mult);
         CompoundTag onbt = ItemStackUtils.getTag(order);
         if (onbt != null) {
             PlayerOrderEscrow.get(level.getServer()).createOrder(
@@ -354,7 +471,7 @@ public final class PlayerOrderManager {
 
     private static ItemStack createPlayerOrder(ServerLevel level, BlockPos machine, OrderMachineBlockEntity mbe,
                                                CompoundTag foodList, ServerPlayer buyer, CompoundTag dp, int price, int timeTier,
-                                               boolean dineIn) {
+                                               boolean dineIn, int mult) {
         ItemStack order = new ItemStack(OtcCompat.ORDER());
         CompoundTag nbt = new CompoundTag();
         nbt.put(ModConstants.NBT_FOOD_LIST, foodList);
@@ -367,6 +484,8 @@ public final class PlayerOrderManager {
         nbt.putBoolean(ModConstants.NBT_IS_LONG_DISTANCE, false);
         nbt.putLong(ModConstants.NBT_EXPIRY_TICK, level.getGameTime() + TIME_TIER_TICKS[timeTier]);
         nbt.putInt(ModConstants.NBT_PRESTIGE, price);
+        // 快照下单时的定价倍率：店主此后改倍率不影响这一单的展示与分账
+        nbt.putInt(NBT_PRICE_MULT, ShopConfig.clampMult(mult));
         nbt.putString(ModConstants.NBT_CUSTOMER_NAME, buyer.getName().getString());
         nbt.putBoolean(PLAYER_ORDER, true);
         nbt.putBoolean(PLAYER_PACKAGE, true);
@@ -449,7 +568,7 @@ public final class PlayerOrderManager {
 
         Block block = getOtcBlock(pkg, isBag ? "takeout_bag" : "food_plate_display");
         if (block == null || block == Blocks.AIR) {
-            Diag.flow("playerordermanager:451", "送达: 找不到对应 OTC 方块(是外卖袋={}), 无法在 {} 放置包裹", isBag, pos);
+            Diag.flow("deliver.no_otc_block", "送达: 找不到对应 OTC 方块(是外卖袋={}), 无法在 {} 放置包裹", isBag, pos);
             return false;
         }
         BlockState bs = block.defaultBlockState();
@@ -529,7 +648,7 @@ public final class PlayerOrderManager {
                 }
             }
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("送达: 反射写入包裹堆叠失败", t);
+            Diag.warnEvery("deliver.snapshot_write_fail", 600L, "送达: 反射写入包裹堆叠失败", t);
         }
         return false;
     }
@@ -553,14 +672,20 @@ public final class PlayerOrderManager {
 
         CompoundTag foodList = nbt.getCompound(ModConstants.NBT_FOOD_LIST);
 
-        for (String key : foodList.getAllKeys()) {
-            var rl = ResourceLocation.tryParse(key);
-            if (rl == null || !BuiltInRegistries.ITEM.containsKey(rl)) continue;
-            Item item = BuiltInRegistries.ITEM.get(rl);
-            ItemStack give = new ItemStack(item, foodList.getInt(key));
-            ItemStack rem = ItemHandlerHelper.insertItemStacked(new InvWrapper(player.getInventory()), give, false);
-            if (!rem.isEmpty()) {
-                Block.popResource(level, player.blockPosition(), rem);
+        // 有交付快照就按真实物品发（品质/烟火气/酿造等级都在栈上）；没有则是旧存档或非冰箱来源，走重建。
+        ListTag snapshot = nbt.getList(DeliverySnapshot.MRB_STACKS, Tag.TAG_COMPOUND);
+        if (!snapshot.isEmpty()) {
+            giveFromSnapshot(level, player, foodList, snapshot, null, null);
+        } else {
+            for (String key : foodList.getAllKeys()) {
+                var rl = ResourceLocation.tryParse(key);
+                if (rl == null || !BuiltInRegistries.ITEM.containsKey(rl)) continue;
+                Item item = BuiltInRegistries.ITEM.get(rl);
+                ItemStack give = new ItemStack(item, foodList.getInt(key));
+                ItemStack rem = ItemHandlerHelper.insertItemStacked(new InvWrapper(player.getInventory()), give, false);
+                if (!rem.isEmpty()) {
+                    Block.popResource(level, player.blockPosition(), rem);
+                }
             }
         }
         level.playSound(null, player.blockPosition(), SoundEvents.ITEM_PICKUP, SoundSource.PLAYERS, 0.4f, 1.2f);
@@ -600,7 +725,7 @@ public final class PlayerOrderManager {
         // 已超时退款被移出台账的订单不受影响：markPacked 找不到条目，仍会走下面的拒绝分支。
         escrow.markPacked(orderId);
         if (!escrow.canUnpack(orderId, server.overworld().getGameTime())) {
-            Diag.flow("playerordermanager:602", "[堂食] 开盖被拒 orderId={} 托管={}", orderId, escrow.describe(orderId, server.overworld().getGameTime()));
+            Diag.flow("dine.open_rejected", "[堂食] 开盖被拒 orderId={} 托管={}", orderId, escrow.describe(orderId, server.overworld().getGameTime()));
             player.displayClientMessage(
                     Component.translatable("message.business.order.package_invalid").withStyle(ChatFormatting.RED), false);
             return false;
@@ -640,7 +765,30 @@ public final class PlayerOrderManager {
     }
 
     public static void giveDineInFoods(Level level, Player player, CompoundTag foodList, String[] keys) {
+        giveDineInFoods(level, player, foodList, keys, null);
+    }
+
+    /**
+     * 堂食分批发放：优先用餐盘上的交付快照（{@link DeliverySnapshot#MRB_STACKS}）还原真实物品。
+     *
+     * <p>{@code plateNbt} 非空时，发完会把「本批没发到的快照条目」写回餐盘，
+     * 保证下一批不会重复发同一瓶酒（同一 id 可能有多条不同品质的栈）。
+     */
+    public static void giveDineInFoods(Level level, Player player, CompoundTag foodList, String[] keys,
+                                       CompoundTag plateNbt) {
         if (keys.length == 0) return;
+        ListTag snapshot = plateNbt == null
+                ? null
+                : plateNbt.getList(DeliverySnapshot.MRB_STACKS, Tag.TAG_COMPOUND);
+        if (snapshot != null && !snapshot.isEmpty()) {
+            java.util.Set<String> only = new java.util.HashSet<>();
+            for (String key : keys) {
+                only.add(key);
+            }
+            giveFromSnapshot(level, player, foodList, snapshot, only, plateNbt);
+            level.playSound(null, player.blockPosition(), SoundEvents.ITEM_PICKUP, SoundSource.PLAYERS, 0.4f, 1.2f);
+            return;
+        }
         for (String key : keys) {
             var rl = ResourceLocation.tryParse(key);
             if (rl == null || !BuiltInRegistries.ITEM.containsKey(rl)) continue;
@@ -651,12 +799,79 @@ public final class PlayerOrderManager {
         level.playSound(null, player.blockPosition(), SoundEvents.ITEM_PICKUP, SoundSource.PLAYERS, 0.4f, 1.2f);
     }
 
+    /**
+     * 按交付快照发放食物：真实物品栈原样给玩家，烟火气按「当前时间 + 剩余」还原。
+     *
+     * <p>快照里的物品数量与订单 {@code FoodList} 逐 id 对齐：
+     * <ul>
+     *   <li>{@code onlyIds} 非空时只发这些 id（堂食分批用），其余条目写回 {@code carryBack} 留给下一批；</li>
+     *   <li>订单要求多于快照的部分（改 NBT 作弊 / 旧包裹）按 id 重建补齐，避免少给；</li>
+     *   <li>快照多于订单的部分不发放，留在 {@code carryBack} 里（正常不会出现）。</li>
+     * </ul>
+     */
+    public static void giveFromSnapshot(Level level, Player player, CompoundTag foodList, ListTag snapshot,
+                                        java.util.Set<String> onlyIds, CompoundTag carryBack) {
+        Map<String, Integer> budget = new LinkedHashMap<>();
+        for (String key : foodList.getAllKeys()) {
+            if (onlyIds != null && !onlyIds.contains(key)) continue;
+            int need = foodList.getInt(key);
+            if (need > 0) {
+                budget.put(key, need);
+            }
+        }
+        ListTag left = new ListTag();
+        for (int i = 0; i < snapshot.size(); i++) {
+            CompoundTag entry = snapshot.getCompound(i);
+            ItemStack stack = DeliverySnapshot.read(entry, level);
+            if (stack.isEmpty()) continue;
+            String id = DeliverySnapshot.itemId(stack);
+            Integer allow = budget.get(id);
+            if (allow == null || allow <= 0) {
+                left.add(entry.copy()); // 不属于本批 / 这个 id 已发够，留给下一次
+                continue;
+            }
+            int take = Math.min(stack.getCount(), allow);
+            if (stack.getCount() > take) {
+                ItemStack rest = stack.copy();
+                rest.setCount(stack.getCount() - take);
+                left.add(DeliverySnapshot.write(rest, level));
+            }
+            stack.setCount(take);
+            budget.put(id, allow - take);
+            DeliverySnapshot.restoreHeat(stack, level);
+            giveTo(level, player, stack);
+        }
+        // 快照不足时按订单重建补齐（旧包裹、改过 NBT、或食材来源不是 OTC 冰箱）
+        for (Map.Entry<String, Integer> e : budget.entrySet()) {
+            if (e.getValue() <= 0) continue;
+            ResourceLocation rl = ResourceLocation.tryParse(e.getKey());
+            if (rl == null || !BuiltInRegistries.ITEM.containsKey(rl)) continue;
+            giveTo(level, player, new ItemStack(BuiltInRegistries.ITEM.get(rl), e.getValue()));
+        }
+        if (carryBack != null) {
+            if (left.isEmpty()) {
+                carryBack.remove(DeliverySnapshot.MRB_STACKS);
+            } else {
+                carryBack.put(DeliverySnapshot.MRB_STACKS, left);
+            }
+        }
+    }
+
+    /** 给玩家一个栈，背包放不下就掉脚边。 */
+    private static void giveTo(Level level, Player player, ItemStack stack) {
+        if (stack.isEmpty()) return;
+        ItemStack rem = ItemHandlerHelper.insertItemStacked(new InvWrapper(player.getInventory()), stack, false);
+        if (!rem.isEmpty()) {
+            Block.popResource(level, player.blockPosition(), rem);
+        }
+    }
+
     public static void unpackDineInPlate(Level level, Player player, ItemStack plate) {
         CompoundTag nbt = ItemStackUtils.getTag(plate);
         if (nbt == null) return;
         if (nbt.getBoolean(UNPACKED)) return;
         CompoundTag foodList = nbt.getCompound(ModConstants.NBT_FOOD_LIST);
-        giveDineInFoods(level, player, foodList, foodList.getAllKeys().toArray(new String[0]));
+        giveDineInFoods(level, player, foodList, foodList.getAllKeys().toArray(new String[0]), nbt);
 
         ResourceLocation dirtyId = ResourceLocation.fromNamespaceAndPath("ordertocook", "dirty_plate");
         if (BuiltInRegistries.ITEM.containsKey(dirtyId)) {

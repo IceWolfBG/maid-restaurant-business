@@ -1,9 +1,9 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
-import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import com.mastermarisa.maid_restaurant.data.restaurant.RestaurantKey;
 import com.mastermarisa.maid_restaurant.data.restaurant.RestaurantRegistry;
 import com.mastermarisa.maid_restaurant.item.ChefLicenseItem;
@@ -113,7 +113,7 @@ public final class LicenseSyncHandler {
             actionBar(player, "message.business.license.synced", ChatFormatting.GOLD, shopName);
             // 成功提示玩家已经在 ActionBar 看到了，常规日志不再重复记；排查时开 debugPerformance
             if (PerformanceConfig.debugPerformance) {
-                MaidRestaurantBusiness.LOGGER.debug("[店名同步] 玩家 {} 把打单机 {} 的店名 {} 写入{}执照（餐厅 {}）",
+                Diag.flow("license.sync", "[店名同步] 玩家 {} 把打单机 {} 的店名 {} 写入{}执照（餐厅 {}）",
                         playerName, pos, shopName,
                         held.getItem() instanceof ChefLicenseItem ? "厨师" : "侍者", entry.uuid());
             }

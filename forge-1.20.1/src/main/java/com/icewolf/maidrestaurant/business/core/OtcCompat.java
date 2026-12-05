@@ -1,12 +1,10 @@
 package com.icewolf.maidrestaurant.business.core;
 
+import com.icewolf.maidrestaurant.business.util.Diag;
+import java.lang.reflect.Field;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
 import net.minecraftforge.registries.ForgeRegistries;
-import net.minecraft.resources.ResourceLocation;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
-import java.lang.reflect.Field;
 
 /**
  * Order to Cook 兼容工具类
@@ -14,7 +12,6 @@ import java.lang.reflect.Field;
  * 通过反射获取 ModItems 字段，避免 NoSuchFieldError
  */
 public class OtcCompat {
-    private static final Logger LOGGER = LogManager.getLogger("OtcCompat");
     private static Class<?> modItemsClass = null;
     private static boolean initialized = false;
 
@@ -23,7 +20,7 @@ public class OtcCompat {
             modItemsClass = Class.forName("cn.breezeth.ordertocook.registry.ModItems");
             initialized = true;
         } catch (ClassNotFoundException e) {
-            LOGGER.error("OtcCompat: 未找到 ModItems 类，ordertocook 可能未安装");
+            Diag.info("otc.missing", "OtcCompat: 未找到 ModItems 类，ordertocook 未安装，相关物品退化为按 ID 查找");
         }
     }
 
@@ -58,13 +55,13 @@ public class OtcCompat {
                     return (Item) item;
                 }
             } catch (Exception ignored) {}
-            LOGGER.warn("OtcCompat: 字段 {} 类型未知: {}, 使用 fallback: {}", fieldName, value.getClass().getName(), fallbackId);
+            Diag.warn("otc.field_type", "OtcCompat: 字段 {} 类型未知: {}, 使用 fallback: {}", fieldName, value.getClass().getName(), fallbackId);
             return getItemById(fallbackId);
         } catch (NoSuchFieldException e) {
-            LOGGER.warn("OtcCompat: 未找到字段 {}，使用 fallback: {}", fieldName, fallbackId);
+            Diag.warn("otc.field_missing", "OtcCompat: 未找到字段 {}，使用 fallback: {}", fieldName, fallbackId);
             return getItemById(fallbackId);
         } catch (IllegalAccessException e) {
-            LOGGER.error("OtcCompat: 访问字段 {} 失败", fieldName, e);
+            Diag.error("OtcCompat: 访问字段 {} 失败", fieldName, e);
             return getItemById(fallbackId);
         }
     }

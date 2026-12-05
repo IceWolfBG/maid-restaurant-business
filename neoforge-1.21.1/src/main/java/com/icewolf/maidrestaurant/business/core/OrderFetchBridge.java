@@ -1,7 +1,6 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
-import com.icewolf.maidrestaurant.business.util.Diag;
 import cn.breezeth.ordertocook.core.ModConstants;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
@@ -9,6 +8,7 @@ import com.icewolf.maidrestaurant.business.block.OrderClipBlock;
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.util.ItemStackUtils;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -21,12 +21,12 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.ai.memory.MemoryModuleType;
+import net.minecraft.world.entity.ai.memory.WalkTarget;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.entity.ai.memory.MemoryModuleType;
-import net.minecraft.world.entity.ai.memory.WalkTarget;
 import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemHandlerHelper;
 
@@ -176,11 +176,11 @@ public class OrderFetchBridge {
                 try {
                     dispatchForMachine(level, machine, allMaids, manager);
                 } catch (Throwable t) {
-                    MaidRestaurantBusiness.LOGGER.error("取单入台: 机器 {} 派单异常", machine, t);
+                    Diag.warnEvery("tick.fetch.machine", 1200L, "取单入台: 机器 {} 派单异常", machine, t);
                 }
             }
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("取单入台 tick 出错", t);
+            Diag.warnEvery("tick.fetch", 1200L, "取单入台 tick 出错", t);
         }
     }
 
@@ -420,7 +420,7 @@ public class OrderFetchBridge {
 
         long now = level.getGameTime();
         if (data.contains(F_START) && now - data.getLong(F_START) > TOTAL_TIMEOUT_TICKS) {
-            Diag.flow("orderfetchbridge:384", "取单入台: 厨师 {} 总时长超限，放弃", maid.getName().getString());
+            Diag.flow("fetch.timeout", "取单入台: 厨师 {} 总时长超限，放弃", maid.getName().getString());
             giveUp(level, maid, data, "总时长超限");
             return;
         }
@@ -744,9 +744,6 @@ public class OrderFetchBridge {
             if (MaidUtils.isOccupied(maid)) {
                 MaidUtils.setOccupied(maid, false);
             }
-            if (!MaidUtils.canAcceptWorker(level, machine)) {
-                continue;
-            }
             if (needFreeSlot && !hasFreeSlot(maid)) {
                 continue;
             }
@@ -855,10 +852,10 @@ public class OrderFetchBridge {
             ItemStack order = extractOrderFromInventory(inv, orderId);
             if (!order.isEmpty()) {
                 Block.popResource(level, maid.blockPosition(), order);
-                Diag.flow("orderfetchbridge:746", "取单入台: 厨师 {} 任务失败，订单 {} 掉落在当前位置（{}）", maid.getName().getString(), orderId, reason);
+                Diag.flow("fetch.drop_order", "取单入台: 厨师 {} 任务失败，订单 {} 掉落在当前位置（{}）", maid.getName().getString(), orderId, reason);
             }
         } else {
-            Diag.flow("orderfetchbridge:750", "取单入台: 厨师 {} 放弃取单任务（{}）", maid.getName().getString(), reason);
+            Diag.flow("fetch.abandon", "取单入台: 厨师 {} 放弃取单任务（{}）", maid.getName().getString(), reason);
         }
         finish(level, maid, false);
     }

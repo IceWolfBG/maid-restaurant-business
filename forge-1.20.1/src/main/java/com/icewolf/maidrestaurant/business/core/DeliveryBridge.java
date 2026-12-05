@@ -1,7 +1,6 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.FoodPlateBlockEntity;
-import com.icewolf.maidrestaurant.business.util.Diag;
 import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
 import cn.breezeth.ordertocook.entity.CustomerEntity;
 import cn.breezeth.ordertocook.item.TakeoutBagItem;
@@ -9,10 +8,11 @@ import cn.breezeth.ordertocook.registry.ModItems;
 import com.github.tartaricacid.touhoulittlemaid.api.task.IMaidTask;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
-import com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.core.CustomerCompat;
+import com.icewolf.maidrestaurant.business.util.Diag;
+import com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper;
 import com.mastermarisa.maid_restaurant.maid.task.TaskWaiter;
 import com.mojang.authlib.GameProfile;
 import java.lang.reflect.Method;
@@ -71,7 +71,7 @@ public class DeliveryBridge {
         try {
             tickMaidDelivery(level, manager);
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("Delivery tick error", t);
+            Diag.warnEvery("tick.delivery", 1200L, "Delivery tick error", t);
         }
     }
 
@@ -126,7 +126,7 @@ public class DeliveryBridge {
             boolean isWaiter = task instanceof TaskWaiter;
             return isWaiter;
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("isWaiterMaid error for maid {}: {}", maid.getName().getString(), t.toString());
+            Diag.error("isWaiterMaid error for maid {}: {}", maid.getName().getString(), t.toString());
             return false;
         }
     }
@@ -233,10 +233,6 @@ public class DeliveryBridge {
             return false;
         }
 
-        if (!MaidUtils.canAcceptWorker(level, machinePos)) {
-            return false;
-        }
-
         // 判断台上方是否玩家包裹：玩家包裹直接送到玩家送餐点，不需要酒狐速递站
         boolean isPlayerPkg = false;
         BlockEntity aboveBe0 = level.getBlockEntity(counterPos.above());
@@ -264,7 +260,7 @@ public class DeliveryBridge {
         try {
             MaidChatBubbleHelper.waiterStartDelivery(maid);
         } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.error("waiterStartDelivery 调用失败 maid={} error={}", maid.getName().getString(), e.toString(), e);
+            Diag.error("waiterStartDelivery 调用失败 maid={} error={}", maid.getName().getString(), e.toString(), e);
         }
 
         String taskId = TaskManager.getInstance().createTask(TaskManager.TYPE_DELIVERY, counterPos, machinePos);
@@ -297,7 +293,7 @@ public class DeliveryBridge {
 
         // 目标消失检测：操作台是否还存在
         if (!(level.getBlockEntity(counterPos) instanceof TakeoutBoxBlockEntity)) {
-            Diag.flow("deliverybridge:301", "送餐: 女仆 {} 的操作台 {} 已消失，立即结束任务", maid.getName().getString(), counterPos);
+            Diag.flow("deliver.counter_gone", "送餐: 女仆 {} 的操作台 {} 已消失，立即结束任务", maid.getName().getString(), counterPos);
             finishDelivery(maid, false);
             return;
         }
@@ -325,7 +321,7 @@ public class DeliveryBridge {
                         customer = findCustomerByOrderId(level, counterPos, orderId);
                     }
                     if (customer == null) {
-                        Diag.flow("deliverybridge:329", "送餐: 未找到匹配顾客 orderId={}, 结束任务", orderId);
+                        Diag.flow("deliver.no_customer", "送餐: 未找到匹配顾客 orderId={}, 结束任务", orderId);
                         MaidChatBubbleHelper.waiterCustomerNotFound(maid);
                         finishDelivery(maid, false);
                         return;
@@ -358,7 +354,7 @@ public class DeliveryBridge {
                             BlockPos stationPos = station.getBlockPos();
                             maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(stationPos, (float)MOVEMENT_SPEED, 1));
                         } else {
-                            Diag.flow("deliverybridge:359", "外卖配送: 附近没有酒狐速递站，放弃外卖配送");
+                            Diag.flow("deliver.no_station", "外卖配送: 附近没有酒狐速递站，放弃外卖配送");
                             finishDelivery(maid, false);
                             return;
                         }
@@ -367,7 +363,7 @@ public class DeliveryBridge {
                         int retry = data.getInt(TAG_PLATE_PICKUP_RETRY) + 1;
                         data.putInt(TAG_PLATE_PICKUP_RETRY, retry);
                         if (retry >= MAX_PLATE_PICKUP_RETRY) {
-                            Diag.flow("deliverybridge:368", "送餐: 女仆 {} 连续 {} 次未拿到餐盘/外卖袋，放弃任务", maid.getName().getString(), retry);
+                            Diag.flow("deliver.plate_retry", "送餐: 女仆 {} 连续 {} 次未拿到餐盘/外卖袋，放弃任务", maid.getName().getString(), retry);
                             finishDelivery(maid, false);
                             return;
                         }
@@ -384,14 +380,14 @@ public class DeliveryBridge {
             String customerId = data.getString(TAG_CUSTOMER_ID);
             LivingEntity customer = findCustomerById(level, counterPos, customerId);
             if (customer == null) {
-                Diag.flow("deliverybridge:386", "送餐: 女仆 {} 找不到顾客 customerId={}, 立即结束任务", maid.getName().getString(), customerId);
+                Diag.flow("deliver.no_customer_id", "送餐: 女仆 {} 找不到顾客 customerId={}, 立即结束任务", maid.getName().getString(), customerId);
                 MaidChatBubbleHelper.waiterCustomerNotFound(maid);
                 finishDelivery(maid, false);
                 return;
             }
             // 顾客消失检测：顾客是否还活着
             if (!customer.isAlive()) {
-                Diag.flow("deliverybridge:393", "送餐: 女仆 {} 的顾客 {} 已死亡，立即结束任务", maid.getName().getString(), customerId);
+                Diag.flow("deliver.customer_dead", "送餐: 女仆 {} 的顾客 {} 已死亡，立即结束任务", maid.getName().getString(), customerId);
                 finishDelivery(maid, false);
                 return;
             }
@@ -406,7 +402,7 @@ public class DeliveryBridge {
         } else if (stage == STAGE_GO_TO_STATION) {
             // 外卖配送：前往酒狐速递站
             if (!data.contains(TAG_STATION_POS)) {
-                Diag.flow("deliverybridge:408", "外卖配送: 没有速递站位置，结束任务");
+                Diag.flow("deliver.bag_no_station_pos", "外卖配送: 没有速递站位置，结束任务");
                 finishDelivery(maid, false);
                 return;
             }
@@ -414,13 +410,13 @@ public class DeliveryBridge {
             // 速递站消失检测
             BlockEntity stationBe = level.getBlockEntity(stationPos);
             if (!(stationBe instanceof com.icewolf.maidrestaurant.business.block.entity.JiuhuStationBlockEntity station)) {
-                Diag.flow("deliverybridge:416", "外卖配送: 酒狐速递站 {} 已消失，结束任务", stationPos);
+                Diag.flow("deliver.bag_station_gone", "外卖配送: 酒狐速递站 {} 已消失，结束任务", stationPos);
                 finishDelivery(maid, false);
                 return;
             }
             // 检查速递站是否还有空格
             if (!station.hasEmptySlot()) {
-                Diag.flow("deliverybridge:422", "外卖配送: 酒狐速递站 {} 已满，结束任务", stationPos);
+                Diag.flow("deliver.bag_station_full", "外卖配送: 酒狐速递站 {} 已满，结束任务", stationPos);
                 MaidChatBubbleHelper.waiterStationFull(maid);
                 finishDelivery(maid, false);
                 return;
@@ -434,7 +430,7 @@ public class DeliveryBridge {
                     manager.getCounterToMachine(level).remove(counterPos);
                     finishDelivery(maid, true);
                 } else {
-                    Diag.flow("deliverybridge:436", "外卖配送: 放入速递站失败，结束任务");
+                    Diag.flow("deliver.bag_insert_fail", "外卖配送: 放入速递站失败，结束任务");
                     finishDelivery(maid, false);
                 }
             } else {
@@ -525,7 +521,7 @@ public class DeliveryBridge {
             break;
         }
         if (plateStack.isEmpty()) {
-            Diag.flow("deliverybridge:527", "送餐: 女仆背包中没有餐盘");
+            Diag.flow("deliver.no_plate_in_bag", "送餐: 女仆背包中没有餐盘");
             finishDelivery(maid, false);
             return;
         }
@@ -543,7 +539,7 @@ public class DeliveryBridge {
                 if (correctCustomer != null) {
                     customer = correctCustomer;
                 } else {
-                    Diag.flow("deliverybridge:545", "送餐: 没有匹配顾客 orderId={}", plateOrderId);
+                    Diag.flow("deliver.plate_no_customer", "送餐: 没有匹配顾客 orderId={}", plateOrderId);
                     finishDelivery(maid, false);
                     return;
                 }
@@ -600,11 +596,11 @@ public class DeliveryBridge {
                         finishDelivery(maid, true);
                     }
                 } else {
-                    MaidRestaurantBusiness.LOGGER.error("送餐: 餐盘没有NBT数据，无法交付");
+                    Diag.warnEvery("deliver.no_nbt", 600L, "送餐: 餐盘没有NBT数据，无法交付");
                     finishDelivery(maid, false);
                 }
             } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.error("送餐: 反射调用completeDelivery失败", t);
+                Diag.warnEvery("deliver.complete_fail", 600L, "送餐: 反射调用completeDelivery失败", t);
                 // 终极回退：手动发放收益
                 try {
                     CompoundTag nbt = plateStack.getTag();
@@ -617,7 +613,7 @@ public class DeliveryBridge {
                         applyFavorabilityBonus(level, maid, plateStack, deliverPlayer);
                     }
                 } catch (Throwable t2) {
-                    MaidRestaurantBusiness.LOGGER.error("送餐: 手动发放收益也失败", t2);
+                    Diag.warnEvery("deliver.manual_pay_fail", 600L, "送餐: 手动发放收益也失败", t2);
                 }
                 finishDelivery(maid, false);
             }
@@ -629,7 +625,7 @@ public class DeliveryBridge {
             // 直接调用getOwnerUUID()（EntityMaid继承自TamableAnimal，该方法是public的）
             UUID ownerUuid = maid.getOwnerUUID();
             if (ownerUuid == null) {
-                Diag.flow("deliverybridge:631", "送餐: maid.getOwnerUUID()返回null");
+                Diag.flow("deliver.no_owner", "送餐: maid.getOwnerUUID()返回null");
                 return null;
             }
             
@@ -645,7 +641,7 @@ public class DeliveryBridge {
                 return fakePlayer;
             }
         } catch (Throwable t) {
-            Diag.warn("deliverybridge:647", "送餐: 获取主人失败", t);
+            Diag.warn("deliver.owner_fail", "送餐: 获取主人失败", t);
         }
         return null;
     }
@@ -692,7 +688,7 @@ public class DeliveryBridge {
                 }
             }
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("查找completeDelivery方法失败", t);
+            Diag.warnEvery("deliver.complete_missing", 600L, "查找completeDelivery方法失败", t);
         }
         return null;
     }
@@ -729,13 +725,13 @@ public class DeliveryBridge {
                             .withStyle(net.minecraft.ChatFormatting.GOLD), false);
                 }
             } else {
-                MaidRestaurantBusiness.LOGGER.error("送餐: 兜底发薪失败，未能向 {} 发放 {} 金币（已避免虚假到账提示）", player.getName().getString(), finalCoin);
+                Diag.warnEvery("deliver.pay_fallback_fail", 600L, "送餐: 兜底发薪失败，未能向 {} 发放 {} 金币（已避免虚假到账提示）", player.getName().getString(), finalCoin);
             }
 
             // 消耗餐盘（与 OTC completeDelivery 末尾的 stack.shrink(1) 对齐）
             plateStack.shrink(1);
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("手动发放收益失败", t);
+            Diag.warnEvery("deliver.manual_pay_fail", 600L, "手动发放收益失败", t);
         }
     }
 
@@ -753,7 +749,7 @@ public class DeliveryBridge {
                 Class<?> coinUtils = Class.forName("cn.breezeth.ordertocook.util.CoinUtils");
                 coinGiveMethod = coinUtils.getMethod("giveCoins", Player.class, int.class);
             } catch (Throwable t) {
-                Diag.warn("deliverybridge:755", "送餐: 未找到 OTC CoinUtils.giveCoins，兜底收益将无法发放", t);
+                Diag.warn("deliver.no_coin_api", "送餐: 未找到 OTC CoinUtils.giveCoins，兜底收益将无法发放", t);
             }
         }
         if (coinGiveMethod == null) return false;
@@ -761,7 +757,7 @@ public class DeliveryBridge {
             coinGiveMethod.invoke(null, player, amount);
             return true;
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("送餐: 调用 CoinUtils.giveCoins 失败", t);
+            Diag.warnEvery("deliver.coin_call_fail", 600L, "送餐: 调用 CoinUtils.giveCoins 失败", t);
             return false;
         }
     }
@@ -868,21 +864,17 @@ public class DeliveryBridge {
                             java.lang.reflect.Method giveCoins = coinUtils.getMethod("giveCoins", net.minecraft.world.entity.player.Player.class, int.class);
                             giveCoins.invoke(null, bonusPlayer, bonusCoin);
                             // 发送可爱的提示句子
-                            String[] cuteMessages = {
-                                "因为女仆的可爱，顾客多给了" + bonusCoin + "小费~",
-                                "女仆的微笑暴击，额外获得" + bonusCoin + "收益！",
-                                "被女仆的可爱治愈了，多付了" + bonusCoin + "~",
-                                "女仆的元气满满，顾客多给了" + bonusCoin + "小费！",
-                                "因为女仆的贴心服务，多拿了" + bonusCoin + "收益~"
-                            };
-                            String message = cuteMessages[level.getRandom().nextInt(cuteMessages.length)];
-                            bonusPlayer.displayClientMessage(net.minecraft.network.chat.Component.literal(message).withStyle(net.minecraft.ChatFormatting.LIGHT_PURPLE), false);
+                            // 小费播报也走语言键，英文环境不再冒出中文
+                            net.minecraft.network.chat.Component message = net.minecraft.network.chat.Component.translatable(
+                                    "message.business.delivery.cute_tip." + level.getRandom().nextInt(5), bonusCoin)
+                                    .withStyle(net.minecraft.ChatFormatting.LIGHT_PURPLE);
+                            bonusPlayer.displayClientMessage(message, false);
                         }
                     }
                 }
             }
         } catch (Throwable t) {
-            Diag.warn("deliverybridge:884", "好感度加成: failed", t);
+            Diag.warn("deliver.favor_fail", "好感度加成: failed", t);
         }
     }
 
@@ -898,7 +890,7 @@ public class DeliveryBridge {
             if (!plateStack.isEmpty()) {
                 ItemStack remainder = ItemHandlerHelper.insertItemStacked((IItemHandler) inv, (ItemStack) plateStack, true);
                 if (!remainder.isEmpty()) {
-                    Diag.flow("deliverybridge:900", "送餐: 女仆背包已满, 无法拿起餐盘");
+                    Diag.flow("deliver.bag_full_plate", "送餐: 女仆背包已满, 无法拿起餐盘");
                     return ItemStack.EMPTY;
                 }
                 plateBe.setPlateStack(ItemStack.EMPTY);
@@ -1005,7 +997,7 @@ public class DeliveryBridge {
         ItemStack copy = bagStack.copy();
         ItemStack remainder = ItemHandlerHelper.insertItemStacked((IItemHandler) inv, copy, true);
         if (!remainder.isEmpty()) {
-            Diag.flow("deliverybridge:1007", "外卖配送: 女仆背包已满, 无法拿起外卖袋");
+            Diag.flow("deliver.bag_full", "外卖配送: 女仆背包已满, 无法拿起外卖袋");
             return ItemStack.EMPTY;
         }
         // 清空外卖袋BlockEntity并移除（参考餐盘的处理方式）
@@ -1053,7 +1045,7 @@ public class DeliveryBridge {
                 }
             }
             if (bagStack.isEmpty()) {
-                Diag.flow("deliverybridge:1055", "外卖配送: 女仆背包中没有外卖袋");
+                Diag.flow("deliver.no_bag_in_inv", "外卖配送: 女仆背包中没有外卖袋");
                 return false;
             }
             // 放入速递站（传入女仆主人的UUID用于收益）
@@ -1067,11 +1059,11 @@ public class DeliveryBridge {
                 } catch (Throwable t) {}
                 return true;
             } else {
-                Diag.flow("deliverybridge:1069", "外卖配送: 酒狐速递站已满，无法放入外卖袋");
+                Diag.flow("deliver.bag_station_full2", "外卖配送: 酒狐速递站已满，无法放入外卖袋");
                 return false;
             }
         } catch (Exception e) {
-            MaidRestaurantBusiness.LOGGER.error("外卖配送: 放入速递站失败", e);
+            Diag.warnEvery("deliver.bag_insert_fail", 600L, "外卖配送: 放入速递站失败", e);
             return false;
         }
     }

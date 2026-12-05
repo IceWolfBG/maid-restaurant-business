@@ -1,0 +1,29 @@
+{
+  "name": "女仆与执照",
+  "icon": "maid_restaurant:chef_license",
+  "category": "maid_restaurant_business:automation",
+  "sortnum": 0,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant:chef_license",
+      "text": "女仆按执照归属参与工作，不按距离就近分配。$(br2)主厨：职业设为主厨，装备厨师执照；侍者：职业设为侍者，装备侍者执照。$(br2)执照上的店名与店主名均须与打单机一致。",
+      "title": "选取规则"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "出现以下任一情况时，女仆不执行该打单机的工序：$(br2)$(li)执照未填写店名$(li)打单机未命名$(li)两处店名不一致$(li)两处店主名不一致$(br2)女仆停留在原地时，应优先核对这些条件。",
+      "title": "不予执行的情况"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "以已激活的打单机为中心，水平 24 格、垂直 32 格内的女仆加入调度。$(br2)没有已激活的打单机时，模组不扫描女仆。$(br2)女仆数量不设上限，人数越多处理越快。",
+      "title": "工作范围"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "厨师执照可划定三个区域：工作区放置厨具，储存区放置食材，备餐区放置成品容器。$(br2)执照只决定由谁烹饪、烹饪哪道，以及成品存放的位置。",
+      "title": "三个区域"
+    }
+  ]
+}

@@ -164,7 +164,8 @@ event.enqueueWork(() -> ItemBlockRenderTypes.setRenderLayer(ModBlocks.ORDER_CLIP
 
 `TaskManager` 单例的 `currentTick` 来自 `BusinessManager.tickCounter`（每个服务器 tick 在维度循环外自增一次），
 任务的 `createTime / assignTime / lastHeartbeat` 以及所有超时判断（hardStuck、heartbeat 超时、
-ASSIGNED 超时、厨具占用超时）**全部基于这个 tickCounter**。
+ASSIGNED 超时）**全部基于这个 tickCounter**。
+（注：厨具占用的追踪已交回本体，本模组不再维护厨具占用表与对应超时；`女仆上限`也已移除。）
 
 因此：
 - `MaidUtils.startTask(maid, machine, type, tick)` 的 tick 参数、

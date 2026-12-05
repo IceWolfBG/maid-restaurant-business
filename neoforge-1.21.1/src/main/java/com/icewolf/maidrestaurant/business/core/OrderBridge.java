@@ -1,12 +1,12 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
-import com.icewolf.maidrestaurant.business.util.Diag;
 import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import com.mojang.authlib.GameProfile;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -160,7 +160,7 @@ public class OrderBridge {
                 machines.addAll(scanned);
             }
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("tickOrders: 扫描打单机失败", t);
+            Diag.warnEvery("tick.orders", 1200L, "tickOrders: 扫描打单机失败", t);
         }
         for (BlockPos active : ActivationCache.getActivatedMachines(level)) {
             if (active != null && !machines.contains(active)) {
@@ -181,7 +181,7 @@ public class OrderBridge {
             try {
                 OrderBridge.pollOrderRefresh(level, machinePos);
             } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.error("tickOrders: 轮询订单刷新失败 {}", machinePos, t);
+                Diag.warnEvery("tick.order_refresh", 1200L, "tickOrders: 轮询订单刷新失败 {}", machinePos, t);
             }
             List<BlockPos> localCounters = OrderBridge.scanCountersAround(level, machinePos);
             for (BlockPos counterPos : localCounters) {
@@ -204,7 +204,7 @@ public class OrderBridge {
                 if (!OrderBridge.isActivated(level, machinePos)) continue;
                 currentActivated.add(machinePos);
             } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.error("Error checking activation at {}", machinePos, t);
+                Diag.warnEvery("tick.activation", 1200L, "Error checking activation at {}", machinePos, t);
             }
         }
         // 激活态同步：逐台交给 notifyActivation 处理，由它按账本去重（状态没变不会播报）。
@@ -332,10 +332,8 @@ public class OrderBridge {
                     }
                 }
             } catch (Throwable t) {
-                if (com.icewolf.maidrestaurant.business.util.LogThrottle.allow(
-                        "readyfood_container:" + check.asLong(), level.getGameTime())) {
-                    Diag.warn("autoaccept.container", "自动接单: 检查容器 {} 时出错", check, t);
-                }
+                Diag.warnEvery("autoaccept.container:" + check.asLong(), 200L,
+                        "自动接单: 检查容器 {} 时出错", check, t);
             }
         }
         return available;
@@ -421,24 +419,25 @@ public class OrderBridge {
         return ActivationCache.isActivated(level, pos);
     }
 
-    private static String getUnlockedFeatures(ServerLevel level, BlockPos pos) {
+    /** 解锁功能列表（聊天播报用）：全部走语言键，跟随玩家语言。 */
+    private static Component getUnlockedFeatures(ServerLevel level, BlockPos pos) {
         if (!GameplayConfig.levelBasedProgression) {
-            return "全部功能已开启";
+            return Component.translatable("chat.business.all_features");
         }
-        StringBuilder sb = new StringBuilder("已解锁: ");
+        net.minecraft.network.chat.MutableComponent text = Component.translatable("chat.business.unlocked");
         if (ProgressionManager.isDeliveryUnlocked(level, pos)) {
-            sb.append("送餐");
+            text.append(" ").append(Component.translatable("chat.business.feature.delivery"));
         }
         if (ProgressionManager.isCookAndPrepUnlocked(level, pos)) {
-            sb.append(" 烹饪/备菜");
+            text.append(" ").append(Component.translatable("chat.business.feature.cook_prep"));
         }
         if (ProgressionManager.isDishwashingUnlocked(level, pos)) {
-            sb.append(" 洗碗");
+            text.append(" ").append(Component.translatable("chat.business.feature.wash"));
         }
         if (ProgressionManager.isAutoOrderUnlocked(level, pos)) {
-            sb.append(" 自动接单");
+            text.append(" ").append(Component.translatable("chat.business.feature.auto_order"));
         }
-        return sb.toString();
+        return text;
     }
 
     public static void notifyActivation(ServerLevel level, BlockPos pos, boolean activated) {
@@ -470,14 +469,16 @@ public class OrderBridge {
         MutableComponent msg;
         if (activated) {
             int rl = ProgressionManager.getRestaurantLevel(level, pos);
-            String unlocked = OrderBridge.getUnlockedFeatures(level, pos);
-            msg = Component.literal("[女仆餐厅：营业] ").withStyle(ChatFormatting.GOLD)
-                    .append(Component.literal("自动化已启动，场馆等级 " + rl + "。" + unlocked).withStyle(ChatFormatting.GREEN));
+            Component unlocked = OrderBridge.getUnlockedFeatures(level, pos);
+            msg = Component.translatable("chat.business.prefix").withStyle(ChatFormatting.GOLD)
+                    .append(Component.translatable("chat.business.automation_started", rl, unlocked)
+                            .withStyle(ChatFormatting.GREEN));
             level.playSound(null, pos, SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.BLOCKS, 0.5f, 1.2f);
             level.playSound(null, pos, SoundEvents.VILLAGER_YES, SoundSource.BLOCKS, 0.3f, 1.0f);
         } else {
-            msg = Component.literal("[女仆餐厅：营业] ").withStyle(ChatFormatting.GOLD)
-                    .append(Component.literal("自动化已停止（未绑定排班表或排班表未启用自动化）").withStyle(ChatFormatting.GRAY));
+            msg = Component.translatable("chat.business.prefix").withStyle(ChatFormatting.GOLD)
+                    .append(Component.translatable("chat.business.automation_stopped")
+                            .withStyle(ChatFormatting.GRAY));
             level.playSound(null, pos, SoundEvents.VILLAGER_NO, SoundSource.BLOCKS, 0.3f, 0.8f);
         }
         for (ServerPlayer player : level.getPlayers(p -> p.distanceToSqr(
@@ -656,7 +657,7 @@ public class OrderBridge {
                 }
             }
         } catch (Throwable t) {
-            Diag.warn("orderbridge:632", "OrderBridge: 写入操作台槽0失败 counter={}", counter, t);
+            Diag.warn("order.write_slot0_fail", "OrderBridge: 写入操作台槽0失败 counter={}", counter, t);
         }
         return false;
     }
@@ -683,7 +684,7 @@ public class OrderBridge {
             Method spawnMethod = npcManagerClass.getMethod("spawn", ServerLevel.class, Player.class, BlockPos.class, String.class, String.class, Long.TYPE, Long.TYPE, CompoundTag.class);
             spawnMethod.invoke(null, level, fakePlayer, machinePos, orderId, customerName, expiryTick, expirySys, nbt);
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("自动接单生成顾客失败: {}", t.getMessage(), t);
+            Diag.error("自动接单生成顾客失败: {}", t.getMessage(), t);
         }
     }
 

@@ -7,6 +7,7 @@ import com.icewolf.maidrestaurant.business.config.TaskSafetyConfig;
 import com.icewolf.maidrestaurant.business.config.TakeoutConfig;
 import com.icewolf.maidrestaurant.business.core.ActivationCache;
 import com.icewolf.maidrestaurant.business.core.BusinessManager;
+import com.icewolf.maidrestaurant.business.core.GuideGift;
 import com.icewolf.maidrestaurant.business.core.MaidUtils;
 import com.icewolf.maidrestaurant.business.core.RuntimeState;
 import com.icewolf.maidrestaurant.business.core.OrderBridge;
@@ -66,6 +67,14 @@ public class MaidRestaurantBusiness {
         // 厨师才能把菜直接落进出单操作台，也才能从冰箱取食材。
         com.icewolf.maidrestaurant.business.core.OtcStorages.register();
         MinecraftForge.EVENT_BUS.register(this);
+    }
+
+    /** 开局送一本《经营指南》：每个存档、每个玩家一次（标记写在玩家持久化数据里）。 */
+    @SubscribeEvent
+    public void onPlayerLoggedIn(net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedInEvent event) {
+        if (event.getEntity() instanceof net.minecraft.server.level.ServerPlayer sp) {
+            GuideGift.giveIfNeeded(sp);
+        }
     }
 
     @SubscribeEvent

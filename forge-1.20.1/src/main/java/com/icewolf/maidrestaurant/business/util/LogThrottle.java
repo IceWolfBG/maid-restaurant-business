@@ -1,7 +1,5 @@
 package com.icewolf.maidrestaurant.business.util;
 
-import org.slf4j.Logger;
-
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -38,25 +36,6 @@ public final class LogThrottle {
             prune(gameTime);
         }
         return true;
-    }
-
-    /** 节流 WARN（默认 10 秒一条），返回是否实际输出 */
-    public static boolean warn(Logger logger, String key, long gameTime, String pattern, Object... args) {
-        if (allow(key, gameTime)) {
-            logger.warn(pattern, args);
-            return true;
-        }
-        return false;
-    }
-
-    /** 节流 WARN（自定义间隔），返回是否实际输出 */
-    public static boolean warn(Logger logger, String key, long gameTime, long intervalTicks,
-                               String pattern, Object... args) {
-        if (allow(key, gameTime, intervalTicks)) {
-            logger.warn(pattern, args);
-            return true;
-        }
-        return false;
     }
 
     private static void prune(long gameTime) {

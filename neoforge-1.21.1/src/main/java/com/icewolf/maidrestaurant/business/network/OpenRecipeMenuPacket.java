@@ -47,7 +47,7 @@ public class OpenRecipeMenuPacket implements CustomPacketPayload {
         }
         // 客户端的 MenuType 只有两参工厂，需要在客户端侧记住坐标（见 RecipeManageMenu#setPendingBlockPos）
         sender.openMenu(new SimpleMenuProvider((id, inv, p) ->
-                new RecipeManageMenu(id, inv, board), Component.literal("配方管理")));
+                new RecipeManageMenu(id, inv, board), Component.translatable("screen.business.recipe.title")));
     }
 
     @Override

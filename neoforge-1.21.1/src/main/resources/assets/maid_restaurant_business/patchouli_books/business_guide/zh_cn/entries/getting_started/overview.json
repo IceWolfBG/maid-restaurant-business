@@ -1,0 +1,17 @@
+{
+  "name": "模组概述",
+  "icon": "maid_restaurant_business:guide_book",
+  "category": "maid_restaurant_business:getting_started",
+  "sortnum": 0,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "本模组不替代任何前置内容，只在已有的出单与厨房流程上加一层经营。$(br2)订单由打单机生成，烹饪与送餐由装备执照的女仆完成，排班、菜单、定价与结算由本模组负责。",
+      "title": "定位"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "四层分工，共用同一批女仆与同一台打单机：$(br2)$(li)女仆餐厅：执照、职业$(br2)$(li)下单了：打单机、金币$(br2)$(li)烹饪模组：厨具、菜品$(br2)$(li)营业中：菜单、定价"
+    }
+  ]
+}

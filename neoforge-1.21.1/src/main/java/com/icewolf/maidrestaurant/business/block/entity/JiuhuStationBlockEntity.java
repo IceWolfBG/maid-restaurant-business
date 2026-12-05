@@ -3,6 +3,7 @@ package com.icewolf.maidrestaurant.business.block.entity;
 import com.icewolf.maidrestaurant.business.config.TakeoutConfig;
 import com.icewolf.maidrestaurant.business.menu.JiuhuStationMenu;
 import com.icewolf.maidrestaurant.business.registry.ModBlockEntities;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
@@ -175,7 +176,7 @@ public class JiuhuStationBlockEntity extends BlockEntity implements Container {
         ItemStack box = player.getItemInHand(hand);
 
         if (upgradeLevel >= TakeoutConfig.maxUpgradeLevel) {
-            player.displayClientMessage(Component.literal("酒狐速递站已经是最高等级啦（" + TakeoutConfig.maxUpgradeLevel + "级）")
+            player.displayClientMessage(Component.translatable("message.business.jiuhu.max_level", TakeoutConfig.maxUpgradeLevel)
                     .withStyle(net.minecraft.ChatFormatting.YELLOW), true);
             return true; // 拦截右键，不打开界面、不消耗
         }
@@ -199,7 +200,7 @@ public class JiuhuStationBlockEntity extends BlockEntity implements Container {
             box.shrink(1);
         }
 
-        player.displayClientMessage(Component.literal("酒狐速递站升级！当前等级 " + upgradeLevel + " 级")
+        player.displayClientMessage(Component.translatable("message.business.jiuhu.upgraded", upgradeLevel)
                 .withStyle(net.minecraft.ChatFormatting.GOLD), true);
 
         setChanged();
@@ -273,7 +274,7 @@ public class JiuhuStationBlockEntity extends BlockEntity implements Container {
             baseProfits[slot] = Math.max(1, (int)Math.floor(profit * (1.0 - fee)));
 
         } catch (Exception e) {
-            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.error("酒狐速递站: initDelivery错误", e);
+            Diag.error("酒狐速递站: initDelivery错误", e);
             deliveryTimes[slot] = TakeoutConfig.minDeliverySeconds * 20;
             totalDeliveryTimes[slot] = TakeoutConfig.minDeliverySeconds * 20;
             baseProfits[slot] = 1;
@@ -325,7 +326,7 @@ public class JiuhuStationBlockEntity extends BlockEntity implements Container {
                     payee = FakePlayerFactory.get(
                             serverLevel, new com.mojang.authlib.GameProfile(owner, "MaidOwner"));
                 } catch (Throwable t) {
-                    com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.error("酒狐速递站: 创建离线主人FakePlayer失败", t);
+                    Diag.error("酒狐速递站: 创建离线主人FakePlayer失败", t);
                 }
             }
             if (payee != null) {
@@ -339,12 +340,12 @@ public class JiuhuStationBlockEntity extends BlockEntity implements Container {
                         online.displayClientMessage(Component.translatable("message.ordertocook.order_complete", profit).withStyle(net.minecraft.ChatFormatting.GOLD), false);
                     }
                 } catch (Exception e) {
-                    com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.error("酒狐速递站: CoinUtils给收益失败", e);
+                    Diag.warnEvery("jiuhu.pay_fail", 600L, "酒狐速递站: CoinUtils给收益失败", e);
                     // 如果CoinUtils不可用，直接给玩家经验值
                     payee.giveExperiencePoints(profit);
                 }
             } else {
-                com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.warn("酒狐速递站: 找不到主人 {} 且无法补发，收益未发放", owner);
+                Diag.warn("jiuhu.owner_missing", "酒狐速递站: 找不到主人 {} 且无法补发，收益未发放", owner);
             }
         }
 
@@ -609,7 +610,7 @@ public class JiuhuStationBlockEntity extends BlockEntity implements Container {
     public MenuProvider getMenuProvider() {
         return new MenuProvider() {
             public Component getDisplayName() {
-                return Component.literal("酒狐速递站");
+                return Component.translatable("block.maid_restaurant_business.jiuhu_station");
             }
 
             @Nullable

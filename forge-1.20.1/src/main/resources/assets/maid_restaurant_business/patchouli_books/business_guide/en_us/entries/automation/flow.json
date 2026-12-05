@@ -1,0 +1,23 @@
+{
+  "name": "How a Ticket Moves",
+  "icon": "ordertocook:order",
+  "category": "maid_restaurant_business:automation",
+  "sortnum": 1,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "A ticket prints, goes to the countertop, then to the head chef; dishes land in the serving zone, are plated or packed, then carried out.$(br2)Any switch off stops the chain there.",
+      "title": "Pipeline"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "Once a fresh batch appears on the machine, auto-accept waits 10 seconds before taking any - time to pick the ticket you want.$(br2)Global autoAccept and the board toggle must both be on.",
+      "title": "Accept delay"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "Dine-in only by default.$(br2)For takeout: acceptDelivery true, Delivery on at the board, a station placed.$(br2)Otherwise tickets stay on the machine.",
+      "title": "Dine-in only"
+    }
+  ]
+}

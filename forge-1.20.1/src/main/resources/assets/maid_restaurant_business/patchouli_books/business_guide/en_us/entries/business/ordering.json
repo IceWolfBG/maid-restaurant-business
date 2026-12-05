@@ -1,0 +1,23 @@
+{
+  "name": "Customer Ordering",
+  "icon": "minecraft:written_book",
+  "category": "maid_restaurant_business:business",
+  "sortnum": 0,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "Right-click air to open the order screen.$(br2)Plus and minus set portions: up to 6 kinds, 6 each, minimum 0.$(br2)Hover for names; scroll past 8 dishes.",
+      "title": "Screen"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "Normal 30 min, list price; Express 15 min, 1.5x; Priority 10 min, 2x.$(br2)Tips: 0, 10%, 20%, 30%, added to the total.$(br2)Timeout before packing refunds all; after packing, half back.",
+      "title": "Time and tips"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "Takeout sends a bag at 1.8x the Order to Cook price.$(br2)Dine-in sends a plate, eaten in batches by dish type, three at most, buyer only; opening it settles.",
+      "title": "Dine-in and takeout"
+    }
+  ]
+}

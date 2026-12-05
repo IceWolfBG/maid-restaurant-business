@@ -1,8 +1,8 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
-import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -21,8 +21,8 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.Brain;
 import net.minecraft.world.entity.ai.memory.MemoryModuleType;
-import net.minecraft.world.entity.ai.navigation.PathNavigation;
 import net.minecraft.world.entity.ai.memory.WalkTarget;
+import net.minecraft.world.entity.ai.navigation.PathNavigation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -223,7 +223,7 @@ public class MaidUtils {
             }
         }
         catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("MaidUtils: getInventory failed", t);
+            Diag.error("MaidUtils: getInventory failed", t);
         }
         return null;
     }
@@ -243,7 +243,7 @@ public class MaidUtils {
             return true;
         }
         catch (Throwable t) {
-            Diag.warn("maidutils:245", "MaidUtils: moveTo (Brain) failed to {}", target, t);
+            Diag.warn("maid.move_fail", "MaidUtils: moveTo (Brain) failed to {}", target, t);
             // 回退到原版寻路
             try {
                 return maid.getNavigation().moveTo((double)target.getX() + 0.5, target.getY(), (double)target.getZ() + 0.5, speed);
@@ -286,7 +286,7 @@ public class MaidUtils {
             return false;
         }
         catch (Throwable t) {
-            Diag.warn("maidutils:288", "MaidUtils: moveToSide (Brain) failed to {}", target, t);
+            Diag.warn("maid.move_side_fail", "MaidUtils: moveToSide (Brain) failed to {}", target, t);
             // 回退到原版寻路
             try {
                 return maid.getNavigation().moveTo((double)target.getX() + 0.5, target.getY(), (double)target.getZ() + 0.5, speed);
@@ -328,7 +328,7 @@ public class MaidUtils {
                 brain.eraseMemory(MemoryModuleType.PATH);
                 brain.eraseMemory(MemoryModuleType.LOOK_TARGET);
             } catch (Throwable t) {
-                Diag.warn("maidutils:330", "resetMaidState: erase brain memories failed", t);
+                Diag.warn("maid.reset.clear_memories", "resetMaidState: erase brain memories failed", t);
             }
             // 6. 兜底：清空全部大脑记忆（removeAllMemories 不存在时退回逐个擦除）
             try {
@@ -356,7 +356,7 @@ public class MaidUtils {
                 }
             } catch (Throwable t) {}
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("resetMaidState: failed", t);
+            Diag.error("resetMaidState: failed", t);
         }
         // 9. 清掉各 Bridge 写在 PersistentData 上的流程标记。
         //    不走这一步的女仆在新一轮里会被残留的 BusinessXxxStage 当成「还在流程中」，永远接不到新任务。
@@ -518,37 +518,6 @@ public class MaidUtils {
     }
     
     /**
-     * 某台打单机还能不能再接一位女仆干活。
-     *
-     * <p>口径：附近 32 格内、<b>属于本店</b>（执照店名与打单机一致，见 {@link RestaurantOwner}）
-     * 且正在工作的女仆数量 < 该店等级允许的人数上限。
-     * 没有执照 / 执照没写店名 / 别家店的女仆一概不计入，也不会被派活。
-     */
-    public static boolean canAcceptWorker(ServerLevel level, BlockPos machinePos) {
-        if (machinePos == null) {
-            return true;
-        }
-        int maxWorkers = ProgressionManager.getMaxWorkers(level, machinePos);
-        int working = 0;
-        List<EntityMaid> maids = (List<EntityMaid>) level.getEntitiesOfClass(EntityMaid.class, new AABB(machinePos).inflate(32.0));
-        for (EntityMaid m : maids) {
-            if (m == null || !m.isAlive() || !isOccupied(m)) {
-                continue;
-            }
-            // 只算「真的在干活」的：流程结束后残留的 occupied 标记不能占掉员工名额，
-            // 否则玩家看着两位侍者站着不动，却永远被告知没有空闲侍者。
-            if (!hasActualWorkSignal(m, level, true)) {
-                continue;
-            }
-            if (!RestaurantOwner.canServe(level, m, machinePos)) {
-                continue;
-            }
-            working++;
-        }
-        return working < maxWorkers;
-    }
-    
-    /**
      * 检测被标记为不忙碌但AI状态卡住的女仆（任务清理不彻底导致的）
      * 这种女仆isOccupied=false，但isMaidBusy=true（大脑中还有WALK_TARGET或PATH记忆）
      * 两类判定都加入连续 {@link #SELF_HEAL_GRACE_TICKS} 宽限期：
@@ -620,7 +589,7 @@ public class MaidUtils {
                 }
             }
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("检测空闲卡住女仆时异常", t);
+            Diag.error("检测空闲卡住女仆时异常", t);
         }
         return resetCount;
     }

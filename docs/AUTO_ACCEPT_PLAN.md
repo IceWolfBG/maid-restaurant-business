@@ -66,7 +66,7 @@ v1 只写了「厨师把打单机订单搬上操作台」这一条链，漏掉�
 | 5 | `acceptDelay` | 200t（10s），**每批重置一次** | `OrderBridge:121` |
 | 6 | **打单机单必须成品齐** | `hasReadyFood` 扫操作台+冰箱 | `OrderFetchBridge:222/:315` |
 | 7 | 有空操作台（槽 0 空 且 上方是空气） | — | `OrderBridge.isCounterFree:616` |
-| 8 | 有空闲厨师（职业/店名/名额/背包空槽/24 格工作半径） | 员工上限 = `min(等级+1, 10)`，Lv3 = 4 人 | `MaidUtils.canAcceptWorker:484` |
+| 8 | 有空闲厨师（职业/店名/背包空槽/24 格工作半径） | 员工人数上限**已移除**，女仆可任意多；原 `min(等级+1,10)` 与 `MaidUtils.canAcceptWorker` 已删除 | — |
 | 9 | 外卖单需 `acceptDelivery` | **默认 `false`** | `AutomationConfig:40` |
 
 延迟账（Lv3、3 张单、成品齐全的理想情况）：

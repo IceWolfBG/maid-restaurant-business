@@ -1,0 +1,18 @@
+{
+  "name": "等级解锁",
+  "icon": "minecraft:experience_bottle",
+  "category": "maid_restaurant_business:automation",
+  "sortnum": 2,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "等级记录在打单机上。$(br2)$(li)0 级　配送、装盘$(li)1 级　烹饪$(li)2 级　收盘、洗碗$(li)3 级　自动接单$(li)4 级　预烹饪$(br2)各开关的说明见 $(l:maid_restaurant_business:devices/schedule_board)排班表$()。",
+      "title": "等级与功能"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "如需跳过逐级解锁，可由管理员执行下列指令：$(br2)/mrb set levelBasedProgression false$(br2)执行后所有功能立即可用，设置同时写回配置文件。",
+      "title": "跳过解锁"
+    }
+  ]
+}

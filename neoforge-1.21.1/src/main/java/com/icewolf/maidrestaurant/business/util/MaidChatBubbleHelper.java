@@ -3,13 +3,13 @@ package com.icewolf.maidrestaurant.business.util;
 import com.github.tartaricacid.touhoulittlemaid.entity.chatbubble.IChatBubbleData;
 import com.github.tartaricacid.touhoulittlemaid.entity.chatbubble.implement.TextChatBubbleData;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
-import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
-
+import com.icewolf.maidrestaurant.business.util.Diag;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 
 /**
  * 女仆对话气泡工具类
@@ -17,6 +17,8 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class MaidChatBubbleHelper {
     private static final Random RANDOM = new Random();
+    /** 每个气泡类型的候选条数（文案全部走语言键 bubble.business.<type>.<0..3>）。 */
+    private static final int BUBBLE_VARIANTS = 4;
     
     // 记录每个女仆的气泡状态（使用ConcurrentHashMap确保多人模式线程安全）
     private static final Map<UUID, Long> lastBubbleTime = new ConcurrentHashMap<>();
@@ -24,36 +26,27 @@ public class MaidChatBubbleHelper {
     
     // ==================== 厨师女仆气泡 ====================
     
-    /**
-     * 厨师没有厨具（根本没有这种厨具）
-     */
-    public static void chefNoDeviceAtAll(EntityMaid maid, String deviceName) {
-        showCustomBubble(maid, "chef_no_device_all_" + deviceName,
-            new String[]{
-                "好像没有" + deviceName + "呢..",
-                "需要一个" + deviceName + "才行呢..",
-                "没有" + deviceName + "做不了呢...",
-                deviceName + "在哪里呢，找不到"
-            },
-            80);
-    }
-
-    /**
+        /**
      * 厨师完全没有所需厨具（非四类设备）。
      * deviceName 为可翻译组件（来自女仆餐厅 getIcon().getHoverName()），随客户端语言显示，
      * 如中文环境下显示"烤炉"，不再硬编码猜测。
      */
     public static void chefNoDeviceAtAll(EntityMaid maid, Component deviceName) {
-        Component d = (deviceName != null) ? deviceName : Component.literal("所需厨具");
+        Component d = (deviceName != null) ? deviceName : Component.translatable("bubble.business.generic_device");
         // 物品显示名自带白色稀有度样式，照本体报缺气泡的口径盖 GRAY，保持与本体一致
         d = d.copy().withStyle(net.minecraft.ChatFormatting.GRAY);
         Component[] msgs = new Component[]{
-            Component.literal("好像没有").append(d).append("呢.."),
-            Component.literal("需要一个").append(d).append("才行呢.."),
-            Component.literal("没有").append(d).append("做不了呢..."),
-            d.copy().append("在哪里呢，找不到")
+            Component.translatable("bubble.business.chef_no_device_all.0", d),
+            Component.translatable("bubble.business.chef_no_device_all.1", d),
+            Component.translatable("bubble.business.chef_no_device_all.2", d),
+            Component.translatable("bubble.business.chef_no_device_all.3", d)
         };
         showBubbleComponent(maid, "chef_no_device_all_comp", msgs, 80);
+    }
+
+    /** 按气泡类型随机取一条翻译键文案：{@code bubble.business.<type>.<0..3>}。 */
+    private static Component bubbleText(String type) {
+        return Component.translatable("bubble.business." + type + "." + RANDOM.nextInt(BUBBLE_VARIANTS));
     }
 
     /**
@@ -86,7 +79,7 @@ public class MaidChatBubbleHelper {
             lastBubbleTime.put(uuid, now);
             lastBubbleType.put(uuid, type);
         } catch (Exception e) {
-            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.error("[气泡] 添加失败 maid={} type={}", maid.getName().getString(), type, e);
+            Diag.error("[气泡] 添加失败 maid={} type={}", maid.getName().getString(), type, e);
         }
     }
 
@@ -96,84 +89,42 @@ public class MaidChatBubbleHelper {
      * 侍者开始送餐
      */
     public static void waiterStartDelivery(EntityMaid maid) {
-        showBubble(maid, "waiter_delivery",
-            new String[]{
-                "您的餐来了~(๑•̀ㅂ•́)و✧",
-                "送餐啦！",
-                "久等了~(｡･ω･｡)",
-                "来啦来啦~"
-            },
-            60);
+        showBubble(maid, "waiter_delivery", 60);
     }
     
     /**
      * 侍者送餐完成
      */
     public static void waiterDeliveryDone(EntityMaid maid) {
-        showBubble(maid, "waiter_delivery_done",
-            new String[]{
-                "请慢用~(≧▽≦)",
-                "祝您用餐愉快~",
-                "有需要再叫我哦~",
-                "完成~"
-            },
-            60);
+        showBubble(maid, "waiter_delivery_done", 60);
     }
     
     /**
      * 侍者打包食物
      */
     public static void waiterPacking(EntityMaid maid) {
-        showBubble(maid, "waiter_packing",
-            new String[]{
-                "打包中...(｡･ω･｡)",
-                "马上就好~",
-                "包装一下啦",
-                "打包打包~"
-            },
-            40);
+        showBubble(maid, "waiter_packing", 40);
     }
     
     /**
      * 侍者收盘子
      */
     public static void waiterCollectPlate(EntityMaid maid) {
-        showBubble(maid, "waiter_collect",
-            new String[]{
-                "我来收拾一下~",
-                "盘子收走啦~",
-                "清理一下哦",
-                "收盘子啦"
-            },
-            40);
+        showBubble(maid, "waiter_collect", 40);
     }
     
     /**
      * 侍者洗碗
      */
     public static void waiterWashing(EntityMaid maid) {
-        showBubble(maid, "waiter_washing",
-            new String[]{
-                "洗刷刷~(≧∇≦)ﾉ",
-                "盘子洗干净啦~",
-                "闪闪发亮~",
-                "洗碗中..."
-            },
-            60);
+        showBubble(maid, "waiter_washing", 60);
     }
     
     /**
      * 侍者开始迎接到店（walk-in）顾客
      */
     public static void waiterGreetCustomer(EntityMaid maid) {
-        showBubble(maid, "waiter_greet",
-            new String[]{
-                "欢迎光临♪ 今天想吃点什么呢？",
-                "欢迎光临~ 客人这边请。",
-                "来客人啦，我去招呼一下！",
-                "欢迎光临~ 要点什么吗？"
-            },
-            60);
+        showBubble(maid, "waiter_greet", 60);
     }
 
     // ==================== 错误提示气泡 ====================
@@ -182,64 +133,29 @@ public class MaidChatBubbleHelper {
      * 找不到顾客
      */
     public static void waiterCustomerNotFound(EntityMaid maid) {
-        forceShowBubble(maid, "waiter_customer_not_found",
-            new String[]{
-                "咦？客人去哪里了？",
-                "找不到客人了呢...(｡•́︿•̀｡)",
-                "客人好像走掉了",
-                "嗯？客人不在呀"
-            },
-            60);
+        forceShowBubble(maid, "waiter_customer_not_found", 60);
     }
     
     /**
      * 找不到盘子架
      */
     public static void waiterPlateRackNotFound(EntityMaid maid) {
-        forceShowBubble(maid, "waiter_plate_rack_not_found",
-            new String[]{
-                "盘子架在哪里呢？",
-                "找不到放盘子的地方了...(；´д｀)",
-                "嗯？盘子架不见了？",
-                "干净盘子放哪里好呢"
-            },
-            60);
+        forceShowBubble(maid, "waiter_plate_rack_not_found", 60);
     }
     
     /**
      * 速递站已满
      */
     public static void waiterStationFull(EntityMaid maid) {
-        forceShowBubble(maid, "waiter_station_full",
-            new String[]{
-                "速递站满了呀...",
-                "酒狐速递站放不下了",
-                "嗯？速递站都满了？(｡･ω･｡)",
-                "外卖袋放不进去了呢"
-            },
-            60);
+        forceShowBubble(maid, "waiter_station_full", 60);
     }
     
     public static void waiterRestocking(EntityMaid maid) {
-        showBubble(maid, "waiter_restocking",
-            new String[]{
-                "货架的皮革不够啦，我去补一些~",
-                "去拿点包装用的皮革哦~",
-                "外卖包装要补货啦 (｡･ω･｡)",
-                "我来给货架添些皮革~"
-            },
-            60);
+        showBubble(maid, "waiter_restocking", 60);
     }
 
     public static void waiterRestockNoLeather(EntityMaid maid) {
-        forceShowBubble(maid, "waiter_restock_no_leather",
-            new String[]{
-                "包装用的皮革没有了呢…",
-                "找不到皮革，外卖要包不了啦 (｡•́︿•̀｡)",
-                "店里没有皮革了，主人补一点吧~",
-                "哎？皮革都用光了？"
-            },
-            60);
+        forceShowBubble(maid, "waiter_restock_no_leather", 60);
     }
 
     // ==================== 核心方法 ====================
@@ -251,7 +167,7 @@ public class MaidChatBubbleHelper {
      * @param messages 可选消息列表
      * @param duration 持续时间（tick）
      */
-    private static void showBubble(EntityMaid maid, String type, String[] messages, int duration) {
+    private static void showBubble(EntityMaid maid, String type, int duration) {
         if (maid == null) {
             return;
         }
@@ -278,9 +194,8 @@ public class MaidChatBubbleHelper {
             return;
         }
         
-        // 随机选一条消息
-        String msg = messages[RANDOM.nextInt(messages.length)];
-        Component text = Component.literal(msg);
+        // 随机选一条：文案走语言键，跟随客户端语言
+        Component text = bubbleText(type);
         
         try {
             // 显示气泡（使用create方法自定义持续时间）
@@ -294,7 +209,7 @@ public class MaidChatBubbleHelper {
             // 检查ChatBubbleManager是否可用
             Object manager = maid.getChatBubbleManager();
             if (manager == null) {
-                com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.error("[气泡] ChatBubbleManager为null maid={}", maidName);
+                Diag.error("[气泡] ChatBubbleManager为null maid={}", maidName);
                 return;
             }
             
@@ -304,21 +219,11 @@ public class MaidChatBubbleHelper {
             lastBubbleTime.put(uuid, now);
             lastBubbleType.put(uuid, type);
         } catch (Exception e) {
-            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.error("[气泡] 添加失败 maid={} type={} error={}", maidName, type, e.toString(), e);
+            Diag.error("[气泡] 添加失败 maid={} type={} error={}", maidName, type, e.toString(), e);
         }
     }
     
-    /**
-     * 显示自定义气泡（公共方法，用于外部调用）
-     * @param maid 女仆实体
-     * @param type 气泡类型（用于去重）
-     * @param messages 可选消息列表
-     * @param duration 持续时间（tick）
-     */
-    public static void showCustomBubble(EntityMaid maid, String type, String[] messages, int duration) {
-        showBubble(maid, type, messages, duration);
-    }
-    
+        
     
     /**
      * 强制显示气泡（忽略全局冷却，用于错误提示）
@@ -327,7 +232,7 @@ public class MaidChatBubbleHelper {
      * @param messages 可选消息列表
      * @param duration 持续时间（tick）
      */
-    private static void forceShowBubble(EntityMaid maid, String type, String[] messages, int duration) {
+    private static void forceShowBubble(EntityMaid maid, String type, int duration) {
         if (maid == null) {
             return;
         }
@@ -345,9 +250,8 @@ public class MaidChatBubbleHelper {
             return;
         }
         
-        // 随机选一条消息
-        String msg = messages[RANDOM.nextInt(messages.length)];
-        Component text = Component.literal(msg);
+        // 随机选一条：文案走语言键，跟随客户端语言
+        Component text = bubbleText(type);
         
         try {
             // 显示气泡（使用create方法自定义持续时间）
@@ -361,7 +265,7 @@ public class MaidChatBubbleHelper {
             // 检查ChatBubbleManager是否可用
             Object manager = maid.getChatBubbleManager();
             if (manager == null) {
-                com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.error("[气泡] ChatBubbleManager为null maid={}", maidName);
+                Diag.error("[气泡] ChatBubbleManager为null maid={}", maidName);
                 return;
             }
             
@@ -371,7 +275,7 @@ public class MaidChatBubbleHelper {
             lastBubbleTime.put(uuid, now);
             lastBubbleType.put(uuid, type);
         } catch (Exception e) {
-            com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.error("[气泡] 添加失败 maid={} type={} error={}", maidName, type, e.toString(), e);
+            Diag.error("[气泡] 添加失败 maid={} type={} error={}", maidName, type, e.toString(), e);
         }
     }
     

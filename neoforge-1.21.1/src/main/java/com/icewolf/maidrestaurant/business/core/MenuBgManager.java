@@ -1,6 +1,7 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -21,7 +22,7 @@ public final class MenuBgManager {
             Files.createDirectories(dir);
             writeReadme(dir);
         } catch (IOException e) {
-            MaidRestaurantBusiness.LOGGER.warn("MenuBgManager: cannot init server dir", e);
+            Diag.warn("menu.bg.dir", "MenuBgManager: 无法创建服务端背景图目录", e);
         }
         return dir;
     }
@@ -60,7 +61,7 @@ public final class MenuBgManager {
                     .sorted()
                     .forEach(names::add);
         } catch (IOException e) {
-            MaidRestaurantBusiness.LOGGER.warn("MenuBgManager: list failed", e);
+            Diag.warn("menu.bg.list", "MenuBgManager: 列出背景图失败", e);
         }
         return names;
     }
@@ -86,7 +87,7 @@ public final class MenuBgManager {
             Files.write(f, data);
             return true;
         } catch (IOException e) {
-            MaidRestaurantBusiness.LOGGER.warn("MenuBgManager: save failed {}", name, e);
+            Diag.warn("menu.bg.save", "MenuBgManager: 保存背景图失败 {}", name, e);
             return false;
         }
     }

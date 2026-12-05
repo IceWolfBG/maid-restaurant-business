@@ -110,7 +110,7 @@ public final class DineInPlateHandler {
     private static void giveBatchAndMaybeFinish(Level level, Player player, BlockEntity be, ItemStack plate,
                                                 IntegerProperty stageProp, CompoundTag foodList,
                                                 int batch, CompoundTag nbt, int variant) {
-        PlayerOrderManager.giveDineInFoods(level, player, foodList, PlayerOrderManager.dineInBatchKeys(foodList, batch));
+        PlayerOrderManager.giveDineInFoods(level, player, foodList, PlayerOrderManager.dineInBatchKeys(foodList, batch), nbt);
         int total = PlayerOrderManager.dineInBatchCount(foodList);
         BlockPos pos = be.getBlockPos();
         nbt.putInt(PlayerOrderManager.DINEIN_STEP, batch);

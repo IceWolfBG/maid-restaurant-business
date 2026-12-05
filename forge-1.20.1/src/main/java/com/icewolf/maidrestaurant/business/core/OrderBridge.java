@@ -1,7 +1,6 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
-import com.icewolf.maidrestaurant.business.util.Diag;
 import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
 import cn.breezeth.ordertocook.registry.ModItems;
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
@@ -11,6 +10,7 @@ import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.core.BusinessManager;
 import com.icewolf.maidrestaurant.business.core.ProgressionManager;
 import com.icewolf.maidrestaurant.business.core.WorldScanner;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import com.mojang.authlib.GameProfile;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -27,9 +27,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.Vec3i;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
@@ -169,7 +169,7 @@ public class OrderBridge {
                 machines.addAll(scanned);
             }
         } catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("tickOrders: 扫描打单机失败", t);
+            Diag.warnEvery("tick.orders", 1200L, "tickOrders: 扫描打单机失败", t);
         }
         for (BlockPos active : ActivationCache.getActivatedMachines(level)) {
             if (active != null && !machines.contains(active)) {
@@ -191,7 +191,7 @@ public class OrderBridge {
             try {
                 OrderBridge.pollOrderRefresh(level, machinePos);
             } catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.error("tickOrders: 轮询订单刷新失败 {}", machinePos, t);
+                Diag.warnEvery("tick.order_refresh", 1200L, "tickOrders: 轮询订单刷新失败 {}", machinePos, t);
             }
             List<BlockPos> localCounters = OrderBridge.scanCountersAround(level, machinePos);
             countersByMachine.put(machinePos, localCounters);
@@ -216,7 +216,7 @@ public class OrderBridge {
                 currentActivated.add(machinePos);
             }
             catch (Throwable t) {
-                MaidRestaurantBusiness.LOGGER.error("Error checking activation at {}", machinePos, t);
+                Diag.warnEvery("tick.activation", 1200L, "Error checking activation at {}", machinePos, t);
             }
         }
         // 激活态同步：逐台交给 notifyActivation 处理，由它按账本去重（状态没变不会播报）。
@@ -445,24 +445,25 @@ public class OrderBridge {
         return ActivationCache.isActivated(level, pos);
     }
 
-    private static String getUnlockedFeatures(ServerLevel level, BlockPos pos) {
+    /** 解锁功能列表（聊天播报用）：全部走语言键，跟随玩家语言。 */
+    private static Component getUnlockedFeatures(ServerLevel level, BlockPos pos) {
         if (!GameplayConfig.levelBasedProgression) {
-            return "\u5168\u90e8\u529f\u80fd\u5df2\u5f00\u542f";
+            return Component.translatable("chat.business.all_features");
         }
-        StringBuilder sb = new StringBuilder("\u5df2\u89e3\u9501: ");
+        net.minecraft.network.chat.MutableComponent text = Component.translatable("chat.business.unlocked");
         if (ProgressionManager.isDeliveryUnlocked(level, pos)) {
-            sb.append("\u9001\u9910");
+            text.append(" ").append(Component.translatable("chat.business.feature.delivery"));
         }
         if (ProgressionManager.isCookAndPrepUnlocked(level, pos)) {
-            sb.append(" \u70f9\u996a/\u5907\u83dc");
+            text.append(" ").append(Component.translatable("chat.business.feature.cook_prep"));
         }
         if (ProgressionManager.isDishwashingUnlocked(level, pos)) {
-            sb.append(" \u6d17\u7897");
+            text.append(" ").append(Component.translatable("chat.business.feature.wash"));
         }
         if (ProgressionManager.isAutoOrderUnlocked(level, pos)) {
-            sb.append(" \u81ea\u52a8\u63a5\u5355");
+            text.append(" ").append(Component.translatable("chat.business.feature.auto_order"));
         }
-        return sb.toString();
+        return text;
     }
 
     public static void notifyActivation(ServerLevel level, BlockPos pos, boolean activated) {
@@ -494,12 +495,16 @@ public class OrderBridge {
         MutableComponent msg;
         if (activated) {
             int rl = ProgressionManager.getRestaurantLevel(level, pos);
-            String unlocked = OrderBridge.getUnlockedFeatures(level, pos);
-            msg = Component.literal((String)"[\u5973\u4ec6\u9910\u5385\uff1a\u7ecf\u8425] ").withStyle(ChatFormatting.GOLD).append((Component)Component.literal((String)("\u81ea\u52a8\u5316\u5df2\u542f\u52a8\uff0c\u573a\u9986\u7b49\u7ea7 " + rl + "\u3002" + unlocked)).withStyle(ChatFormatting.GREEN));
+            Component unlocked = OrderBridge.getUnlockedFeatures(level, pos);
+            msg = Component.translatable("chat.business.prefix").withStyle(ChatFormatting.GOLD)
+                    .append(Component.translatable("chat.business.automation_started", rl, unlocked)
+                            .withStyle(ChatFormatting.GREEN));
             level.playSound(null, pos, SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.BLOCKS, 0.5f, 1.2f);
             level.playSound(null, pos, SoundEvents.VILLAGER_YES, SoundSource.BLOCKS, 0.3f, 1.0f);
         } else {
-            msg = Component.literal((String)"[\u5973\u4ec6\u9910\u5385\uff1a\u7ecf\u8425] ").withStyle(ChatFormatting.GOLD).append((Component)Component.literal((String)"\u81ea\u52a8\u5316\u5df2\u505c\u6b62\uff08\u672a\u7ed1\u5b9a\u6392\u73ed\u8868\u6216\u6392\u73ed\u8868\u672a\u542f\u7528\u81ea\u52a8\u5316\uff09").withStyle(ChatFormatting.GRAY));
+            msg = Component.translatable("chat.business.prefix").withStyle(ChatFormatting.GOLD)
+                    .append(Component.translatable("chat.business.automation_stopped")
+                            .withStyle(ChatFormatting.GRAY));
             level.playSound(null, pos, SoundEvents.VILLAGER_NO, SoundSource.BLOCKS, 0.3f, 0.8f);
         }
         for (ServerPlayer player : level.getPlayers(p -> p.distanceToSqr((double)pos.getX() + 0.5, (double)pos.getY() + 0.5, (double)pos.getZ() + 0.5) <= 64.0)) {
@@ -670,7 +675,7 @@ public class OrderBridge {
                 }
             }
         } catch (Throwable t) {
-            Diag.warn("orderbridge:658", "OrderBridge: 写入操作台槽0失败 counter={}", counter, t);
+            Diag.warn("order.write_slot0_fail", "OrderBridge: 写入操作台槽0失败 counter={}", counter, t);
         }
         return false;
     }
@@ -697,7 +702,7 @@ public class OrderBridge {
             spawnMethod.invoke(null, level, fakePlayer, machinePos, orderId, customerName, expiryTick, expirySys, nbt);
         }
         catch (Throwable t) {
-            MaidRestaurantBusiness.LOGGER.error("\u81ea\u52a8\u63a5\u5355\u751f\u6210\u987e\u5ba2\u5931\u8d25: {}", t.getMessage(), t);
+            Diag.error("\u81ea\u52a8\u63a5\u5355\u751f\u6210\u987e\u5ba2\u5931\u8d25: {}", t.getMessage(), t);
         }
     }
 

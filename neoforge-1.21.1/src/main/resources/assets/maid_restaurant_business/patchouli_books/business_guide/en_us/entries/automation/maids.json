@@ -1,0 +1,29 @@
+{
+  "name": "Maids & Licenses",
+  "icon": "maid_restaurant:chef_license",
+  "category": "maid_restaurant_business:automation",
+  "sortnum": 0,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant:chef_license",
+      "text": "Assigned by license, not by proximity.$(br2)Chef: Chef job + Chef License; Waiter: Waiter job + Waiter License.$(br2)Name and owner must match the machine.",
+      "title": "Selection"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "A maid skips the machine when:$(br2)$(li)license has no shop name$(li)machine is unnamed$(li)names differ$(li)owners differ",
+      "title": "Refused cases"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "Maids within 24 blocks horizontally and 32 vertically of an active machine join the schedule.$(br2)No active machine, no scan.$(br2)No cap; more maids, faster service.",
+      "title": "Work range"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "A Chef License marks three zones: work for appliances, storage for ingredients, serving for finished dishes.$(br2)It only decides who cooks, which dish, and where it lands.",
+      "title": "Three zones"
+    }
+  ]
+}

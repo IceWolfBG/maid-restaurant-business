@@ -5,6 +5,7 @@ import com.icewolf.maidrestaurant.business.core.ProgressionManager;
 import com.icewolf.maidrestaurant.business.menu.ScheduleBoardMenu;
 import com.icewolf.maidrestaurant.business.registry.ModBlockEntities;
 import com.icewolf.maidrestaurant.business.registry.ModSounds;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.NonNullList;
@@ -21,8 +22,8 @@ import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.entity.BlockEntityTicker;
+import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 
 public class ScheduleBoardBlockEntity extends BlockEntity {
@@ -242,17 +243,6 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
     }
     public boolean isBellEnabled() { return bellEnabled; }
     public void setBellEnabled(boolean v) { this.bellEnabled = v; syncToClient(); }
-    
-    // 获取营业时间显示名称
-    public String getScheduleName() {
-        return switch (this.workSchedule) {
-            case SCHEDULE_DAY -> "白天";
-            case SCHEDULE_NIGHT -> "黑天";
-            case SCHEDULE_ALL -> "全天";
-            case SCHEDULE_CLOSED -> "歇业";
-            default -> "全天";
-        };
-    }
     
     // 检查当前是否在工作时间内
     public boolean isInWorkTime(int dayTime) {
@@ -482,7 +472,7 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
     public MenuProvider getMenuProvider() {
         return new MenuProvider() {
             public Component getDisplayName() {
-                return Component.literal("排班表");
+                return Component.translatable("block.maid_restaurant_business.schedule_board");
             }
 
             @Nullable
@@ -530,8 +520,7 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
             if (!stack.isEmpty()) {
                 this.recipeBooks.set(i, stack);
             } else if (this.level != null && !this.level.isClientSide) {
-                com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER.warn(
-                        "[配方书] 解析失败 slot={} nbt={}", i, entry);
+                Diag.warn("board.recipe_parse", "[配方书] 解析失败 slot={} nbt={}", i, entry);
             }
         }
         this.recipeVersion = RECIPE_VERSION_SEQ.getAndIncrement();
