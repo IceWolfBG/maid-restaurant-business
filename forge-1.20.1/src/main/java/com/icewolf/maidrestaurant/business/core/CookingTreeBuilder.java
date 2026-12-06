@@ -7,7 +7,6 @@ import com.mastermarisa.maid_restaurant.core.recipe.RecipeCacheBuilder;
 import com.mastermarisa.maid_restaurant.core.tree.RecipeNode;
 import com.mastermarisa.maid_restaurant.core.tree.RecipeStep;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
-import com.icewolf.maidrestaurant.business.util.Diag;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.resources.ResourceLocation;
@@ -796,8 +795,6 @@ public final class CookingTreeBuilder {
                                    KitchenStock.CookStock stock, EntityMaid cook,
                                    StockQuery query) {
         List<Choice> candidates = new ArrayList<Choice>();
-        // 结果物品就是这道菜的配方条数：用来判断「小份配方在不在候选里」（仅为诊断）
-        int seen = 0;
         for (ICookCapability capability : MaidRestaurantCompat.allCapabilities()) {
             List<Recipe<?>> recipes;
             try {
@@ -823,7 +820,6 @@ public final class CookingTreeBuilder {
                 if (result == null || result.isEmpty() || !result.is(output.getItem()) || recipeId == null) {
                     continue;
                 }
-                ++seen;
                 List<IngredientStack> inputs = inputsOf(capability, recipe, recipeId);
                 // 这一单要开火几次：本体按 ceil(份数 / 配方产出) 折算，产出 2 的配方做 2 份只要 1 次
                 int resultCount = Math.max(1, result.getCount());
@@ -931,32 +927,6 @@ public final class CookingTreeBuilder {
         }
         if (lean != null && lean.canCraft) {
             best = lean;
-        }
-        // 候选清单只在 debugPerformance 打开时打（Diag.flow 默认静默），玩家报「为什么做了 N 份」时
-        // 凭这一行就能看出「小份配方到底在不在候选里、它能不能开火」，不必再猜。
-        if (count <= 3) {
-            StringBuilder sb = new StringBuilder();
-            for (Choice c : candidates) {
-                sb.append(c.recipeId.getPath()).append(" 产").append(c.resultCount)
-                        .append(c.canCraft ? " 能做" : " 不能做")
-                        .append(" max=").append(c.maxCraft)
-                        .append(" 备=").append(c.readyInputs);
-                if (!c.missing.isEmpty()) {
-                    sb.append(" 缺[");
-                    for (int i = 0; i < c.missing.size(); i++) {
-                        Missing m = c.missing.get(i);
-                        if (i > 0) sb.append(", ");
-                        sb.append(m.displayName().getString())
-                                .append(' ').append(m.have).append('/').append(m.need);
-                    }
-                    sb.append("]");
-                }
-                sb.append("; ");
-            }
-            Diag.flow("pick.cand",
-                    "[选配方] {} 需 {} 份：候选 {} 条（结果匹配 {} 条）→ 选中 {}（产 {}）；{}",
-                    output.getItem(), count, candidates.size(), seen, best.recipeId,
-                    best.resultCount, sb);
         }
         return new Pick(best, candidates);
     }

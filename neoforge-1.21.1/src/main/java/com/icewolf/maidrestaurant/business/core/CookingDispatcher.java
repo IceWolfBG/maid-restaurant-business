@@ -1878,14 +1878,6 @@ public final class CookingDispatcher {
             }
             // 账本与在途量记「这一轮实际请求的份数」：有余数时它小于缺口，零头下一轮再派
             int reqCount = dish.plan.node == null ? dish.missing : Math.max(1, dish.plan.node.getCount());
-            // 「只点了 1 份，为什么做了 2 份」：只有一种可能——没有更贴合的配方，一次最少产这么多。
-            // 这行落在正式日志里（每单最多一条），玩家反馈时凭它就能分清是配方本身过量、还是别的环节多做了。
-            if (dish.plan.overproduce && dish.plan.node != null && dish.plan.node.getStep() != null) {
-                Diag.info("overproduce:" + dish.orderId + ":" + dish.itemId,
-                        "[烹饪派发] 订单只需 {} 份，配方 {} 一次产 {} 份（开火 {} 次，共 {} 份，多 {} 份）",
-                        dish.missing, dish.plan.node.getStep().recipeId(), dish.plan.resultCount,
-                        dish.plan.craftTimes, dish.plan.totalOutput, dish.plan.waste);
-            }
             // 只有「不是全店厨师都能做」时才定向绑定；否则 owner=null，交给本体谁先闲谁接
             UUID owner = (dish.cook != null && dish.bind) ? dish.cook.getUUID() : null;
             try {
