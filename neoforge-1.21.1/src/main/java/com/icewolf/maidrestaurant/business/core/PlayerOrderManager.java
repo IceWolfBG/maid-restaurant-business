@@ -133,6 +133,10 @@ public final class PlayerOrderManager {
         if (id != null && !id.isBlank()) return id;
         id = java.util.UUID.randomUUID().toString();
         tag.putString(M_MENU_ID, id);
+        // 1.21.1 的物品 NBT 走数据组件，getOrCreateTag 返回的是副本：写完必须回写，
+        // 否则这个 ID 只活在本次调用的局部变量里——下一次又生成一个新 UUID，
+        // 价目表就被写到一串互不相干的键上（表现：店名改了不生效、倍率存不住）。
+        ItemStackUtils.setTag(menu, tag);
         if (player != null) player.containerMenu.broadcastChanges();
         return id;
     }
@@ -265,12 +269,14 @@ public final class PlayerOrderManager {
         tag.put(M_FOODS, foodsTag);
         tag.putLong(M_READ_TICK, level.getGameTime());
         tag.putInt(M_MENU_LEVEL, boundMachine.snapshotStats().level());
+        tag.remove(M_DELIVERY_POS);
+        // 先回写以上改动，再补菜单 ID：ensureMenuId 自己也是「取副本→写入→回写」，
+        // 顺序反了会被这一句 setTag 用不含 MenuId 的旧副本盖掉。
+        ItemStackUtils.setTag(menu, tag);
         // 菜单 ID：同一台打单机可以挂多份菜单，每份有自己的价目表
         if (player instanceof ServerPlayer sp) {
             ensureMenuId(sp, menu);
         }
-        tag.remove(M_DELIVERY_POS);
-        ItemStackUtils.setTag(menu, tag);
         player.displayClientMessage(Component.translatable("message.business.menu.bound", foodsTag.size()), true);
     }
 
