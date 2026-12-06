@@ -1,9 +1,6 @@
 package com.icewolf.maidrestaurant.business.client.screen;
 
-import cn.breezeth.ordertocook.core.ModConstants;
-import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.client.MenuBackgroundCache;
-import com.icewolf.maidrestaurant.business.client.screen.MenuBgFilePickerScreen;
 import com.icewolf.maidrestaurant.business.core.MenuBgConstants;
 import com.icewolf.maidrestaurant.business.core.PlayerOrderManager;
 import com.icewolf.maidrestaurant.business.network.MenuBgListRequestPacket;
@@ -11,19 +8,18 @@ import com.icewolf.maidrestaurant.business.network.MenuBgSetPacket;
 import com.icewolf.maidrestaurant.business.network.MenuBgUploadPacket;
 import com.icewolf.maidrestaurant.business.network.MenuPriceSetPacket;
 import com.icewolf.maidrestaurant.business.network.MenuRenamePacket;
+import net.neoforged.neoforge.network.PacketDistributor;
 import com.icewolf.maidrestaurant.business.network.PlayerOrderSubmitPacket;
 import com.icewolf.maidrestaurant.business.core.OtcCompat;
 import com.mojang.blaze3d.platform.NativeImage;
 import java.io.File;
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
-import java.util.function.Consumer;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
@@ -33,60 +29,84 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.neoforged.neoforge.network.PacketDistributor;
 
-/** 饭店菜单点单界面：勾选菜品与数量（一次最多 6 种、每种 6 个），选择配送时限与小费档位，提交后发网络包。 */
+/**
+ * 饭店菜单点单界面：摊开的一本红皮菜单书。
+ *
+ * <p>右页是菜谱（每页 {@value #CAT_PAGE} 道，点一行加 1 份，滚轮翻页，页脚只有页码）；
+ * 左页是点单联（已点菜品 −/+、堂食 · 加急 · 小费三行档位、合计与下单）。
+ *
+ * <p>所有坐标都相对面板左上角，改版式只改下面这段常量，不再逐处心算。
+ */
 public class RestaurantOrderScreen extends Screen {
-    // 面板按「环装笔记本」版式：左装订条 + 双列菜品 + 滚轮翻页 + 档位 + 结算
-    private static final int PANEL_W = 230;
-    private static final int PANEL_H = 274;
-    private static final int BIND_W = 14;
-    private static final int CELL_W = 101;
-    private static final int CELL_H = 26;
-    private static final int GRID_COLS = 2;
-    private static final int GRID_ROWS = 4;
-    /** 每页菜品数（两列 × 四行） */
-    private static final int PAGE_SIZE = GRID_COLS * GRID_ROWS;
+    // ===== 面板 =====
+    private static final int PANEL_W = 392;
+    private static final int PANEL_H = 246;
+    /** 封面带宽：页面从 12 开始。 */
+    private static final int FRAME = 12;
+
+    // ===== 左右页内容区 =====
+    private static final int L_X = 22;
+    private static final int L_W = 156;
+    private static final int R_X = 214;
+    private static final int R_W = 156;
+
+    // ===== 左页 =====
+    private static final int Y_TITLE = 23;
+    private static final int Y_RULE_TOP = 36;
+    private static final int Y_ORDER = 40;
+    private static final int ORDER_ROW_H = 18;
+    private static final int ORDER_ROWS = 6;
+    private static final int Y_RULE_MID = 151;
+    private static final int Y_DINE = 155;
+    private static final int Y_TIME = 172;
+    private static final int Y_TIP = 189;
+    private static final int OPT_H = 15;
+    private static final int OPT_GAP = 3;
+    private static final int Y_RULE_BOT = 206;
+    private static final int Y_TOTAL = 212;
+    private static final int SUBMIT_X = 106;
+    private static final int SUBMIT_Y = 207;
+    private static final int SUBMIT_W = 72;
+    private static final int SUBMIT_H = 18;
+    /** 减 / 加方块边长。 */
+    private static final int MINI = 14;
+    /** 外带的计价倍率（写死跟服务端外带口径一致，只用于行尾提示）。 */
+    private static final String DINE_TAKEOUT_RATE = "1.8";
+
+    // ===== 右页 =====
+    private static final int Y_CAT = 44;
+    private static final int CAT_ROW_H = 22;
+    private static final int CAT_PAGE = 7;
+    /** 份数文字右边缘（比内容右边界再收 14px，避免贴着书页边）。 */
+    private static final int CAT_QTY_R = 356;
+    private static final int Y_PAGE_NUM = 208;
+    private static final int SET_BTN_Y = 21;
+    private static final int SET_BTN_H = 13;
+
+    // ===== 设置子面板 =====
     private static final int SET_W = 200;
     private static final int SET_H = 306;
-
-    // 版式锚点：全部相对面板左上角（GUI 像素）。改版式只动这里，不再逐行心算错位。
-    private static final int Y_TITLE = 8;
-    private static final int Y_RULE_TOP = 21;
-    private static final int Y_GRID = 26;
-    /** 页码：紧贴菜品区最后一行下方，右对齐，无翻页箭头（翻页只走滚轮） */
-    private static final int Y_PAGE = 132;
-    private static final int Y_TIME = 148;
-    private static final int Y_TIP = 173;
-    private static final int Y_DINE = 198;
-    private static final int Y_RULE_BOTTOM = 222;
-    private static final int Y_SUMMARY = 227;
-    private static final int Y_SUBMIT = 241;
-    private static final int BTN_H = 18;
-    /** 档位按钮之间的间隙；按钮宽度按当前语言的文字实测宽度分配，不写死。 */
-    private static final int TIER_GAP = 3;
-    private static final int SET_BTN_H = 15;
-    private static final int SUBMIT_W = 96;
-    private static final int SUBMIT_H = 22;
+    private static final int BG_ROW_H = 16;
+    private static final int BG_LIST_VH = 64;
 
     private final CompoundTag menuTag;
+    /** 菜单里的菜品 id，按菜名排序后固定顺序（分页位置不会每次打开都跳）。 */
     private final List<String> ids = new ArrayList<>();
-    private final Map<String, Integer> counts = new TreeMap<>();
+    private final Map<String, Integer> counts = new LinkedHashMap<>();
 
     private int timeTier = 0;
     private int tipTier = 0;
-    private boolean dineIn = true; // 默认堂食（餐盘上桌）；false=外带外卖袋
+    private boolean dineIn = true; // 默认堂食（餐盘上桌）；false = 外带外卖袋
 
     private int px;
     private int py;
-    /** 当前页（0 起） */
     private int page = 0;
 
-    // 版式几何：每次 render 按当前语言的文字宽度重算（英文/中文按钮宽不同）
+    // 版式几何：档位按钮宽度按当前语言实测文字宽度分配（英文比中文宽）
     private Component timeLabel;
     private Component tipLabel;
     private Component dineLabel;
-    private Component multBadge;
     private int btnX0;
     private int timeW;
     private int tipW;
@@ -98,20 +118,18 @@ public class RestaurantOrderScreen extends Screen {
     private EditBox titleBox;
     private EditBox multBox;
     private Component displayTitle;
+    /** 本帧鼠标悬停的、被截断的菜名（内容画完后再弹 tooltip）。 */
+    private Component hoverName;
 
     // ===== 店铺级配置（服务端下发，客户端只读） =====
-    /** 定价倍率（百分比整数，100 = ×1.0）；在服务端同步到达前按 1 倍估算。 */
     private int shopMult = 100;
     private String shopTitle = "";
     private String shopBg = "";
-    /** 当前玩家是不是这家店的店主：决定设置按钮是否可见。 */
     private boolean canEditShop = false;
 
     // 背景图设置相关
     private String selectedBg = "";
     private int bgScroll = 0;
-    private static final int BG_ROW_H = 16;
-    private static final int BG_LIST_VH = 64;
 
     public RestaurantOrderScreen(ItemStack menu) {
         super(Component.translatable("screen.business.restaurant_order.title"));
@@ -119,6 +137,8 @@ public class RestaurantOrderScreen extends Screen {
         this.menuTag = mt != null ? mt.copy() : new CompoundTag();
         CompoundTag foods = this.menuTag.getCompound(PlayerOrderManager.M_FOODS);
         this.ids.addAll(foods.getAllKeys());
+        // NBT 的 key 集合无序，直接拿来分页会出现「翻页后菜变了」；按菜名排一次就稳定了
+        this.ids.sort(Comparator.comparing(this::nameOf, String.CASE_INSENSITIVE_ORDER));
         for (String id : this.ids) {
             this.counts.put(id, 0);
         }
@@ -127,6 +147,17 @@ public class RestaurantOrderScreen extends Screen {
                 ? Component.translatable("screen.business.restaurant_order.title")
                 : Component.literal(customTitle);
         this.selectedBg = this.menuTag.getString(PlayerOrderManager.M_MENU_BG);
+    }
+
+    /** 菜品 id → 显示名（取不到就退回 id 本身）。 */
+    private String nameOf(String id) {
+        try {
+            ResourceLocation rl = ResourceLocation.tryParse(id);
+            Item item = rl == null ? null : BuiltInRegistries.ITEM.get(rl);
+            return item == null ? id : item.getDescription().getString();
+        } catch (Throwable t) {
+            return id;
+        }
     }
 
     /**
@@ -138,16 +169,16 @@ public class RestaurantOrderScreen extends Screen {
         this.shopTitle = title == null ? "" : title;
         this.shopBg = bg == null ? "" : bg;
         this.canEditShop = canEdit;
-        // 服务端刚给这份菜单分配/确认的 ID 写回本地副本，下单与后续设置都要靠它定位价目表
         if (menuId != null && !menuId.isBlank()) {
             this.menuTag.putString(PlayerOrderManager.M_MENU_ID, menuId);
         }
         this.displayTitle = this.shopTitle.isBlank()
                 ? Component.translatable("screen.business.restaurant_order.title")
                 : Component.literal(this.shopTitle);
-        // 服务端回包后同步输入框（正在输入时不打断玩家）
         if (this.multBox != null && !this.multBox.isFocused()) {
             this.multBox.setValue(formatMult(this.shopMult));
+        // 提前把背景贴图解码好：否则第一帧还拿不到纹理，会闪一下程序化兜底书页
+        MenuBackgroundCache.request(this.shopBg.isEmpty() ? MenuBgConstants.BUILTIN_NAME : this.shopBg);
         }
         if (this.settingsMode) {
             this.selectedBg = this.shopBg;
@@ -165,21 +196,23 @@ public class RestaurantOrderScreen extends Screen {
                 Component.translatable("screen.business.restaurant_order.settings_title"));
         this.titleBox.setMaxLength(32);
         this.titleBox.setHint(Component.translatable("screen.business.restaurant_order.title"));
-        this.titleBox.setValue(this.shopTitle.isBlank() ? this.menuTag.getString(PlayerOrderManager.M_MENU_TITLE) : this.shopTitle);
+        this.titleBox.setValue(this.shopTitle.isBlank()
+                ? this.menuTag.getString(PlayerOrderManager.M_MENU_TITLE) : this.shopTitle);
         this.multBox = new EditBox(this.font, spx + 12, spy + 60, 96, 18,
                 Component.translatable("screen.business.restaurant_order.settings_mult"));
         this.multBox.setMaxLength(6);
         this.multBox.setHint(Component.literal("1.0"));
         this.multBox.setValue(formatMult(this.shopMult));
-        // 店铺配置由服务端权威下发：倍率、名称、背景、以及「我是不是店主」
-        PacketDistributor.sendToServer(new com.icewolf.maidrestaurant.business.network.ShopConfigRequestPacket());
+        // 提前把背景贴图解码好：否则第一帧还拿不到纹理，会闪一下程序化兜底书页
+        MenuBackgroundCache.request(this.shopBg.isEmpty() ? MenuBgConstants.BUILTIN_NAME : this.shopBg);
+        PacketDistributor.sendToServer(
+                new com.icewolf.maidrestaurant.business.network.ShopConfigRequestPacket());
     }
 
     private static String formatMult(int mult) {
         return String.format(java.util.Locale.ROOT, "%.2f", mult / 100.0);
     }
 
-    /** 设置子面板按屏幕居中（比面板高，按面板居中会顶出屏幕）。 */
     private int settingsX() {
         return Math.max(0, (this.width - SET_W) / 2);
     }
@@ -190,7 +223,7 @@ public class RestaurantOrderScreen extends Screen {
 
     /**
      * 统一文字入口。浅色纸页上绝不描边：Minecraft 的阴影是「右下一像素同色加深」，
-     * 小字号叠在米色纸上会糊成重影（玩家说的“文字有虚影”），只有深色底才开阴影。
+     * 小字号叠在米色纸上会糊成重影，只有深色底才开阴影。
      */
     private void text(GuiGraphics g, Component c, int x, int y, int color, boolean shadow) {
         g.drawString(this.font, c, x, y, color, shadow);
@@ -200,281 +233,267 @@ public class RestaurantOrderScreen extends Screen {
         g.drawString(this.font, c, cx - this.font.width(c) / 2, y, color, shadow);
     }
 
-    /**
-     * 档位按钮：选中＝实底 + 亮描边，未选＝淡底 + 细描边，悬停再叠一层高光。
-     * 尺寸由调用方给，行高统一 18，纵向文字居中。
-     */
-    private void tierButton(GuiGraphics g, int x, int y, int w, int h, boolean sel, boolean hover,
-                            Component label, boolean lightBg, boolean shadow,
-                            int cBtnBg, int cBtnLine, int cLabel) {
-        g.fill(x, y, x + w, y + h, sel ? (lightBg ? 0x55805A20 : 0xFF6E4B2A) : cBtnBg);
-        if (hover) g.fill(x, y, x + w, y + h, lightBg ? 0x1C805A20 : 0x22FFFFFF);
-        g.renderOutline(x, y, w, h, sel ? (lightBg ? 0xFF8A5A1E : 0xFFD9B36C) : cBtnLine);
-        textCenter(g, label, x + w / 2, y + (h - 8) / 2,
-                sel ? (lightBg ? 0xFF4A2A08 : 0xFFF4E6C2) : cLabel, shadow);
+    /** 按宽度截断，放不下时补省略号；truncated[0] 返回是否截断（决定要不要挂 tooltip）。 */
+    private String fit(String s, int maxW, boolean[] truncated) {
+        if (this.font.width(s) <= maxW) {
+            if (truncated != null) truncated[0] = false;
+            return s;
+        }
+        if (truncated != null) truncated[0] = true;
+        return this.font.plainSubstrByWidth(s, Math.max(8, maxW - 6)) + "…";
     }
 
-
-    /** 自绘纸页：米色纸面 + 左侧装订条与环扣。全部程序化绘制，不使用任何外部贴图。 */
-    private void drawPage(GuiGraphics g) {
+    /**
+     * 程序化兜底书页：内置贴图没加载出来的那一帧也要是「一本摊开的书」，
+     * 不能退回旧版环装笔记本的样子。配色与内置贴图同一套。
+     */
+    private void drawBook(GuiGraphics g) {
         int x = this.px;
         int y = this.py;
         int w = PANEL_W;
         int h = PANEL_H;
-        g.fill(x, y, x + w, y + h, 0xFFF0E2BD);
-        // 页面上下的轻微暗边，模拟纸页厚度
-        g.fill(x, y, x + w, y + 2, 0xFFE3D2A8);
-        g.fill(x, y + h - 2, x + w, y + h, 0xFFE3D2A8);
-        // 左装订条
-        g.fill(x, y, x + BIND_W, y + h, 0xFF7A5533);
-        g.fill(x + BIND_W - 2, y, x + BIND_W, y + h, 0xFF5C3D22);
-        // 四个环扣
-        for (int i = 0; i < 4; i++) {
-            int ry = y + 24 + i * 64;
-            g.fill(x + 3, ry, x + 11, ry + 6, 0xFF3A2A1A);
-            g.fill(x + 3, ry, x + 5, ry + 2, 0xFFF0E2BD);
-            g.fill(x + 9, ry, x + 11, ry + 2, 0xFFF0E2BD);
-            g.fill(x + 4, ry + 1, x + 10, ry + 2, 0xFFBFA277);
+        g.fill(x, y, x + w, y + h, 0xFF6E1616);                 // 红皮封面
+        g.fill(x, y, x + w, y + 1, 0xFF23342D);                 // 墨绿外沿
+        g.fill(x, y + h - 1, x + w, y + h, 0xFF23342D);
+        g.fill(x, y, x + 1, y + h, 0xFF23342D);
+        g.fill(x + w - 1, y, x + w, y + h, 0xFF23342D);
+        g.renderOutline(x + 2, y + 2, w - 4, h - 4, 0xFF8A6426);   // 封面细线
+        g.renderOutline(x + 9, y + 9, w - 18, h - 18, 0xFFC49240); // 金线
+        // 左右两页
+        int lx = x + FRAME;
+        int rx = x + 204;
+        int pw = 176;
+        int ty = y + FRAME;
+        int ph = h - FRAME * 2;
+        g.fill(lx, ty, lx + pw, ty + ph, 0xFFF2E5C6);
+        g.fill(rx, ty, rx + pw, ty + ph, 0xFFF2E5C6);
+        // 书沟：从纸面向中间渐深（5 档台阶）
+        int gx = x + 188;
+        int gw = 16;
+        int[] shade = {0xFFE0CBA2, 0xFFC9AE80, 0xFFAE8C60, 0xFF95744A, 0xFF8A6740};
+        for (int k = 0; k < gw / 2; k++) {
+            int c = shade[Math.min(shade.length - 1, k * shade.length / (gw / 2))];
+            g.fill(gx + k, ty, gx + k + 1, ty + ph, c);
+            g.fill(gx + gw - 1 - k, ty, gx + gw - k, ty + ph, c);
         }
-        g.renderOutline(x, y, w, h, 0xFF6B4A2A);
+        // 纸口亮边 / 暗边
+        g.fill(lx, ty, lx + pw, ty + 1, 0xFFF7ECCE);
+        g.fill(lx, ty + ph - 1, lx + pw, ty + ph, 0xFFC9B08A);
+        g.fill(rx, ty, rx + pw, ty + 1, 0xFFF7ECCE);
+        g.fill(rx, ty + ph - 1, rx + pw, ty + ph, 0xFFC9B08A);
     }
 
-    /** 一页的菜品数上限与总页数（至少 1 页，空菜单也能翻到 1/1）。 */
+    /**
+     * 档位按钮：选中＝红底亮金边，未选＝半透明底细金边，悬停再叠一层高光。
+     */
+    private void tierButton(GuiGraphics g, int x, int y, int w, int h, boolean sel, boolean hover,
+                            Component label, boolean lightBg, boolean shadow,
+                            int cBtnBg, int cBtnLine, int cLabel) {
+        g.fill(x, y, x + w, y + h, sel ? (lightBg ? 0xFF7B2018 : 0xFF6E4B2A) : cBtnBg);
+        if (hover) g.fill(x, y, x + w, y + h, lightBg ? 0x22805A20 : 0x22FFFFFF);
+        g.renderOutline(x, y, w, h, sel ? (lightBg ? 0xFFC89440 : 0xFFD9B36C) : cBtnLine);
+        textCenter(g, label, x + w / 2, y + (h - 8) / 2,
+                sel ? (lightBg ? 0xFFF7EDD2 : 0xFFF4E6C2) : cLabel, shadow);
+    }
+
     private int pageCount() {
-        return Math.max(1, (this.ids.size() + PAGE_SIZE - 1) / PAGE_SIZE);
+        return Math.max(1, (this.ids.size() + CAT_PAGE - 1) / CAT_PAGE);
     }
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         this.renderBackground(graphics, mouseX, mouseY, partialTick);
         this.hits.clear();
+        this.hoverName = null;
 
-        // 设置模式：只渲染全屏遮罩 + 设置子面板，不再渲染点单主界面，避免两层 GUI 重叠
         if (this.settingsMode) {
+            // 1.21.1 的 Screen.render 开头会再调一次 renderBackground（全屏模糊），
+            // 面板已画完再调会把整帧糊掉——故不得调用 super.render
             renderSettingsOnly(graphics, mouseX, mouseY, partialTick);
-            // 1.21.1 的 Screen.render 开头会自动再调一次 renderBackground（含全屏模糊后处理），
-            // 面板已画完再调会把整帧（含面板）糊掉并叠加菜单底色，形成"虚影"——故不得调用 super.render
             return;
         }
 
-        // 背景：优先用服务器托管的背景图（拉伸铺满）；没有就自绘纸页
-        String bgName = this.shopBg;
-        boolean bgDrawn = !bgName.isEmpty()
-                && MenuBackgroundCache.blit(graphics, bgName, this.px, this.py, PANEL_W, PANEL_H);
+        // 背景：没选图时用内置菜单书贴图；贴图还没就绪的那一帧走程序化书页兜底
+        String bgName = this.shopBg.isEmpty() ? MenuBgConstants.BUILTIN_NAME : this.shopBg;
+        boolean bgDrawn = MenuBackgroundCache.blit(graphics, bgName, this.px, this.py, PANEL_W, PANEL_H);
         if (!bgDrawn) {
-            drawPage(graphics);
+            drawBook(graphics);
         }
         boolean lightBg = !bgDrawn || MenuBackgroundCache.isLightBackground(bgName);
         int cTitle = lightBg ? 0xFF4A3018 : 0xFFE8D9B0;
         int cText = lightBg ? 0xFF3A2A18 : 0xFFEDE2C8;
         int cLabel = lightBg ? 0xFF6B4A22 : 0xFFB9A882;
-        int cCount = lightBg ? 0xFF2A1E10 : 0xFFFFFFFF;
         int cTotal = lightBg ? 0xFF8A2E1E : 0xFFE8C87A;
         int cRule = lightBg ? 0x33806040 : 0x33FFFFFF;
-        int cBtnBg = lightBg ? 0x30806040 : 0xFF3A2F22;
+        int cBtnBg = lightBg ? 0x2AFFF6E0 : 0xFF3A2F22;
         int cBtnLine = lightBg ? 0xFFA9855A : 0xFFB58A4A;
+        int cHover = lightBg ? 0x1E805A20 : 0x22FFFFFF;
         boolean shadow = !lightBg;
 
-        // 内容区左右边界：左边让开装订条，右侧留 8px 页边
-        int contentX = this.px + 16;
-        int contentR = this.px + PANEL_W - 8;
+        int lx = this.px + L_X;
+        int rx = this.px + R_X;
+        int lr = lx + L_W;
+        int rr = rx + R_W;
 
-        // ===== 版式尺寸按当前语言实测文字宽度算：英文比中文宽，写死就会压字 =====
+        // ===== 左页标题（店名，超长截断） =====
+        boolean[] titleCut = new boolean[1];
+        Component shown = Component.literal(fit(this.displayTitle.getString(), L_W, titleCut));
+        textCenter(graphics, shown, lx + L_W / 2, this.py + Y_TITLE, cTitle, shadow);
+        graphics.fill(lx, this.py + Y_RULE_TOP, lr, this.py + Y_RULE_TOP + 1, cRule);
+
+        // ===== 右页标题 + 设置（仅店主可见） =====
+        Component setLabel = Component.translatable("screen.business.restaurant_order.settings_btn");
+        int setW = this.canEditShop ? this.font.width(setLabel) + 8 : 0;
+        int titleRight = rr - (this.canEditShop ? setW + 8 : 0);
+        textCenter(graphics, Component.translatable("screen.business.restaurant_order.menu_title"),
+                rx + (titleRight - rx) / 2, this.py + Y_TITLE, cTitle, shadow);
+        graphics.fill(rx, this.py + Y_RULE_TOP, rr, this.py + Y_RULE_TOP + 1, cRule);
+        if (this.canEditShop) {
+            int bx = rr - setW;
+            int by = this.py + SET_BTN_Y;
+            boolean hov = mouseX >= bx && mouseX < bx + setW
+                    && mouseY >= by && mouseY < by + SET_BTN_H;
+            if (hov) graphics.fill(bx, by, bx + setW, by + SET_BTN_H, cHover);
+            graphics.renderOutline(bx, by, setW, SET_BTN_H, cBtnLine);
+            textCenter(graphics, setLabel, bx + setW / 2, by + 3, cLabel, shadow);
+            this.hits.add(new Hit("settings", "", bx, by, setW, SET_BTN_H));
+        }
+
+        // ===== 左页：已点列表 =====
+        int orderY = this.py + Y_ORDER;
+        List<String> picked = new ArrayList<>();
+        for (String id : this.ids) {
+            if (this.counts.getOrDefault(id, 0) > 0) picked.add(id);
+        }
+        if (picked.isEmpty()) {
+            textCenter(graphics, Component.translatable("screen.business.restaurant_order.hint_pick"),
+                    lx + L_W / 2, orderY + 36, cLabel, shadow);
+            textCenter(graphics, Component.translatable("screen.business.restaurant_order.hint_limit",
+                            PlayerOrderManager.MAX_KINDS, PlayerOrderManager.MAX_PER_KIND),
+                    lx + L_W / 2, orderY + 50, cLabel, shadow);
+        }
+        for (int i = 0; i < picked.size() && i < ORDER_ROWS; i++) {
+            String id = picked.get(i);
+            int n = this.counts.getOrDefault(id, 0);
+            int ry = orderY + i * ORDER_ROW_H;
+            drawIcon(graphics, id, lx + 1, ry + 1);
+            boolean[] cut = new boolean[1];
+            String nm = fit(nameOf(id), 76, cut);
+            text(graphics, Component.literal(nm), lx + 20, ry + 5, cText, shadow);
+            Component qty = Component.literal("\u00d7" + n);
+            int qtyR = lx + 117;
+            text(graphics, qty, qtyR - this.font.width(qty), ry + 5, cTotal, shadow);
+            int minusX = lx + 119;
+            int plusX = lx + 135;
+            mini(graphics, minusX, ry + 2, "-", mouseX, mouseY, cBtnBg, cBtnLine, cText, cHover);
+            mini(graphics, plusX, ry + 2, "+", mouseX, mouseY, cBtnBg, cBtnLine, cText, cHover);
+            this.hits.add(new Hit("minus", id, minusX, ry + 2, MINI, MINI));
+            this.hits.add(new Hit("plus", id, plusX, ry + 2, MINI, MINI));
+            if (cut[0] && mouseX >= lx && mouseX < lr && mouseY >= ry && mouseY < ry + ORDER_ROW_H) {
+                this.hoverName = Component.literal(nameOf(id));
+            }
+        }
+
+        // ===== 左页：三行档位（宽度按文字实测分配，英文比中文宽） =====
         this.timeLabel = Component.translatable("screen.business.restaurant_order.time_label");
         this.tipLabel = Component.translatable("screen.business.restaurant_order.tip_label");
         this.dineLabel = Component.translatable("screen.business.restaurant_order.dine_label");
         int labelW = Math.max(this.font.width(this.timeLabel),
-                Math.max(this.font.width(this.tipLabel), this.font.width(this.dineLabel))) + 8;
-        this.btnX0 = contentX + labelW;
-        this.timeW = Math.max(34, (contentR - this.btnX0
-                - (PlayerOrderManager.TIME_TIER_COUNT - 1) * TIER_GAP) / PlayerOrderManager.TIME_TIER_COUNT);
-        this.tipW = Math.max(28, (contentR - this.btnX0
-                - (PlayerOrderManager.TIP_TIER_COUNT - 1) * TIER_GAP) / PlayerOrderManager.TIP_TIER_COUNT);
-        this.multBadge = Component.translatable("screen.business.restaurant_order.mult_badge",
-                formatMult(this.shopMult));
-        int chipW0 = this.font.width(this.multBadge) + 10;
-        int chipX0 = contentR - chipW0;
-        this.dineW = Math.max(34, (chipX0 - 8 - this.btnX0 - TIER_GAP) / 2);
+                Math.max(this.font.width(this.tipLabel), this.font.width(this.dineLabel)));
+        this.btnX0 = lx + Math.max(22, labelW + 6);
+        int avail = lr - this.btnX0;
+        // 按钮优先统一 30 宽（四按钮那行的上限）；当前语言的文字放不下时才按需加宽，
+        // 加宽后行尾就腾不出位置，倍率提示自动省略（悬停说明里仍有）。
+        int base = Math.min(30, (avail - 3 * OPT_GAP) / 4);
+        this.dineW = Math.min(Math.max(base, tierLabelW("dine_mode.", 2) + 6), (avail - OPT_GAP) / 2);
+        this.timeW = Math.min(Math.max(base, tierLabelW("time_tier.", PlayerOrderManager.TIME_TIER_COUNT) + 6),
+                (avail - 2 * OPT_GAP) / 3);
+        this.tipW = Math.min(Math.max(base, tierLabelW("tip_tier.", PlayerOrderManager.TIP_TIER_COUNT) + 6),
+                (avail - 3 * OPT_GAP) / 4);
 
-        // 设置按钮宽度按译文实测（英文 Settings 比「设置」宽一倍），标题再按剩余宽度让位
-        Component setLabel = Component.translatable("screen.business.restaurant_order.settings_btn");
-        int setBtnW = this.canEditShop ? this.font.width(setLabel) + 10 : 0;
-        int titleRight = contentR - (this.canEditShop ? setBtnW + 8 : 0);
-        Component titleC = this.displayTitle;
-        String titleStr = titleC.getString();
-        if (this.font.width(titleStr) > titleRight - contentX) {
-            titleStr = this.font.plainSubstrByWidth(titleStr, Math.max(24, titleRight - contentX - 6)) + "…";
-            titleC = Component.literal(titleStr);
+        graphics.fill(lx, this.py + Y_RULE_MID, lr, this.py + Y_RULE_MID + 1, cRule);
+        drawOptRow(graphics, this.dineLabel, this.py + Y_DINE, 2, this.dineW, this.dineIn ? 0 : 1,
+                "dine", "screen.business.restaurant_order.dine_mode.",
+                this.dineIn ? null : "\u00d7" + DINE_TAKEOUT_RATE, mouseX, mouseY,
+                lightBg, shadow, cBtnBg, cBtnLine, cLabel, cHover);
+        drawOptRow(graphics, this.timeLabel, this.py + Y_TIME, PlayerOrderManager.TIME_TIER_COUNT,
+                this.timeW, this.timeTier, "time", "screen.business.restaurant_order.time_tier.",
+                timeFactorText(), mouseX, mouseY, lightBg, shadow, cBtnBg, cBtnLine, cLabel, cHover);
+        drawOptRow(graphics, this.tipLabel, this.py + Y_TIP, PlayerOrderManager.TIP_TIER_COUNT,
+                this.tipW, this.tipTier, "tip", "screen.business.restaurant_order.tip_tier.",
+                null, mouseX, mouseY, lightBg, shadow, cBtnBg, cBtnLine, cLabel, cHover);
+
+        // ===== 左页：合计 + 下单（没点菜时按钮只变灰，文字仍是「确认下单」） =====
+        int selectedKinds = picked.size();
+        graphics.fill(lx, this.py + Y_RULE_BOT, lr, this.py + Y_RULE_BOT + 1, cRule);
+        if (selectedKinds > 0) {
+            text(graphics, Component.translatable("screen.business.restaurant_order.total", computeTotal()),
+                    lx, this.py + Y_TOTAL, cTotal, shadow);
         }
-        int titleCx = contentX + (titleRight - contentX) / 2;
-        textCenter(graphics, titleC, titleCx, this.py + Y_TITLE, cTitle, shadow);
-        graphics.fill(contentX - 2, this.py + Y_RULE_TOP, contentR, this.py + Y_RULE_TOP + 1, cRule);
-
-        // 右上角设置按钮：只有店主可见（真正的写权限在服务端各设置包里校验）
-        if (this.canEditShop) {
-            int setBtnH = SET_BTN_H;
-            int setBtnX = contentR - setBtnW;
-            int setBtnY = this.py + 5;
-            boolean hov = mouseX >= setBtnX && mouseX < setBtnX + setBtnW
-                    && mouseY >= setBtnY && mouseY < setBtnY + setBtnH;
-            graphics.fill(setBtnX, setBtnY, setBtnX + setBtnW, setBtnY + setBtnH,
-                    hov ? (lightBg ? 0x33805A20 : 0xFF8A6234) : cBtnBg);
-            graphics.renderOutline(setBtnX, setBtnY, setBtnW, setBtnH, cBtnLine);
-            textCenter(graphics, setLabel, setBtnX + setBtnW / 2, setBtnY + 4, cLabel, shadow);
-            this.hits.add(new Hit("settings", "", setBtnX, setBtnY, setBtnW, setBtnH));
+        int sx = this.px + SUBMIT_X;
+        int sy = this.py + SUBMIT_Y;
+        boolean canSubmit = selectedKinds > 0 && selectedKinds <= PlayerOrderManager.MAX_KINDS;
+        boolean hovSubmit = mouseX >= sx && mouseX < sx + SUBMIT_W
+                && mouseY >= sy && mouseY < sy + SUBMIT_H;
+        graphics.fill(sx, sy, sx + SUBMIT_W, sy + SUBMIT_H,
+                canSubmit ? (lightBg ? 0xFF7B2018 : 0xFF6E4B2A) : cBtnBg);
+        if (canSubmit && hovSubmit) {
+            graphics.fill(sx, sy, sx + SUBMIT_W, sy + SUBMIT_H, 0x22FFF0D0);
         }
+        graphics.renderOutline(sx, sy, SUBMIT_W, SUBMIT_H,
+                canSubmit ? (lightBg ? 0xFFC89440 : 0xFFD9B36C) : cBtnLine);
+        textCenter(graphics, Component.translatable("screen.business.restaurant_order.submit"),
+                sx + SUBMIT_W / 2, sy + 5,
+                canSubmit ? (lightBg ? 0xFFF7EDD2 : 0xFFF4E6C2) : cLabel, canSubmit && !lightBg);
+        this.hits.add(new Hit("submit", "", sx, sy, SUBMIT_W, SUBMIT_H));
 
-        // ===== 菜品：两列四行，图标 + 份数 + 加减 =====
+        // ===== 右页：菜谱 =====
         int pages = pageCount();
         this.page = Math.max(0, Math.min(pages - 1, this.page));
-        int gridX = this.px + BIND_W;
-        int gridY = this.py + Y_GRID;
-        int colPitch = CELL_W + 6;
         if (this.ids.isEmpty()) {
-            textCenter(graphics,
-                    Component.translatable("screen.business.restaurant_order.empty"),
-                    this.px + BIND_W + (PANEL_W - BIND_W - 8) / 2, gridY + 40, cLabel, shadow);
+            textCenter(graphics, Component.translatable("screen.business.restaurant_order.empty"),
+                    rx + R_W / 2, this.py + Y_CAT + 60, cLabel, shadow);
         }
-        int start = this.page * PAGE_SIZE;
-        int end = Math.min(this.ids.size(), start + PAGE_SIZE);
+        int start = this.page * CAT_PAGE;
+        int end = Math.min(this.ids.size(), start + CAT_PAGE);
         for (int idx = start; idx < end; idx++) {
-            int cell = idx - start;
-            int cx = gridX + (cell % GRID_COLS) * colPitch;
-            int cy = gridY + (cell / GRID_COLS) * CELL_H;
             String id = this.ids.get(idx);
-            ResourceLocation rl = ResourceLocation.tryParse(id);
-            Item item = rl != null ? BuiltInRegistries.ITEM.get(rl) : OtcCompat.ORDER();
             int n = this.counts.getOrDefault(id, 0);
-
-            graphics.renderItem(new ItemStack(item), cx + 3, cy + 5);
-            Component countC = Component.literal("\u00d7" + n);
-            text(graphics, countC, cx + 24, cy + 9, n > 0 ? cCount : cLabel, shadow);
-
-            // 减 / 加：16×16 的方片，悬停叠高光，整块可点
-            int by = cy + 5;
-            int minusX = cx + 54;
-            int plusX = cx + 74;
-            boolean hovMinus = mouseX >= minusX && mouseX < minusX + 16 && mouseY >= by && mouseY < by + 16;
-            boolean hovPlus = mouseX >= plusX && mouseX < plusX + 16 && mouseY >= by && mouseY < by + 16;
-            for (int i = 0; i < 2; i++) {
-                int bx = i == 0 ? minusX : plusX;
-                boolean hov = i == 0 ? hovMinus : hovPlus;
-                graphics.fill(bx, by, bx + 16, by + 16, cBtnBg);
-                if (hov) graphics.fill(bx, by, bx + 16, by + 16, lightBg ? 0x1C805A20 : 0x22FFFFFF);
-                graphics.renderOutline(bx, by, 16, 16, cBtnLine);
-                textCenter(graphics, Component.literal(i == 0 ? "-" : "+"), bx + 8, by + 4, cText, shadow);
+            int ry = this.py + Y_CAT + (idx - start) * CAT_ROW_H;
+            boolean hov = mouseX >= rx && mouseX < rr && mouseY >= ry && mouseY < ry + CAT_ROW_H;
+            if (n > 0) {
+                graphics.fill(rx, ry, rr, ry + CAT_ROW_H, 0x1AC69E56);
             }
-            this.hits.add(new Hit("minus", id, minusX, by, 16, 16));
-            this.hits.add(new Hit("plus", id, plusX, by, 16, 16));
-
-            // 行尾细分隔线（和纸页横线同一语言）
-            graphics.fill(cx + 2, cy + CELL_H - 2, cx + CELL_W - 2, cy + CELL_H - 1, cRule);
-            // 悬停看菜名（格子太窄，名字放进 tooltip）
-            if (mouseX >= cx + 2 && mouseX < cx + 21 && mouseY >= cy + 5 && mouseY < cy + 21) {
-                graphics.renderTooltip(this.font, item.getDescription(), mouseX, mouseY);
+            if (hov) {
+                graphics.fill(rx, ry, rr, ry + CAT_ROW_H, cHover);
+            }
+            drawIcon(graphics, id, rx + 2, ry + 3);
+            boolean[] cut = new boolean[1];
+            String nm = fit(nameOf(id), 94, cut);
+            text(graphics, Component.literal(nm), rx + 26, ry + 7, cText, shadow);
+            if (n > 0) {
+                Component qty = Component.literal("\u00d7" + n);
+                text(graphics, qty, this.px + CAT_QTY_R - this.font.width(qty), ry + 7, cTotal, shadow);
+            }
+            // 行底分隔线：从菜名左边起、到页边止（和本体便携菜单同款一条线）
+            graphics.fill(rx + 26, ry + CAT_ROW_H - 1, rr, ry + CAT_ROW_H, cRule);
+            this.hits.add(new Hit("add", id, rx, ry, R_W, CAT_ROW_H));
+            if (cut[0] && hov) {
+                this.hoverName = Component.literal(nameOf(id));
             }
         }
 
-        // ===== 页码：去掉左右箭头，翻页只走滚轮；只在多页时显示，右对齐在菜品区页脚 =====
+        // ===== 右页页脚：只有页码（翻页只靠滚轮） =====
         if (pages > 1) {
             Component pageC = Component.translatable("screen.business.restaurant_order.page",
                     String.valueOf(this.page + 1), String.valueOf(pages));
-            int pageX = contentR - this.font.width(pageC);
-            graphics.drawString(this.font, pageC, pageX, this.py + Y_PAGE, cLabel, shadow);
-            if (mouseX >= pageX - 4 && mouseX <= contentR
-                    && mouseY >= this.py + Y_PAGE - 2 && mouseY <= this.py + Y_PAGE + 11) {
-                graphics.renderTooltip(this.font,
-                        Component.translatable("screen.business.restaurant_order.page_tip"), mouseX, mouseY);
-            }
+            textCenter(graphics, pageC, rx + R_W / 2, this.py + Y_PAGE_NUM, cLabel, shadow);
         }
 
-        // ===== 就餐方式 + 定价倍率（只读） =====
-        int dineY = this.py + Y_DINE;
-        graphics.drawString(this.font, this.dineLabel, contentX, dineY + 5, cLabel, shadow);
-        for (int d = 0; d < 2; d++) {
-            int bx = this.btnX0 + d * (this.dineW + TIER_GAP);
-            boolean sel = this.dineIn == (d == 1);
-            boolean hov = mouseX >= bx && mouseX < bx + this.dineW && mouseY >= dineY && mouseY < dineY + BTN_H;
-            tierButton(graphics, bx, dineY, this.dineW, BTN_H, sel, hov,
-                    Component.translatable("screen.business.restaurant_order.dine_mode." + d),
-                    lightBg, shadow, cBtnBg, cBtnLine, cLabel);
-            this.hits.add(new Hit("dine", String.valueOf(d), bx, dineY, this.dineW, BTN_H));
-        }
-        // 定价倍率：店主在「设置」里改，这里只读。宽度随倍率位数变化，永远右对齐
-        int chipW = this.font.width(this.multBadge) + 10;
-        int chipX = contentR - chipW;
-        graphics.fill(chipX, dineY, chipX + chipW, dineY + BTN_H, cBtnBg);
-        graphics.renderOutline(chipX, dineY, chipW, BTN_H, cBtnLine);
-        textCenter(graphics, this.multBadge, chipX + chipW / 2, dineY + 5, cLabel, shadow);
-        if (mouseX >= chipX && mouseX < chipX + chipW && mouseY >= dineY && mouseY < dineY + BTN_H) {
-            graphics.renderTooltip(this.font,
-                    Component.translatable("screen.business.restaurant_order.mult_tip", formatMult(this.shopMult)),
-                    mouseX, mouseY);
-        }
-
-        // ===== 配送时限 =====
-        int timeY = this.py + Y_TIME;
-        graphics.drawString(this.font, this.timeLabel, contentX, timeY + 5, cLabel, shadow);
-        for (int t = 0; t < PlayerOrderManager.TIME_TIER_COUNT; t++) {
-            int bx = this.btnX0 + t * (this.timeW + TIER_GAP);
-            boolean sel = this.timeTier == t;
-            boolean hov = mouseX >= bx && mouseX < bx + this.timeW && mouseY >= timeY && mouseY < timeY + BTN_H;
-            tierButton(graphics, bx, timeY, this.timeW, BTN_H, sel, hov,
-                    Component.translatable("screen.business.restaurant_order.time_tier." + t),
-                    lightBg, shadow, cBtnBg, cBtnLine, cLabel);
-            this.hits.add(new Hit("time", String.valueOf(t), bx, timeY, this.timeW, BTN_H));
-        }
-
-        // ===== 小费 =====
-        int tipY = this.py + Y_TIP;
-        graphics.drawString(this.font, this.tipLabel, contentX, tipY + 5, cLabel, shadow);
-        for (int t = 0; t < PlayerOrderManager.TIP_TIER_COUNT; t++) {
-            int bx = this.btnX0 + t * (this.tipW + TIER_GAP);
-            boolean sel = this.tipTier == t;
-            boolean hov = mouseX >= bx && mouseX < bx + this.tipW && mouseY >= tipY && mouseY < tipY + BTN_H;
-            tierButton(graphics, bx, tipY, this.tipW, BTN_H, sel, hov,
-                    Component.translatable("screen.business.restaurant_order.tip_tier." + t),
-                    lightBg, shadow, cBtnBg, cBtnLine, cLabel);
-            this.hits.add(new Hit("tip", String.valueOf(t), bx, tipY, this.tipW, BTN_H));
-        }
-
-        // ===== 结算 =====
-        int selectedKinds = 0;
-        int totalItems = 0;
-        for (int v : this.counts.values()) {
-            if (v > 0) selectedKinds++;
-            totalItems += v;
-        }
-        graphics.fill(contentX - 2, this.py + Y_RULE_BOTTOM, contentR, this.py + Y_RULE_BOTTOM + 1, cRule);
-        graphics.drawString(this.font,
-                Component.translatable("screen.business.restaurant_order.summary", selectedKinds, totalItems),
-                contentX, this.py + Y_SUMMARY, cLabel, shadow);
-        Component totalLine = Component.translatable("screen.business.restaurant_order.total", computeTotal());
-        graphics.drawString(this.font, totalLine,
-                contentR - this.font.width(totalLine), this.py + Y_SUMMARY, cTotal, shadow);
-
-        int submitX = contentR - SUBMIT_W;
-        int submitY = this.py + Y_SUBMIT;
-        boolean canSubmit = selectedKinds > 0 && selectedKinds <= PlayerOrderManager.MAX_KINDS;
-        boolean hovSubmit = mouseX >= submitX && mouseX < submitX + SUBMIT_W
-                && mouseY >= submitY && mouseY < submitY + SUBMIT_H;
-        graphics.fill(submitX, submitY, submitX + SUBMIT_W, submitY + SUBMIT_H,
-                canSubmit ? (lightBg ? 0xFF8A5A1E : 0xFF6E4B2A) : cBtnBg);
-        if (canSubmit && hovSubmit) {
-            graphics.fill(submitX, submitY, submitX + SUBMIT_W, submitY + SUBMIT_H,
-                    lightBg ? 0x22FFF0D0 : 0x22FFFFFF);
-        }
-        graphics.renderOutline(submitX, submitY, SUBMIT_W, SUBMIT_H,
-                canSubmit ? (lightBg ? 0xFF5E3A10 : 0xFFD9B36C) : cBtnLine);
-        textCenter(graphics,
-                Component.translatable("screen.business.restaurant_order.submit"),
-                submitX + SUBMIT_W / 2, submitY + 7,
-                canSubmit ? (lightBg ? 0xFFFBF1DA : 0xFFF4E6C2) : cLabel, canSubmit && !lightBg);
-        this.hits.add(new Hit("submit", "", submitX, submitY, SUBMIT_W, SUBMIT_H));
-
-        // 档位按钮悬停说明
+        // 档位悬停说明
         for (Hit h : this.hits) {
-            if ((h.type.equals("time") || h.type.equals("tip") || h.type.equals("dine")) && h.contains(mouseX, mouseY)) {
+            if ((h.type.equals("time") || h.type.equals("tip") || h.type.equals("dine"))
+                    && h.contains(mouseX, mouseY)) {
                 int idx = Integer.parseInt(h.id);
                 String key = h.type.equals("time")
                         ? "screen.business.restaurant_order.time_tip." + idx
@@ -485,12 +504,74 @@ public class RestaurantOrderScreen extends Screen {
                 break;
             }
         }
-
-        // 本界面无任何注册 widget（按钮均自绘 + hits 判定），且 1.21.1 的 super.render 会重放
-        // renderBackground（全屏模糊 + 菜单底色）叠在面板之上，绝不调用
+        if (this.hoverName != null) {
+            graphics.renderTooltip(this.font, this.hoverName, mouseX, mouseY);
+        }
     }
 
-    /** 设置模式专用：只渲染全屏遮罩 + 设置子面板（自定义点单名称 + 背景图），不渲染点单主界面。 */
+    /** 一行档位：标签 + 若干按钮，按钮整体从 btnX0 排到内容右边。 */
+    private void drawOptRow(GuiGraphics g, Component label, int y, int count, int w, int sel,
+                            String type, String keyPrefix, String factor, int mouseX, int mouseY,
+                            boolean lightBg, boolean shadow,
+                            int cBtnBg, int cBtnLine, int cLabel, int cHover) {
+        text(g, label, this.px + L_X, y + 4, cLabel, shadow);
+        for (int i = 0; i < count; i++) {
+            int bx = this.btnX0 + i * (w + OPT_GAP);
+            boolean hov = mouseX >= bx && mouseX < bx + w && mouseY >= y && mouseY < y + OPT_H;
+            tierButton(g, bx, y, w, OPT_H, sel == i, hov,
+                    Component.translatable(keyPrefix + i), lightBg, shadow, cBtnBg, cBtnLine, cLabel);
+            this.hits.add(new Hit(type, String.valueOf(i), bx, y, w, OPT_H));
+        }
+        // 行尾倍率：只有真要加价/打折时才写（×1.8 外带、×1.5 加急…），挤不下就不写
+        if (factor != null) {
+            Component f = Component.literal(factor);
+            int fx = this.px + L_X + L_W - this.font.width(f);
+            int lastRight = this.btnX0 + count * w + (count - 1) * OPT_GAP;
+            if (fx >= lastRight + 4) {
+                text(g, f, fx, y + 4, lightBg ? 0xFF8A2E1E : 0xFFE8C87A, shadow);
+            }
+        }
+    }
+
+    /** 当前时限档对应的倍率文字；普通档不加价，返回 null。 */
+    private String timeFactorText() {
+        int rate = PlayerOrderManager.TIME_TIER_RATE[
+                Math.max(0, Math.min(PlayerOrderManager.TIME_TIER_COUNT - 1, this.timeTier))];
+        if (rate == 100) return null;
+        return "\u00d7" + String.format(java.util.Locale.ROOT, "%.1f", rate / 100.0);
+    }
+
+    /** 某个档位前缀下所有译文里最宽的那个（决定按钮要不要加宽）。 */
+    private int tierLabelW(String prefix, int count) {
+        int max = 0;
+        for (int i = 0; i < count; i++) {
+            max = Math.max(max, this.font.width(
+                    Component.translatable("screen.business.restaurant_order." + prefix + i)));
+        }
+        return max;
+    }
+
+    /** 物品图标（16×16；物品缺失时退回订单物品图标，不让整帧崩掉）。 */
+    private void drawIcon(GuiGraphics g, String id, int x, int y) {
+        try {
+            ResourceLocation rl = ResourceLocation.tryParse(id);
+            Item item = rl == null ? null : BuiltInRegistries.ITEM.get(rl);
+            g.renderItem(new ItemStack(item == null ? OtcCompat.ORDER() : item), x, y);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 14×14 的减 / 加方块。 */
+    private void mini(GuiGraphics g, int x, int y, String sign, int mouseX, int mouseY,
+                      int cBtnBg, int cBtnLine, int cText, int cHover) {
+        boolean hov = mouseX >= x && mouseX < x + MINI && mouseY >= y && mouseY < y + MINI;
+        g.fill(x, y, x + MINI, y + MINI, cBtnBg);
+        if (hov) g.fill(x, y, x + MINI, y + MINI, cHover);
+        g.renderOutline(x, y, MINI, MINI, cBtnLine);
+        textCenter(g, Component.literal(sign), x + MINI / 2, y + 3, cText, false);
+    }
+
+    /** 设置模式专用：只渲染全屏遮罩 + 设置子面板，不渲染点单主界面，避免两层 GUI 重叠。 */
     private void renderSettingsOnly(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         this.settingsHits.clear();
         int spx = this.settingsX();
@@ -508,7 +589,6 @@ public class RestaurantOrderScreen extends Screen {
         graphics.drawString(this.font,
                 Component.translatable("screen.business.restaurant_order.settings_mult"),
                 spx + 12, multLabelY, 0xFFE8D9B0);
-        // 输入框自带的底色偏淡，玩家常看不出这里能点，故在下面垫一个明显的凹陷框
         int fX = spx + 12;
         int fY = spy + 60;
         int fW = 96;
@@ -516,7 +596,6 @@ public class RestaurantOrderScreen extends Screen {
         graphics.fill(fX - 2, fY - 2, fX + fW + 2, fY + fH + 2, 0xFF120C08);
         graphics.renderOutline(fX - 2, fY - 2, fW + 4, fH + 4, 0xFFB58A4A);
         this.multBox.render(graphics, mouseX, mouseY, partialTick);
-        // 快速缩放：÷2 / ×2（0.1~100 跨度太大，纯手输不方便）
         int chipY = spy + 60;
         int chipW = 24;
         int chipH = 18;
@@ -531,7 +610,6 @@ public class RestaurantOrderScreen extends Screen {
         graphics.drawString(this.font,
                 Component.translatable("screen.business.restaurant_order.settings_mult_hint"),
                 spx + 12, spy + 80, 0xFF9C8A66);
-        // 点任意一处（标签、输入框、提示）都把光标给到输入框，避免“看着能点却点不动”
         this.settingsHits.add(new Hit("mult_field", "", spx + 8, spy + 46, 104, 36));
         this.settingsHits.add(new Hit("mult_half", "", halfX, chipY, chipW, chipH));
         this.settingsHits.add(new Hit("mult_double", "", dblX, chipY, chipW, chipH));
@@ -542,7 +620,6 @@ public class RestaurantOrderScreen extends Screen {
                 Component.translatable("screen.business.restaurant_order.settings_bg"),
                 spx + 12, bgLabelY, 0xFFE8D9B0);
 
-        // 预览框
         int prevX = spx + 12;
         int prevY = spy + 110;
         int prevS = 44;
@@ -552,7 +629,6 @@ public class RestaurantOrderScreen extends Screen {
             MenuBackgroundCache.blit(graphics, this.selectedBg, prevX, prevY, prevS, prevS);
             graphics.renderOutline(prevX, prevY, prevS, prevS, 0xFFB58A4A);
         }
-        // 选中文件名（预览右侧，超长截断）
         String shownName = this.selectedBg.isEmpty()
                 ? Component.translatable("screen.business.restaurant_order.bg_none").getString()
                 : this.selectedBg;
@@ -564,13 +640,11 @@ public class RestaurantOrderScreen extends Screen {
                 Component.translatable("screen.business.restaurant_order.bg_preview"),
                 spx + 62, spy + 120, 0xFFB9A882);
 
-        // 列表标题
         int listLabelY = spy + 160;
         graphics.drawString(this.font,
                 Component.translatable("screen.business.restaurant_order.bg_select"),
                 spx + 12, listLabelY, 0xFFB9A882);
 
-        // 服务器图库文件名列表（可滚动）
         List<String> names = MenuBackgroundCache.getServerNames();
         int listX = spx + 10;
         int listY = spy + 174;
@@ -584,7 +658,6 @@ public class RestaurantOrderScreen extends Screen {
             String name = names.get(i);
             boolean sel = name.equals(this.selectedBg);
             if (sel) graphics.fill(listX, rowY, listX + listW, rowY + BG_ROW_H - 1, 0xFF6E4B2A);
-            // 内置图显示本地化名称，玩家/服务器图库中的图显示原始文件名
             String dispName = MenuBgConstants.isBuiltin(name)
                     ? Component.translatable("screen.business.restaurant_order.bg_builtin").getString()
                     : name;
@@ -602,13 +675,11 @@ public class RestaurantOrderScreen extends Screen {
             graphics.fill(trackX, barY, trackX + 4, barY + barH, 0xFFB58A4A);
         }
 
-        // 需求提醒（常驻显示，避免玩家白做不符合要求的图）
         int reqY = spy + 242;
         graphics.drawString(this.font,
                 Component.translatable("screen.business.restaurant_order.bg_req"),
                 spx + 12, reqY, 0xFF9C8A66);
 
-        // 上传 / 清除 按钮
         int upY = spy + 256;
         int upOkX = spx + 12;
         int upClrX = spx + SET_W - 12 - 80;
@@ -625,7 +696,6 @@ public class RestaurantOrderScreen extends Screen {
         this.settingsHits.add(new Hit("bg_upload", "", upOkX, upY, 80, 20));
         this.settingsHits.add(new Hit("bg_clear", "", upClrX, upY, 80, 20));
 
-        // 确定 / 取消
         int btnY = spy + 280;
         int okX = spx + 12;
         int cancelX = spx + SET_W - 12 - 80;
@@ -642,7 +712,6 @@ public class RestaurantOrderScreen extends Screen {
         this.settingsHits.add(new Hit("rename_ok", "", okX, btnY, 80, 20));
         this.settingsHits.add(new Hit("rename_cancel", "", cancelX, btnY, 80, 20));
 
-        // 上传按钮悬停提示完整需求（多行，避免单行超宽出屏）
         for (Hit h : this.settingsHits) {
             if (h.type.equals("bg_upload") && h.contains(mouseX, mouseY)) {
                 graphics.renderComponentTooltip(this.font, List.of(
@@ -685,12 +754,13 @@ public class RestaurantOrderScreen extends Screen {
             if (hit.contains(mouseX, mouseY)) {
                 switch (hit.type) {
                     case "minus" -> decrease(hit.id);
-                    case "plus" -> tryIncrease(hit.id);
+                    case "plus", "add" -> tryIncrease(hit.id);
                     case "time" -> this.timeTier = Integer.parseInt(hit.id);
                     case "tip" -> this.tipTier = Integer.parseInt(hit.id);
-                    case "dine" -> this.dineIn = Integer.parseInt(hit.id) == 1;
+                    case "dine" -> this.dineIn = Integer.parseInt(hit.id) == 0;
                     case "submit" -> trySubmit();
                     case "settings" -> openSettings();
+                    default -> { }
                 }
                 return true;
             }
@@ -698,7 +768,7 @@ public class RestaurantOrderScreen extends Screen {
         return super.mouseClicked(mouseX, mouseY, button);
     }
 
-    /** 减一份，最低停在 0：旧版能一路减成负数，合计会算成「-2 份」。 */
+    /** 减一份；减到 0 就把这道菜从点单里去掉（数量 1 时减号依然可点）。 */
     private void decrease(String id) {
         int current = this.counts.getOrDefault(id, 0);
         this.counts.put(id, Math.max(0, current - 1));
@@ -722,8 +792,9 @@ public class RestaurantOrderScreen extends Screen {
 
     private void trySubmit() {
         LinkedHashMap<String, Integer> selection = new LinkedHashMap<>();
-        for (Map.Entry<String, Integer> e : this.counts.entrySet()) {
-            if (e.getValue() > 0) selection.put(e.getKey(), e.getValue());
+        for (String id : this.ids) {
+            int n = this.counts.getOrDefault(id, 0);
+            if (n > 0) selection.put(id, n);
         }
         if (selection.isEmpty()) return;
         PacketDistributor.sendToServer(
@@ -754,11 +825,13 @@ public class RestaurantOrderScreen extends Screen {
     private void openSettings() {
         this.settingsMode = true;
         this.selectedBg = this.shopBg;
-        this.titleBox.setValue(this.shopTitle.isBlank() ? this.menuTag.getString(PlayerOrderManager.M_MENU_TITLE) : this.shopTitle);
+        this.titleBox.setValue(this.shopTitle.isBlank()
+                ? this.menuTag.getString(PlayerOrderManager.M_MENU_TITLE) : this.shopTitle);
         this.multBox.setValue(formatMult(this.shopMult));
+        // 提前把背景贴图解码好：否则第一帧还拿不到纹理，会闪一下程序化兜底书页
+        MenuBackgroundCache.request(this.shopBg.isEmpty() ? MenuBgConstants.BUILTIN_NAME : this.shopBg);
         this.titleBox.setFocused(true);
         this.multBox.setFocused(false);
-        // 拉取服务器当前图库列表
         PacketDistributor.sendToServer(new MenuBgListRequestPacket());
     }
 
@@ -776,15 +849,12 @@ public class RestaurantOrderScreen extends Screen {
             this.menuTag.putString(PlayerOrderManager.M_MENU_TITLE, value);
         }
         PacketDistributor.sendToServer(new MenuRenamePacket(value));
-        // 同步背景图选择
         PacketDistributor.sendToServer(new MenuBgSetPacket(this.selectedBg));
         this.menuTag.putString(PlayerOrderManager.M_MENU_BG, this.selectedBg);
-        // 定价倍率：0.1 ~ 100 倍，换算成百分比整数提交（服务端最终钳制）
         int mult = Math.round((float) parseMult(this.multBox.getValue()) * 100.0f);
         mult = Math.max(com.icewolf.maidrestaurant.business.core.ShopConfig.MULT_MIN,
                 Math.min(com.icewolf.maidrestaurant.business.core.ShopConfig.MULT_MAX, mult));
         PacketDistributor.sendToServer(new MenuPriceSetPacket(mult));
-        // 本地立即生效，服务端回包再校正一次
         this.shopMult = mult;
         this.shopTitle = value;
         this.shopBg = this.selectedBg;
@@ -794,14 +864,12 @@ public class RestaurantOrderScreen extends Screen {
         closeSettings();
     }
 
-    /** 当前输入框里的倍率（百分比整数，已钳到合法区间）。 */
     private int currentMultPercent() {
         int m = (int) Math.round(parseMult(this.multBox.getValue()) * 100.0);
         return Math.max(com.icewolf.maidrestaurant.business.core.ShopConfig.MULT_MIN,
                 Math.min(com.icewolf.maidrestaurant.business.core.ShopConfig.MULT_MAX, m));
     }
 
-    /** 按倍数缩放输入框里的倍率（÷2 / ×2 用），结果钳到 0.1~100 并回写文本。 */
     private void bumpMult(double factor) {
         int m = (int) Math.round(currentMultPercent() * factor);
         m = Math.max(com.icewolf.maidrestaurant.business.core.ShopConfig.MULT_MIN,
@@ -809,7 +877,6 @@ public class RestaurantOrderScreen extends Screen {
         this.multBox.setValue(formatMult(m));
     }
 
-    /** 解析玩家输入的倍率文本；非法或越界一律落到合法区间（默认 1 倍）。 */
     private static double parseMult(String raw) {
         try {
             double v = Double.parseDouble(raw == null ? "" : raw.trim());
@@ -820,7 +887,6 @@ public class RestaurantOrderScreen extends Screen {
         }
     }
 
-    /** 打开游戏内文件选择界面（不依赖 AWT/Swing，避免被启动器的 headless 参数阻断）。 */
     private void openUploadDialog() {
         if (this.minecraft == null || this.minecraft.player == null) return;
         final net.minecraft.client.player.LocalPlayer player = this.minecraft.player;
@@ -848,8 +914,8 @@ public class RestaurantOrderScreen extends Screen {
             showMsg(player, "message.business.menu.bg_readfail");
             return;
         }
-        // 本地解码取尺寸，提前拦掉超尺寸图，避免玩家白做
-        int w, h;
+        int w;
+        int h;
         try (NativeImage img = MenuBackgroundCache.readImage(bytes)) {
             w = img.getWidth();
             h = img.getHeight();
@@ -862,7 +928,6 @@ public class RestaurantOrderScreen extends Screen {
             return;
         }
         String name = sanitizeName(f.getName());
-        // 分片上传
         int total = bytes.length;
         int chunks = (total + MenuBgConstants.CHUNK_SIZE - 1) / MenuBgConstants.CHUNK_SIZE;
         for (int i = 0; i < chunks; i++) {
@@ -872,7 +937,6 @@ public class RestaurantOrderScreen extends Screen {
             System.arraycopy(bytes, off, slice, 0, cl);
             PacketDistributor.sendToServer(new MenuBgUploadPacket(name, i, i == chunks - 1, slice));
         }
-        // 选中刚上传的图并刷新列表
         String finalName = name;
         this.minecraft.execute(() -> {
             this.selectedBg = finalName;
@@ -900,15 +964,17 @@ public class RestaurantOrderScreen extends Screen {
     private int computeTotal() {
         CompoundTag foodList = new CompoundTag();
         boolean any = false;
-        for (Map.Entry<String, Integer> e : this.counts.entrySet()) {
-            if (e.getValue() > 0) {
-                foodList.putInt(e.getKey(), e.getValue());
+        for (String id : this.ids) {
+            int n = this.counts.getOrDefault(id, 0);
+            if (n > 0) {
+                foodList.putInt(id, n);
                 any = true;
             }
         }
         if (!any) return 0;
         int level = this.menuTag.getInt(PlayerOrderManager.M_MENU_LEVEL);
-        return PlayerOrderManager.computeTotalPrice(foodList, level, this.shopMult, this.timeTier, this.tipTier, this.dineIn);
+        return PlayerOrderManager.computeTotalPrice(foodList, level, this.shopMult,
+                this.timeTier, this.tipTier, this.dineIn);
     }
 
     @Override

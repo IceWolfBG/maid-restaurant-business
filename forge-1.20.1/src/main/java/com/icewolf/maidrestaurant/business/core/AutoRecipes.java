@@ -190,33 +190,49 @@ public final class AutoRecipes {
      */
     public static Candidate pick(ServerLevel level, Ingredient leaf, int need,
                                  KitchenStock.CookStock stock, Set<Item> path) {
+        List<Candidate> list = candidates(level, leaf, need, stock, path);
+        return list.isEmpty() ? null : list.get(0);
+    }
+
+    /**
+     * 同一原料的<b>全部</b>候选，已按 {@link #better} 的偏好排好序（第一条即 {@link #pick} 的结果）。
+     *
+     * <p>为什么要暴露整张表：光看「要几份」挑一条会在<b>同一种中间产物有多条做法</b>时自相矛盾——
+     * 1.20.1 实测，要 1 个裹馅面食时按「不过量」挑了『一次产 1、用森罗面粉』那条（玩家只有农夫乐事
+     * 面团 → 判做不了），要 3 个时却挑了『一次产 3、用农夫乐事面团』那条（能做）。结果同一个馅饼订单，
+     * 需求 1 份判「缺料」、需求 3 份判「能做」，最后选了产 3 的锅配方，白多做 2 个成品。
+     * 调用方拿整表后可以按「这条现在真的做得出来」再挑一次，估算与建树才会一致。
+     */
+    public static List<Candidate> candidates(ServerLevel level, Ingredient leaf, int need,
+                                             KitchenStock.CookStock stock, Set<Item> path) {
         try {
-            return pickInternal(level, leaf, need, stock, path);
+            return candidatesInternal(level, leaf, need, stock, path);
         } catch (Throwable t) {
             // 选配方失败绝不能打挂派单：退化为「这一层不展开」，交给本体判缺料
-            return null;
+            return new ArrayList<Candidate>();
         }
     }
 
-    private static Candidate pickInternal(ServerLevel level, Ingredient leaf, int need,
-                                          KitchenStock.CookStock stock, Set<Item> path) {
+    private static List<Candidate> candidatesInternal(ServerLevel level, Ingredient leaf, int need,
+                                                      KitchenStock.CookStock stock, Set<Item> path) {
+        List<Candidate> out = new ArrayList<Candidate>();
         if (leaf == null || leaf.isEmpty()) {
-            return null;
+            return out;
         }
         ensureIndex(level);
         if (INDEX.isEmpty()) {
-            return null;
+            return out;
         }
         ItemStack[] stacks;
         try {
             stacks = leaf.getItems();
         } catch (Throwable t) {
-            return null;
+            return out;
         }
         if (stacks == null || stacks.length == 0) {
-            return null;
+            return out;
         }
-        Candidate best = null;
+        String sortNamespace = namespaceOf(stacks[0].getItem());
         for (ItemStack stack : stacks) {
             if (stack == null || stack.isEmpty()) {
                 continue;
@@ -229,17 +245,26 @@ public final class AutoRecipes {
             if (list == null) {
                 continue;
             }
-            String itemNamespace = namespaceOf(item);
             for (Candidate candidate : list) {
                 if (!hasTool(stock, candidate.capabilityId)) {
                     continue;
                 }
-                if (best == null || better(candidate, best, itemNamespace, need)) {
-                    best = candidate;
+                boolean dup = false;
+                for (Candidate seen : out) {
+                    if (seen.recipeId.equals(candidate.recipeId)) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    out.add(candidate);
                 }
             }
         }
-        return best;
+        if (out.size() > 1) {
+            out.sort((a, b) -> better(a, b, sortNamespace, need) ? -1 : (better(b, a, sortNamespace, need) ? 1 : 0));
+        }
+        return out;
     }
 
     /** 这位厨师的工作区里有没有这种厨具。{@code stock} 为 null 或未知时放行（同 {@code CookStock} 的口径）。 */

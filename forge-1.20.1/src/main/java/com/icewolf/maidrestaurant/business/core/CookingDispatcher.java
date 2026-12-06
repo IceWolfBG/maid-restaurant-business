@@ -685,8 +685,123 @@ public final class CookingDispatcher {
             // 取网络路径识别网络实例，两位厨师即使各自储存区里露出的节点不同，
             // 也会落到同一个 rsN 桶，占用彼此看得见。这里不再加「不分网络的全局闸」——
             // 那会把两个互相独立的 RS 网络/普通箱子里的同种材料当成一份，白白少派。
-            return (lv, cook, stock, ingredient, cap) -> stock == null ? 0
-                    : stock.countAvailable(lv, cook, ingredient, buckets, null, cap);
+            if (exclude != null) {
+                // 日志路径（materialBrief）排除自己那一条，桶表与判定不同 → 不参与缓存
+                return (lv, cook, stock, ingredient, cap) -> stock == null ? 0
+                        : stock.countAvailable(lv, cook, ingredient, buckets, null, cap);
+            }
+            return (lv, cook, stock, ingredient, cap) -> {
+                if (stock == null) {
+                    return 0;
+                }
+                AvailKey key = new AvailKey(cook == null ? null : cook.getUUID(), stock,
+                        ingredientKey(ingredient), cap);
+                Integer hit = availCache.get(key);
+                if (hit != null) {
+                    return hit;
+                }
+                int value = stock.countAvailable(lv, cook, ingredient, buckets, null, cap);
+                availCache.put(key, value);
+                return value;
+            };
+        }
+
+        /**
+         * 本轮<b>同一 tick 内</b>的材料可用量缓存。
+         *
+         * <p>为什么可以缓存、以及为什么只缓存一个 tick：
+         * <ul>
+         *   <li>整趟派发（所有打单机 × 所有厨师 × 所有菜 × 所有候选）都在服务器主线程的
+         *       <b>同一个 tick</b> 里跑完。玩家开箱子拿/放、漏斗、精致存储自动合成、女仆走动，
+         *       全都发生在别的 tick —— 本 tick 执行期间容器内容不会变，读到的数在本趟内始终有效。</li>
+         *   <li><b>绝不跨 tick</b>：玩家随时可能搬货，下一轮必须重新读。{@link Pass} 每轮新建，
+         *       缓存随对象丢弃，不做任何静态缓存。</li>
+         *   <li>本趟里唯一会改变答案的是<b>我们自己的在途占用</b>（{@link #reserveLocal}）——
+         *       那里直接 {@link #availCache}{@code .clear()}，所以键里不必带账本版本号。</li>
+         * </ul>
+         *
+         * <p>键里的 {@code ingredient} 按<b>实例身份</b>比较：这些 Ingredient 都来自本体配方缓存的
+         * 原始实例，同一配方每次拿到的都是同一个对象；换个实例只是少一次命中，不会读错。
+         */
+        private final Map<AvailKey, Integer> availCache = new HashMap<AvailKey, Integer>();
+        /** Ingredient 实例 → 内容键。同一种材料的 9 条候选各自持有不同实例，必须按内容合并才命中。 */
+        private final Map<Ingredient, String> ingredientKeys =
+                new java.util.IdentityHashMap<Ingredient, String>();
+
+        /**
+         * 材料的内容键：排序后的物品 id + 首个物品 id。
+         *
+         * <p>为什么要带「首个物品」：在途占用是按 {@code ingredient.getItems()[0]} 记的
+         * （见 {@code KitchenStock.reserve/add}），两个物品集合相同但首项不同的 Ingredient
+         * 扣减结果可能不同，不能共用一条缓存。
+         */
+        private String ingredientKey(Ingredient ingredient) {
+            if (ingredient == null) {
+                return "";
+            }
+            String cached = ingredientKeys.get(ingredient);
+            if (cached != null) {
+                return cached;
+            }
+            StringBuilder sb = new StringBuilder();
+            try {
+                ItemStack[] items = ingredient.getItems();
+                java.util.TreeSet<String> ids = new java.util.TreeSet<String>();
+                String first = "";
+                for (ItemStack stack : items) {
+                    if (stack == null || stack.isEmpty()) {
+                        continue;
+                    }
+                    ResourceLocation id = ForgeRegistries.ITEMS.getKey(stack.getItem());
+                    if (id == null) {
+                        continue;
+                    }
+                    if (first.isEmpty()) {
+                        first = id.toString();
+                    }
+                    ids.add(id.toString());
+                }
+                sb.append(first).append('|');
+                for (String id : ids) {
+                    sb.append(id).append(';');
+                }
+            } catch (Throwable ignored) {
+            }
+            cached = sb.toString();
+            ingredientKeys.put(ingredient, cached);
+            return cached;
+        }
+
+        /** 缓存键：哪位厨师 × 哪个材料内容 × 查询上限（{@code find} 会按 want 逐容器截断，上限不同答案不同）。 */
+        private static final class AvailKey {
+            final UUID cook;
+            /** 这一轮的厨师盘点快照（同一个 uuid 在两台打单机下可能是不同实例，按身份比较更保险）。 */
+            final KitchenStock.CookStock stock;
+            final String ingredient;
+            final int cap;
+
+            AvailKey(UUID cook, KitchenStock.CookStock stock, String ingredient, int cap) {
+                this.cook = cook;
+                this.stock = stock;
+                this.ingredient = ingredient;
+                this.cap = cap;
+            }
+
+            @Override
+            public boolean equals(Object other) {
+                if (!(other instanceof AvailKey k)) {
+                    return false;
+                }
+                return cap == k.cap && stock == k.stock && ingredient.equals(k.ingredient)
+                        && (cook == null ? k.cook == null : cook.equals(k.cook));
+            }
+
+            @Override
+            public int hashCode() {
+                int h = cook == null ? 0 : cook.hashCode();
+                h = h * 31 + System.identityHashCode(stock);
+                return (h * 31 + ingredient.hashCode()) * 31 + cap;
+            }
         }
 
         /** 本轮刚派出的菜：立刻把料按容器落桶（同单/同批的后续菜据此扣减）。 */
@@ -700,6 +815,8 @@ public final class CookingDispatcher {
             dish.self = r;
             if (!r.byBucket.isEmpty()) {
                 outstanding.add(r);
+                // 占用变了：本轮缓存的可用量全部作废（否则同单后面的菜会按旧数字算料）
+                availCache.clear();
             }
         }
 
@@ -708,6 +825,7 @@ public final class CookingDispatcher {
             if (outstanding != null && dish != null && dish.self != null) {
                 outstanding.remove(dish.self);
                 dish.self = null;
+                availCache.clear(); // 占用退回，缓存同样作废
             }
         }
 
@@ -740,33 +858,86 @@ public final class CookingDispatcher {
          * 判据用 {@code getChildren().isEmpty()}（真叶子）而不是 {@code getStep()==null}：
          * 书解析失败导致「有 step 但没子节点」时，那个节点本身就是一件要向外界索取的材料。
          */
-        private static List<Demand> demandsOf(RecipeNode node) {
+        /** 配方 id → 该配方里「固定 1 份」的输入物品（工具 / 载体）。一轮 Pass 内复用，避免每个叶子都问一遍本体。 */
+        private final Map<ResourceLocation, Set<Item>> FIXED_INPUTS = new HashMap<ResourceLocation, Set<Item>>();
+
+        List<Demand> demandsOf(RecipeNode node) {
             List<Demand> out = new ArrayList<Demand>();
-            collectDemands(node, out, 0);
+            collectDemands(null, node, out, 0);
             return out;
         }
 
-        private static void collectDemands(RecipeNode node, List<Demand> out, int depth) {
+        private void collectDemands(RecipeNode parent, RecipeNode node, List<Demand> out, int depth) {
             if (node == null || depth > 16) {
                 return;
             }
             try {
                 List<RecipeNode> children = node.getChildren();
                 if (children == null || children.isEmpty()) {
-                    if (node.getParent() != null) {
-                        // 工具（锅铲/菜刀/面粉筛）开火时不会消耗，不进账本：
+                    if (parent != null) {
+                        // 工具 / 载体（锅铲、菜刀、面粉筛、雪克杯、玻璃瓶…）开火时不按份数消耗，不进账本：
                         // 记了就会让同批下一道菜以为锅铲已被用掉，去要第二把。
-                        if (!CookingTreeBuilder.isReusableTool(node.getIngredient())) {
+                        // 判据按「这条配方的这个输入会不会随份数增长」问本体（见 isFixedInput），
+                        // 不能只看耐久——面粉筛 / 雪克杯都不是耐久物品。
+                        if (!CookingTreeBuilder.isReusableTool(node.getIngredient())
+                                && !fixedOf(parent).contains(firstItemOf(node.getIngredient()))) {
                             out.add(new Demand(node.getIngredient(), node.getCount()));
                         }
                     }
                     return;
                 }
                 for (RecipeNode child : children) {
-                    collectDemands(child, out, depth + 1);
+                    collectDemands(node, child, out, depth + 1);
                 }
             } catch (Throwable ignored) {
             }
+        }
+
+        /** 父节点那条配方里「固定 1 份」的输入物品；算不出来就返回空表（退回旧口径，不会漏记材料）。 */
+        private Set<Item> fixedOf(RecipeNode parent) {
+            if (parent == null) {
+                return new HashSet<Item>();
+            }
+            com.mastermarisa.maid_restaurant.core.tree.RecipeStep step = parent.getStep();
+            if (step == null || step.recipeId() == null) {
+                return new HashSet<Item>();
+            }
+            Set<Item> cached = FIXED_INPUTS.get(step.recipeId());
+            if (cached != null) {
+                return cached;
+            }
+            Set<Item> out = new HashSet<Item>();
+            try {
+                com.mastermarisa.maid_restaurant.api.ICookCapability capability =
+                        MaidRestaurantCompat.capability(step.capabilityID());
+                net.minecraft.world.item.crafting.Recipe<?> recipe =
+                        level.getRecipeManager().byKey(step.recipeId()).orElse(null);
+                if (capability != null && recipe != null) {
+                    int resultCount = Math.max(1,
+                            recipe.getResultItem(level.registryAccess()).getCount());
+                    out = CookingTreeBuilder.fixedItems(capability, recipe, step.recipeId(), resultCount, level);
+                }
+            } catch (Throwable ignored) {
+            }
+            FIXED_INPUTS.put(step.recipeId(), out);
+            return out;
+        }
+
+        /** 取 Ingredient 的第一个候选物品（与本体 {@code getItems()[0]} 同口径）。 */
+        private static Item firstItemOf(Ingredient ingredient) {
+            if (ingredient == null || ingredient.isEmpty()) {
+                return null;
+            }
+            try {
+                ItemStack[] items = ingredient.getItems();
+                for (ItemStack stack : items) {
+                    if (stack != null && !stack.isEmpty()) {
+                        return stack.getItem();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            return null;
         }
 
         /** 按 uuid 找本轮盘点里的这位厨师（找不到就返回 null）。 */
@@ -1703,6 +1874,14 @@ public final class CookingDispatcher {
             }
             // 账本与在途量记「这一轮实际请求的份数」：有余数时它小于缺口，零头下一轮再派
             int reqCount = dish.plan.node == null ? dish.missing : Math.max(1, dish.plan.node.getCount());
+            // 「只点了 1 份，为什么做了 2 份」：只有一种可能——没有更贴合的配方，一次最少产这么多。
+            // 这行落在正式日志里（每单最多一条），玩家反馈时凭它就能分清是配方本身过量、还是别的环节多做了。
+            if (dish.plan.overproduce && dish.plan.node != null && dish.plan.node.getStep() != null) {
+                Diag.info("overproduce:" + dish.orderId + ":" + dish.itemId,
+                        "[烹饪派发] 订单只需 {} 份，配方 {} 一次产 {} 份（开火 {} 次，共 {} 份，多 {} 份）",
+                        dish.missing, dish.plan.node.getStep().recipeId(), dish.plan.resultCount,
+                        dish.plan.craftTimes, dish.plan.totalOutput, dish.plan.waste);
+            }
             // 只有「不是全店厨师都能做」时才定向绑定；否则 owner=null，交给本体谁先闲谁接
             UUID owner = (dish.cook != null && dish.bind) ? dish.cook.getUUID() : null;
             try {
@@ -1856,7 +2035,9 @@ public final class CookingDispatcher {
                 if (poolMissing || cancelRequest(machine, rec.id)) {
                     ledger.remove(rec.id);
                     if (stale && !orderGone && !expired) {
-                        BLOCKED_UNTIL.put(rec.source + "|" + rec.item, now + RETRY_COOLDOWN);
+                        // 键必须与派发时的 failKey 同格式（维度@来源坐标|菜品），
+                        // 旧写法少了维度前缀，冷却写进去也永远查不到 → 超时重派会被下一轮立刻接上。
+                        BLOCKED_UNTIL.put(dim + "@" + rec.source + "|" + rec.item, now + RETRY_COOLDOWN);
                     }
                 }
             }

@@ -341,7 +341,9 @@ public final class KitchenStock {
                         // <b>cap 必须加上「已被占掉的量」再传给 find</b>：本体 find 是按
                         // 「每个容器 min(available, cap)」截断的。若某个容器有 10 份、已被占 5 份，
                         // 用 cap=need(3) 会拿到 available=3，3-5 变 0 → 明明还剩 5 份却判缺料。
-                        long findCap = (long) cap + reservedTotal(reservedByBucket, ingredient);
+                        // 下限兜底：find 的 want 只做「每容器截断」，给大一些不会多算，
+                        // 但 cap=1 时会和「按容器扣占用」叠加成 0（明明有 3 个却读成 0）。
+                        long findCap = Math.max(32L, (long) cap + reservedTotal(reservedByBucket, ingredient));
                         List<SupplyTarget> targets = dedupTargets(level, source.find(ingredient,
                                 (int) Math.min(Integer.MAX_VALUE, findCap)));
                         if (targets != null) {

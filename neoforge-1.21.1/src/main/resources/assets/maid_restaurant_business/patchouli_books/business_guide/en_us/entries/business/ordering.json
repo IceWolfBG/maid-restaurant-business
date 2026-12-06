@@ -6,7 +6,7 @@
   "pages": [
     {
       "type": "patchouli:text",
-      "text": "Right-click air to open the order screen.$(br2)Plus and minus set portions: up to 6 kinds, 6 each, minimum 0.$(br2)Hover for names; scroll past 8 dishes.",
+      "text": "Right-click air to open the order screen: the open menu book is the screen.$(br2)Right page is the menu: click a row to add one, count shown at the row end, 7 dishes per page, scroll to turn pages.$(br2)Left page is the order slip: minus/plus adjust portions (zero removes), then dine-in, time and tip, and the total with Place Order at the bottom.$(br2)Up to 6 kinds, 6 each.",
       "title": "Screen"
     },
     {

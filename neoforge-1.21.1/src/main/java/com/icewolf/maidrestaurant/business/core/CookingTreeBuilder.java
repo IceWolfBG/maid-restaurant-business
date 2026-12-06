@@ -7,6 +7,7 @@ import com.mastermarisa.maid_restaurant.core.recipe.RecipeCacheBuilder;
 import com.mastermarisa.maid_restaurant.core.tree.RecipeNode;
 import com.mastermarisa.maid_restaurant.core.tree.RecipeStep;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
+import com.icewolf.maidrestaurant.business.util.Diag;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.resources.ResourceLocation;
@@ -178,7 +179,7 @@ public final class CookingTreeBuilder {
                 continue;
             }
             // 没书 → 自动展开：厨师有对应厨具就往下追，最多 recipeMaxDepth 层、单树 NODE_BUDGET 个节点
-            node.addChild(buildChild(level, input.getIngredient(), need, 1, budget, stock, path));
+            node.addChild(buildChild(level, input.getIngredient(), need, 1, budget, stock, cook, path));
         }
         path.remove(output.getItem());
         return new Plan(node, count, best.canCraft, craftTimes, best.hasTool, best.resultCount,
@@ -376,7 +377,7 @@ public final class CookingTreeBuilder {
      * @param path   递归路径上已出现过的产物物品，用于阻断 A→B→A 的循环（不能只看深度）
      */
     private static RecipeNode buildChild(ServerLevel level, Ingredient ingredient, int need, int depth,
-                                         int[] budget, KitchenStock.CookStock stock,
+                                         int[] budget, KitchenStock.CookStock stock, EntityMaid cook,
                                          java.util.Set<net.minecraft.world.item.Item> path) {
         RecipeNode leaf = new RecipeNode(ingredient, need, null);
         leaf.setCount(need);
@@ -384,7 +385,7 @@ public final class CookingTreeBuilder {
                 || depth > GameplayConfig.getRecipeMaxDepth()) {
             return leaf;
         }
-        AutoRecipes.Candidate ex = AutoRecipes.pick(level, ingredient, need, stock, path);
+        AutoRecipes.Candidate ex = pickIntermediate(level, ingredient, need, stock, cook, path);
         if (ex == null) {
             return leaf;
         }
@@ -405,7 +406,7 @@ public final class CookingTreeBuilder {
             // ① 不随份数增长，永远只要 1 个；② 不许被「做出来」——否则某些模组里
             //    「铁锅铲可合成」会让女仆先去打一把锅铲，白跑一趟还占工作区。
             // 所以直接当叶子，由本体在运行时按「取现成」处理。
-            if (isReusableTool(input.getIngredient())) {
+            if (isFixedInput(ex.capability, ex.recipe, input, ex.resultCount, level)) {
                 RecipeNode tool = new RecipeNode(input.getIngredient(), 1, null);
                 tool.setCount(1);
                 cooked.addChild(tool);
@@ -425,7 +426,7 @@ public final class CookingTreeBuilder {
                 continue;
             }
             cooked.addChild(buildChild(level, input.getIngredient(), sub, depth + 1,
-                    budget, stock, path));
+                    budget, stock, cook, path));
             anyChild = true;
         }
         if (key != null) {
@@ -455,7 +456,10 @@ public final class CookingTreeBuilder {
         if (ingredient == null || ingredient.isEmpty()) {
             return need; // 空原料视为不消耗
         }
-        int have = Math.max(0, Math.min(need, availOf(level, cook, stock, ingredient, need, query)));
+        // 查询上限不要等于 need：need=1 时读出来的量可能反而不如 need=3 准（见 countAvailable）。
+        // 这里只关心「到底有多少」，真正截断由 Math.min(need, ...) 负责。
+        int raw = availOf(level, cook, stock, ingredient, Math.max(need, 8), query);
+        int have = Math.max(0, Math.min(need, raw));
         if (have >= need) {
             return need;
         }
@@ -464,7 +468,7 @@ public final class CookingTreeBuilder {
             recordMissing(sink, ingredient, need, have);
             return have;
         }
-        AutoRecipes.Candidate ex = AutoRecipes.pick(level, ingredient, need - have, stock, path);
+        AutoRecipes.Candidate ex = pickIntermediate(level, ingredient, need - have, stock, cook, path);
         if (ex == null) {
             recordMissing(sink, ingredient, need, have);
             return have;
@@ -482,8 +486,20 @@ public final class CookingTreeBuilder {
         --budget[0];
         int affordableRuns = runs;
         for (IngredientStack input : ex.inputs) {
-            if (isReusableTool(input.getIngredient())) {
-                continue; // 工具只要求凑得到 1 个，不限制开火次数
+            if (isFixedInput(ex.capability, ex.recipe, input, ex.resultCount, level)) {
+                // 工具不限制开火次数，但「凑不到 1 把」同样开不了火：不挡就会出现
+                // 「这一单算能做、派下去本体 NO_SUPPLY 又退回来」的假阳性。
+                int held = 0;
+                try {
+                    held = stock == null ? 0 : stock.count(level, cook, input.getIngredient());
+                } catch (Throwable ignored) {
+                }
+                if (held < 1) {
+                    affordableRuns = 0;
+                    recordMissing(sink, input.getIngredient(), 1, held);
+                    break;
+                }
+                continue;
             }
             // 一次开火要多少这种料（本体 getIngredientCount 的参数是「产出件数」，
             // 传 perCraft 恰好就是「开一次火」的量，内部会自己折算）
@@ -508,6 +524,74 @@ public final class CookingTreeBuilder {
             path.remove(key);
         }
         return Math.min(need, have + affordableRuns * perCraft);
+    }
+
+    /**
+     * 中间产物挑做法：在 {@link AutoRecipes#candidates} 的偏好顺序里，优先取「直接输入现在凑得到」的那条。
+     *
+     * <p>为什么不能只看第一条：同一种中间产物常有多条做法。1.20.1 实测「裹馅面食」既能用森罗面粉做，
+     * 也能用农夫乐事面团做（后者一次出 3 个）。按「要几份」排出的第一条，在需求 1 份时是面粉那条——
+     * 玩家没面粉就整单判「缺料」；而需求 3 份时排在前面的是面团那条，反而「能做」。于是同一个订单
+     * 被判成「1 份做不出来、3 份能做」，成品配方最后选了锅的一次产 3 份，白多做 2 个。
+     *
+     * <p>这里只比对<b>直接输入现在有没有</b>（不往生产链深处追、不算在途占用），因此不改变
+     * 「本体逐节点 fetch 优先」的次序：现成的中间产物仍会被先取走，只有在必须自己现做的那一层，
+     * 才用这份判断决定「用哪条做法」。都凑不到就退回第一条，让缺口按原来的口径如实上报。
+     */
+    private static AutoRecipes.Candidate pickIntermediate(ServerLevel level, Ingredient ingredient, int need,
+                                                          KitchenStock.CookStock stock, EntityMaid cook,
+                                                          java.util.Set<net.minecraft.world.item.Item> path) {
+        List<AutoRecipes.Candidate> list = AutoRecipes.candidates(level, ingredient, need, stock, path);
+        if (list.isEmpty()) {
+            return null;
+        }
+        AutoRecipes.Candidate fallback = list.get(0);
+        // 只有一条做法时没必要再查库存（绝大多数的叶子都走这一支，热路径不能多一次容器遍历）
+        if (list.size() == 1 || stock == null || need <= 0) {
+            return fallback;
+        }
+        for (int i = 0; i < list.size() && i < 3; ++i) {
+            AutoRecipes.Candidate candidate = list.get(i);
+            if (candidate.outputItem != null && path != null && path.contains(candidate.outputItem)) {
+                continue; // 环：这一支已经做过它了
+            }
+            if (inputsPresent(level, candidate, need, stock, cook)) {
+                return candidate;
+            }
+        }
+        return fallback;
+    }
+
+    /** 这条做法的<b>直接输入</b>现在是否够做满 {@code need} 份（只看现有量，不算在途占用）。 */
+    private static boolean inputsPresent(ServerLevel level, AutoRecipes.Candidate candidate, int need,
+                                         KitchenStock.CookStock stock, EntityMaid cook) {
+        int perCraft = Math.max(1, candidate.resultCount);
+        int runs = Math.max(1, (need + perCraft - 1) / perCraft);
+        for (IngredientStack input : candidate.inputs) {
+            int perRun;
+            try {
+                perRun = candidate.capability.getIngredientCount(candidate.recipe, perCraft, input,
+                        level.registryAccess());
+            } catch (Throwable t) {
+                perRun = Math.max(1, input.getCount());
+            }
+            if (perRun <= 0) {
+                continue;
+            }
+            // 工具只要求凑得到 1 把，不随份数增长
+            int want = isFixedInput(candidate.capability, candidate.recipe, input, candidate.resultCount, level)
+                    ? 1 : perRun * runs;
+            int avail;
+            try {
+                avail = stock.count(level, cook, input.getIngredient());
+            } catch (Throwable t) {
+                return false;
+            }
+            if (avail < want) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** 记录一条缺口；同一物品只留缺口最大的那条（递归会在多个分支重复报到同一材料）。 */
@@ -605,6 +689,65 @@ public final class CookingTreeBuilder {
     }
 
     /**
+     * 这个输入是不是「每次请求固定 1 份」的工具 / 载体（锅铲、菜刀、面粉筛、雪克杯、玻璃瓶…）。
+     *
+     * <p><b>为什么不能只看耐久</b>：本体对各厨具的重写并不统一——锅 {@code PotCapability} 把
+     * {@code KITCHEN_SHOVEL} 写死成 1、砧板把 {@code KITCHEN_KNIFE} 写死成 1，而烘焙坊的
+     * {@code FlourSieveCapability}、酒馆的 {@code ShakerCapability}、搅拌机的玻璃瓶同样写死成 1，
+     * 这几个是<b>非耐久物品</b>，按「有耐久 = 工具」判会漏掉，被当成普通材料按份数放大：
+     * 一次产 1 份的菜要 4 份，就会算成「要 4 个面粉筛」→ 产能被压成每轮 1 份，还会误报缺料。
+     *
+     * <p><b>判据直接问本体</b>：同一个输入，要 1 份产出和要 2×产出份数时，{@code getIngredientCount}
+     * 返回的量一样 = 它不随份数增长，就是「拿着用」的工具 / 载体。这样辣椒炒肉（产出 1、要 4 份时
+     * 量从 1 涨到 4）不会被误判成工具，而上面那些写死 1 的物品都会被认出来。
+     */
+    public static boolean isFixedInput(ICookCapability capability, Recipe<?> recipe, IngredientStack input,
+                                       int resultCount, ServerLevel level) {
+        if (capability == null || recipe == null || input == null) {
+            return false;
+        }
+        if (isReusableTool(input.getIngredient())) {
+            return true; // 耐久工具（锅铲 / 菜刀）：快速判定，不必再问本体
+        }
+        try {
+            int probe = Math.max(2, Math.max(1, resultCount) * 2);
+            int one = capability.getIngredientCount(recipe, 1, input, level.registryAccess());
+            int many = capability.getIngredientCount(recipe, probe, input, level.registryAccess());
+            return one > 0 && many <= one;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 某个配方里所有「固定 1 份」的输入物品（工具 / 载体），给材料账本用来排除它们。 */
+    public static java.util.Set<net.minecraft.world.item.Item> fixedItems(ICookCapability capability,
+                                                                          Recipe<?> recipe,
+                                                                          ResourceLocation recipeId,
+                                                                          int resultCount,
+                                                                          ServerLevel level) {
+        java.util.Set<net.minecraft.world.item.Item> out = new java.util.HashSet<net.minecraft.world.item.Item>();
+        if (capability == null || recipe == null || recipeId == null || level == null) {
+            return out;
+        }
+        try {
+            List<IngredientStack> stacks = RecipeCacheBuilder.getIngredientStacks(recipeId);
+            if (stacks == null) {
+                return out;
+            }
+            for (IngredientStack stack : stacks) {
+                if (isFixedInput(capability, recipe, stack, resultCount, level)) {
+                    net.minecraft.world.item.Item item = firstItem(itemsOf(stack.getIngredient()));
+                    if (item != null) {
+                        out.add(item);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /**
      * 「这一轮先做多少份」：配方一次产 {@code rc} 份、这一单缺 {@code count} 份时，
      * <ul>
      *   <li>{@code count} 是 {@code rc} 的整数倍 → 一次做完，不分轮；</li>
@@ -636,8 +779,8 @@ public final class CookingTreeBuilder {
                 continue;
             }
             // 零头也要真能开火，否则订单会少交付一份——那比多做一份更糟
-            int ready = countReadyInputs(level, c.capability, c.recipe, c.inputs, remainder, stock, cook,
-                    query);
+            int ready = countReadyInputs(level, c.capability, c.recipe, c.inputs, remainder,
+                    c.resultCount, stock, cook, query);
             if (ready >= c.inputs.size()) {
                 return aligned;
             }
@@ -654,6 +797,8 @@ public final class CookingTreeBuilder {
                                    KitchenStock.CookStock stock, EntityMaid cook,
                                    StockQuery query) {
         List<Choice> candidates = new ArrayList<Choice>();
+        // 结果物品就是这道菜的配方条数：用来判断「小份配方在不在候选里」（仅为诊断）
+        int seen = 0;
         for (ICookCapability capability : MaidRestaurantCompat.allCapabilities()) {
             List<net.minecraft.world.item.crafting.RecipeHolder<?>> recipes;
             try {
@@ -680,6 +825,7 @@ public final class CookingTreeBuilder {
                 if (result == null || result.isEmpty() || !result.is(output.getItem()) || recipeId == null) {
                     continue;
                 }
+                ++seen;
                 List<IngredientStack> inputs = inputsOf(capability, recipe, recipeId);
                 // 这一单要开火几次：本体按 ceil(份数 / 配方产出) 折算，产出 2 的配方做 2 份只要 1 次
                 int resultCount = Math.max(1, result.getCount());
@@ -696,6 +842,8 @@ public final class CookingTreeBuilder {
                 int maxCraft = hasTool ? craftTimes : 0;
                 int expanded = 0;
                 List<Missing> missing = new ArrayList<Missing>();
+                /** 开火必需的工具（锅铲/菜刀/面粉筛）这一单凑不凑得到 —— 不限制份数，但没有就开不了火。 */
+                boolean toolsOk = true;
                 if (hasTool && !unknown) {
                     // 每样材料只盘一次：同时用于「够几样」「最多能开火几次」「缺什么」
                     for (IngredientStack input : inputs) {
@@ -712,11 +860,17 @@ public final class CookingTreeBuilder {
                         // 工具（锅铲/菜刀/面粉筛）不消耗：不扣在途占用，只看「现在凑不凑得到 1 个」。
                         // 否则同批第二道菜会看到锅铲被第一道占掉，误判缺工具、喊着要第二把。
                         int avail;
-                        if (isReusableTool(input.getIngredient())) {
+                        if (isFixedInput(capability, recipe, input, resultCount, level)) {
                             avail = stock == null ? 0 : stock.count(level, cook, input.getIngredient());
                             // 关键：工具不能参与「最多能开几次火」的压制。锅铲只有 1 把、每次「要 1 把」，
                             // 一旦写成 maxCraft = min(maxCraft, 1/1) 就会把这一单钉死成 1 份：
                             // 缺口 6 份 → 每轮派 1 条请求 → 池里堆 6 条同菜任务（玩家看到的「超额任务」）。
+                            // 但「凑不到 1 把」必须挡住这一单：否则会派出一条本体注定 NO_SUPPLY 的请求，
+                            // 女仆领了又退，气泡还得由本体来喊。这里顺手把缺口记上，气泡能直接说「缺锅铲」。
+                            if (avail < 1) {
+                                toolsOk = false;
+                                missing.add(new Missing(input.getIngredient(), 1, avail));
+                            }
                         } else {
                             // 扣掉已被其它在途/本轮已派的菜占用的量（按容器扣，见 StockQuery），
                             // 并且把「能不能用书自己做」一并算进来（配方制）。
@@ -752,8 +906,8 @@ public final class CookingTreeBuilder {
                 } else if (unknown) {
                     readyInputs = inputs.size();
                 }
-                // 「能做」= 有厨具 + 至少能开火一次；只有真未知（API 读不到）才放行
-                boolean canCraft = unknown || (hasTool && maxCraft >= 1);
+                // 「能做」= 有厨具 + 工具凑得到 + 至少能开火一次；只有真未知（API 读不到）才放行
+                boolean canCraft = unknown || (hasTool && toolsOk && maxCraft >= 1);
                 candidates.add(new Choice(capability, recipe, recipeId, inputs, hasTool, readyInputs,
                         resultCount, craftTimes, overproduce, totalOutput, waste, maxCraft, canCraft,
                         missing, expanded));
@@ -762,11 +916,49 @@ public final class CookingTreeBuilder {
         if (candidates.isEmpty()) {
             return null;
         }
+        // 「不过量」的那一组单独挑一次：有产出 1 份的配方时，绝不能因为「产出 3 份只要开一次火」
+        // 就按 3 份做（1.20.1 实测：点 1 个馅饼，配方选了 ..._to_meat_pie_3，一次出 3 个）。
+        // 过量配方只在「没有更贴合的配方」或「更贴合的那条连一次火都开不了」时才允许。
+        Choice lean = null;
+        for (Choice c : candidates) {
+            if (!c.overproduce && (lean == null || better(c, lean))) {
+                lean = c;
+            }
+        }
         Choice best = candidates.get(0);
         for (Choice c : candidates) {
             if (better(c, best)) {
                 best = c;
             }
+        }
+        if (lean != null && lean.canCraft) {
+            best = lean;
+        }
+        // 候选清单只在 debugPerformance 打开时打（Diag.flow 默认静默），玩家报「为什么做了 N 份」时
+        // 凭这一行就能看出「小份配方到底在不在候选里、它能不能开火」，不必再猜。
+        if (count <= 3) {
+            StringBuilder sb = new StringBuilder();
+            for (Choice c : candidates) {
+                sb.append(c.recipeId.getPath()).append(" 产").append(c.resultCount)
+                        .append(c.canCraft ? " 能做" : " 不能做")
+                        .append(" max=").append(c.maxCraft)
+                        .append(" 备=").append(c.readyInputs);
+                if (!c.missing.isEmpty()) {
+                    sb.append(" 缺[");
+                    for (int i = 0; i < c.missing.size(); i++) {
+                        Missing m = c.missing.get(i);
+                        if (i > 0) sb.append(", ");
+                        sb.append(m.displayName().getString())
+                                .append(' ').append(m.have).append('/').append(m.need);
+                    }
+                    sb.append("]");
+                }
+                sb.append("; ");
+            }
+            Diag.flow("pick.cand",
+                    "[选配方] {} 需 {} 份：候选 {} 条（结果匹配 {} 条）→ 选中 {}（产 {}）；{}",
+                    output.getItem(), count, candidates.size(), seen, best.recipeId,
+                    best.resultCount, sb);
         }
         return new Pick(best, candidates);
     }
@@ -808,10 +1000,14 @@ public final class CookingTreeBuilder {
 
     /** 该配方有几样输入是「够开火 1 次」的（只看这位厨师自己的库存）。 */
     private static int countReadyInputs(ServerLevel level, ICookCapability capability, Recipe<?> recipe,
-                                        List<IngredientStack> inputs, int count,
+                                        List<IngredientStack> inputs, int count, int resultCount,
                                         KitchenStock.CookStock stock, EntityMaid cook,
                                         StockQuery query) {
         int ready = 0;
+        // 要按「真的能补齐 count 份」来算：只判 1 次开火的话，「零头 2 份、配方一次产 1」会被
+        // 误判成能补齐 → 本轮先做整份、零头留给下一轮，最终少交付 1 份（比多做 1 份更糟）。
+        int perCraft = Math.max(1, resultCount);
+        int crafts = Math.max(1, (count + perCraft - 1) / perCraft);
         for (IngredientStack input : inputs) {
             try {
                 int need = ingredientCount(capability, recipe, input, 1, level);
@@ -819,12 +1015,14 @@ public final class CookingTreeBuilder {
                     ready++;
                     continue;
                 }
+                // 工具不随份数增长（1 把锅铲做几轮都够），只有真正消耗的材料才乘开火次数
+                int require = isFixedInput(capability, recipe, input, resultCount, level) ? need : need * crafts;
                 if (stock != null) {
                     java.util.Set<net.minecraft.world.item.Item> path =
                             new java.util.HashSet<net.minecraft.world.item.Item>();
-                    int avail = capacityOf(level, input.getIngredient(), need, 1, new int[]{NODE_BUDGET},
-                            stock, cook, query, path, null);
-                    if (avail >= need) {
+                    int avail = capacityOf(level, input.getIngredient(), require, 1,
+                            new int[]{NODE_BUDGET}, stock, cook, query, path, null);
+                    if (avail >= require) {
                         ready++;
                     }
                 }
