@@ -1,0 +1,23 @@
+{
+  "name": "开张检查清单",
+  "icon": "minecraft:writable_book",
+  "category": "maid_restaurant_business:troubleshooting",
+  "sortnum": 0,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "title": "机器与执照",
+      "text": "1　打单机已命名，执照同名$(br)2　女仆职业正确，执照在饰品栏$(br)3　执照已划区域，区内有厨具与食材"
+    },
+    {
+      "type": "patchouli:text",
+      "title": "设备与开关",
+      "text": "4　排班表已绑定，总开关已开$(br)5　功能开关已开，等级足够$(br)6　操作台有空位，冰箱未满"
+    },
+    {
+      "type": "patchouli:text",
+      "title": "诊断命令",
+      "text": "$(l)/mrb$()　当前设置$(br)$(l)/mrb cookinfo$()　缺少的材料$(br)$(l)/mrb diag$()　调度状态$(br2)失败与放弃的明细默认不打印，需打开 performance.toml 的调试开关。$(br2)现象对照见 $(l:maid_restaurant_business:troubleshooting/not_working)$(#6B4423)$(n)女仆不工作$()$()。"
+    }
+  ]
+}

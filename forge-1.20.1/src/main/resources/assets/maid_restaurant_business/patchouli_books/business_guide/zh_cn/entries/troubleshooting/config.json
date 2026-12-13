@@ -2,22 +2,22 @@
   "name": "配置",
   "icon": "minecraft:writable_book",
   "category": "maid_restaurant_business:troubleshooting",
-  "sortnum": 1,
+  "sortnum": 2,
   "pages": [
     {
       "type": "patchouli:text",
-      "text": "配置文件均位于 config/maid_restaurant_business/：$(br)automation.toml　开关、外卖$(br)gameplay.toml　等级、优先级、延迟、小费$(br)performance.toml　搜索半径$(br)safety.toml　超时$(br)takeout.toml　速递站",
-      "title": "五个文件"
+      "title": "五个文件",
+      "text": "配置文件位于 config/maid_restaurant_business/：$(br)$(l)automation.toml$()　开关、外卖$(br)$(l)gameplay.toml$()　等级、优先级、延迟、小费$(br)$(l)performance.toml$()　搜索半径$(br)$(l)safety.toml$()　超时$(br)$(l)takeout.toml$()　速递站"
     },
     {
       "type": "patchouli:text",
-      "text": "常用配置项：$(br2)acceptDelay 默认 200，即 10 秒$(br)priorityMode：PRESTIGE 按金额，FIFO 先到先得$(br)favorabilityBonus 默认 0.1，设为 0 关闭好感小费$(br)acceptDelivery 默认 false",
-      "title": "常用键"
+      "title": "常用键",
+      "text": "$(l)acceptDelay$()　默认 200，即 10 秒$(br)$(l)priorityMode$()　PRESTIGE 按金额，FIFO 先到先得$(br)$(l)favorabilityBonus$()　默认 0.1，设为 0 关闭好感小费$(br)$(l)acceptDelivery$()　默认 false"
     },
     {
       "type": "patchouli:text",
-      "text": "多数设置无需手改文件，由管理员执行 $(br)/mrb set <键> <值> 即可。$(br2)例如 /mrb set acceptDelivery true。$(br2)修改即时生效并写回文件。",
-      "title": "快捷修改"
+      "title": "快捷修改",
+      "text": "多数设置无需手改文件，管理员执行 $(l)/mrb set <键> <值>$() 即可。$(br2)例如 $(l)/mrb set acceptDelivery true$()。$(br2)修改即时生效并写回文件。"
     }
   ]
 }

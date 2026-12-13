@@ -312,7 +312,7 @@ public final class PlayerOrderBellBridge {
                 try {
                     process(serverTick(maid, level), maid, level, manager);
                 } catch (Throwable t) {
-                    Diag.error("[点单铃] 侍者 {} 推进异常，结束任务", maid.getName().getString(), t);
+                    Diag.warnEvery("bell.waiter_advance", 600L, "[点单铃] 侍者 {} 推进异常，结束任务", maid.getName().getString(), t);
                     abandon(level, maid);
                 }
             }
@@ -378,7 +378,7 @@ public final class PlayerOrderBellBridge {
 
         if (stage == STAGE_TO_BELL) {
             BlockPos stand = bellStandPos(level, bell);
-            if (maid.distanceToSqr(stand.getX() + 0.5D, stand.getY(), stand.getZ() + 0.5D)
+            if (SpaceUtil.distSqr(maid, stand)
                     <= ARRIVE_DIST * ARRIVE_DIST) {
                 data.putInt(TAG_STAGE, STAGE_WAIT);
                 data.putLong(TAG_WAIT_SINCE, now);
@@ -424,7 +424,7 @@ public final class PlayerOrderBellBridge {
             }
             // 每 tick 续约 WALK_TARGET：本体 MaidAwaitTask / MaidNodeEvaluator 会清限制外目标，
             // 只写一次会在长距离路上被抹掉，女仆站在原地不动。
-            if (maid.distanceToSqr(counter.getX() + 0.5D, counter.getY(), counter.getZ() + 0.5D)
+            if (SpaceUtil.distSqr(maid, counter)
                     > ARRIVE_DIST * ARRIVE_DIST) {
                 MaidUtils.moveTo(maid, counter, MOVEMENT_SPEED);
                 return;
@@ -492,7 +492,7 @@ public final class PlayerOrderBellBridge {
         BlockPos free = OrderBridge.findNearestFreeCounter(
                 level, machine, OrderBridge.scanCountersAround(level, machine), manager);
         if (free != null) {
-            double d = maid.distanceToSqr(free.getX() + 0.5D, free.getY(), free.getZ() + 0.5D);
+            double d = SpaceUtil.distSqr(maid, free);
             if (d <= ARRIVE_DIST * ARRIVE_DIST
                     && OrderBridge.putOrderIntoSlot0(level, free, order)) {
                 data.putLong(TAG_TARGET, free.asLong());
@@ -661,7 +661,7 @@ public final class PlayerOrderBellBridge {
         double bestDist = Double.MAX_VALUE;
         StringBuilder skipped = com.icewolf.maidrestaurant.business.config.PerformanceConfig.debugPerformance
                 ? new StringBuilder() : null;
-        for (EntityMaid maid : level.getEntitiesOfClass(EntityMaid.class, new AABB(bell).inflate(BELL_RANGE))) {
+        for (EntityMaid maid : level.getEntitiesOfClass(EntityMaid.class, SpaceUtil.worldBox(level, bell, BELL_RANGE))) {
             if (!maid.isAlive() || !MaidUtils.isWaiterMaid(maid)) {
                 continue;
             }
@@ -706,7 +706,7 @@ public final class PlayerOrderBellBridge {
                 if (skipped != null) skipped.append(maid.getName().getString()).append("=背包满;");
                 continue;
             }
-            double d = maid.distanceToSqr(bell.getX() + 0.5D, bell.getY(), bell.getZ() + 0.5D);
+            double d = SpaceUtil.distSqr(maid, bell);
             if (d < bestDist) {
                 bestDist = d;
                 best = maid;
@@ -814,7 +814,7 @@ public final class PlayerOrderBellBridge {
 
     private static void abandon(ServerLevel level, EntityMaid maid) {
         CompoundTag data = maid.getPersistentData();
-        BlockPos bell = data.contains(TAG_BELL) ? BlockPos.of(data.getLong(TAG_BELL)) : maid.blockPosition();
+        BlockPos bell = data.contains(TAG_BELL) ? BlockPos.of(data.getLong(TAG_BELL)) : SpaceUtil.logicPos(maid);
         if (PerformanceConfig.debugPerformance) {
             Diag.flow("bell.abandon", "[点单铃] abandon 侍者={} 阶段={} 落点={} 订单={}",
                     maid.getName().getString(), data.getInt(TAG_STAGE),

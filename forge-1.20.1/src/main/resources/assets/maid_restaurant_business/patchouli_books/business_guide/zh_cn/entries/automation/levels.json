@@ -6,13 +6,13 @@
   "pages": [
     {
       "type": "patchouli:text",
-      "text": "等级记录在打单机上。$(br2)$(li)0 级　配送、装盘$(li)1 级　烹饪$(li)2 级　收盘、洗碗$(li)3 级　自动接单$(li)4 级　预烹饪$(br2)各开关的说明见 $(l:maid_restaurant_business:devices/schedule_board)排班表$()。",
-      "title": "等级与功能"
+      "title": "等级与功能",
+      "text": "等级记录在打单机上。$(br2)$(l)0 级$()　配送、装盘$(br)$(l)1 级$()　烹饪$(br)$(l)2 级$()　收盘、洗碗$(br)$(l)3 级$()　自动接单$(br)$(l)4 级$()　预烹饪$(br2)各开关的说明见 $(l:maid_restaurant_business:devices/schedule_board)$(#6B4423)$(n)排班表$()$()。"
     },
     {
       "type": "patchouli:text",
-      "text": "如需跳过逐级解锁，可由管理员执行下列指令：$(br2)/mrb set levelBasedProgression false$(br2)执行后所有功能立即可用，设置同时写回配置文件。",
-      "title": "跳过解锁"
+      "title": "跳过解锁",
+      "text": "管理员可执行下列指令跳过逐级解锁：$(br2)$(l)/mrb set levelBasedProgression false$()$(br2)执行后所有功能立即可用，设置同时写回配置文件。"
     }
   ]
 }

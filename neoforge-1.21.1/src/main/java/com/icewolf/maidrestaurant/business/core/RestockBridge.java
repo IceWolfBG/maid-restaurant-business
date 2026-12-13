@@ -163,8 +163,8 @@ public class RestockBridge {
             if (MaidUtils.isOccupied(candidate)) continue;
             candidates.add(candidate);
         }
-        candidates.sort((a, b) -> Double.compare(a.blockPosition().distSqr(sortCenter),
-                                                  b.blockPosition().distSqr(sortCenter)));
+        candidates.sort((a, b) -> Double.compare(SpaceUtil.distSqr(a, sortCenter),
+                                                  SpaceUtil.distSqr(b, sortCenter)));
 
         // ④ 逐侍者判定：只统计"她自己真实可达范围内的皮革容器 + 她自己背包皮革"——
         //    可达范围与执行期取物同源（中心=居家工作中心/非居家脚下，水平=getRestrictRadius，垂直=2），
@@ -214,7 +214,8 @@ public class RestockBridge {
                                                                  BlockPos targetShelf) {
         List<BlockPos> result = new ArrayList<>();
         try {
-            BlockPos center = maid.isHomeModeEnable() ? maid.getRestrictCenter() : maid.blockPosition().below();
+            BlockPos center = (maid.isHomeModeEnable() && !SpaceUtil.onShip(maid))
+                    ? maid.getRestrictCenter() : SpaceUtil.logicPos(maid).below();
             int h = (int) maid.getRestrictRadius();
             if (h < 0) h = 0;
             Ingredient leather = leatherIngredient();
@@ -405,7 +406,7 @@ public class RestockBridge {
     /**
      * 从本体存储中取出最多 {@code want} 个皮革并放入女仆背包。
      *
-     * <p>不等价于旧 {@code MaidUtils.takeItem}：{@link IMaidStorage#extract} 已经真从容器扣除，
+     * <p>不等价于旧 {@code MaidUtils.takeItem}：{@link IMaidStorage#beginExtract} 已经真从容器扣除，
      * 因此背包放不下的部分必须原路插回；仍插不回就就地掉落，绝不让物品凭空消失。
      * 返回实际进入背包的数量。
      */
@@ -414,13 +415,23 @@ public class RestockBridge {
         if (storage == null || maidInv == null || want <= 0) return 0;
         List<ItemStack> extracted;
         try {
-            extracted = storage.extract(level, pos, leather, want, false);
+            // 0.5.6 的抽取是「beginExtract → tick → result」状态机；OTC 存储是即时抽取，
+            // 第一次 tick 就是 DONE。拿不到 DONE 说明这次没取成，必须 cancel 掉别留残留状态。
+            IMaidStorage.Extraction extraction = storage.beginExtract(level, pos, leather, want);
+            if (extraction == null) return 0;
+            if (extraction.tick(level, null) != IMaidStorage.Extraction.Status.DONE) {
+                extraction.cancel(level);
+                return 0;
+            }
+            extracted = extraction.result();
         } catch (Throwable t) {
             Diag.warn("restock.extract_leather_fail", "[补货] 从存储抽取皮革失败 pos={}", pos, t);
             return 0;
         }
         if (extracted == null || extracted.isEmpty()) return 0;
         int moved = 0;
+        // pos 是逻辑坐标：船上的容器要丢到「它在世界里的位置」，否则物品落在 plot 区，玩家拿不到
+        BlockPos dropAt = SpaceUtil.worldPos(level, pos);
         for (ItemStack stack : extracted) {
             if (stack == null || stack.isEmpty()) continue;
             ItemStack remainder = ItemHandlerHelper.insertItemStacked(maidInv, stack, false);
@@ -429,10 +440,10 @@ public class RestockBridge {
             try {
                 ItemStack left = storage.insert(level, pos, remainder, false);
                 if (!left.isEmpty()) {
-                    net.minecraft.world.Containers.dropItemStack(level, pos.getX() + 0.5, pos.getY() + 1.0, pos.getZ() + 0.5, left);
+                    net.minecraft.world.Containers.dropItemStack(level, dropAt.getX() + 0.5, dropAt.getY() + 1.0, dropAt.getZ() + 0.5, left);
                 }
             } catch (Throwable t) {
-                net.minecraft.world.Containers.dropItemStack(level, pos.getX() + 0.5, pos.getY() + 1.0, pos.getZ() + 0.5, remainder);
+                net.minecraft.world.Containers.dropItemStack(level, dropAt.getX() + 0.5, dropAt.getY() + 1.0, dropAt.getZ() + 0.5, remainder);
             }
         }
         return moved;

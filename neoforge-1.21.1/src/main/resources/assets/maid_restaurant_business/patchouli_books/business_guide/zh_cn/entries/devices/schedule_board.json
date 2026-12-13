@@ -7,23 +7,32 @@
     {
       "type": "patchouli:spotlight",
       "item": "maid_restaurant_business:schedule_board",
-      "text": "排班表用来激活自动化，一个打单机只能绑定一个排班表。$(br2)在打单机 16 格内放下且交互，自动绑定最近的打单机。",
-      "title": "绑定"
+      "title": "绑定",
+      "text": "排班表用来激活自动化，一台打单机只能绑一张。$(br2)在打单机 16 格内放下且交互，即绑定最近的一台。"
     },
     {
       "type": "patchouli:text",
-      "text": "关闭总开关会停止整店运作。$(br2)营业时间沿用打单机自身的开关：全天常开，歇业常关，白天与黑天分别在日出、日落时切换一次。$(br2)铃声为收工提示音，可关闭；洗碗阈值决定脏盘累积到多少块才开始清洗，范围 1 至 10。",
-      "title": "总控"
+      "title": "总控",
+      "text": "关闭总开关会停止整店运作。$(br2)营业时间沿用打单机自身的开关：全天常开、歇业常关，白天与黑天在日出、日落时各切换一次。$(br2)铃声为收工提示音，可关闭。"
     },
     {
       "type": "patchouli:text",
-      "text": "功能随打单机等级逐项开放，等级不足时按钮为禁用状态，点击无响应。$(br2)各级开放的内容见 $(l:maid_restaurant_business:automation/levels)等级解锁$()。",
-      "title": "功能与等级"
+      "title": "洗碗阈值",
+      "text": "脏盘累积到设定数量才开始清洗，范围 1 至 10。$(br2)设得低，洗碗频繁；设得高，一次洗得多，但脏盘会占着餐盘架。"
     },
     {
       "type": "patchouli:text",
-      "text": "配方页放入烹饪指南后，女仆按书执行，不受展开深度限制。$(br2)未放书时由模组自行展开，最多 6 层。$(br2)锅铲、菜刀、筛子按工具计，各需一份。",
-      "title": "配方来源"
+      "title": "功能与等级",
+      "text": "功能随打单机等级逐项开放，等级不足时按钮为禁用状态，点击无响应。$(br2)各级开放的内容见 $(l:maid_restaurant_business:automation/levels)$(#6B4423)$(n)等级解锁$()$()。"
+    },
+    {
+      "type": "patchouli:text",
+      "title": "配方来源",
+      "text": "配方页放入烹饪指南后，女仆按书执行，不受展开深度限制。$(br2)未放书时由模组自行展开，最多 6 层。"
+    },
+    {
+      "type": "patchouli:crafting",
+      "recipe": "maid_restaurant_business:schedule_board"
     }
   ]
 }

@@ -1,23 +1,23 @@
 {
-  "name": "Pricing & Appearance",
+  "name": "Pricing and Look",
   "icon": "minecraft:gold_ingot",
   "category": "maid_restaurant_business:business",
   "sortnum": 1,
   "pages": [
     {
       "type": "patchouli:text",
-      "text": "The settings button shows to the owner only: the machine's owner, or whoever bound it first.$(br2)Others cannot see it; forged packets are rejected.",
-      "title": "Who may edit"
+      "title": "Who can edit",
+      "text": "The settings button is owner-only: the machine's owner, or the first player who binds it while it has none.$(br2)Others never see it, and forged packets are refused."
     },
     {
       "type": "patchouli:text",
-      "text": "Multiplier 0.1 to 100, default 1.00; click the field to type.$(br2)Price is multiplied, rounded up to 1 minimum, scaled by deadline, then tips added.$(br2)Stored per menu.",
-      "title": "Multiplier"
+      "title": "Multiplier",
+      "text": "Range 0.1 to 100, default 1.00; click the number to type.$(br2)Order: multiply and round (min 1), then deadline, then tip.$(br2)Saved per menu, so two menus on one machine can differ."
     },
     {
       "type": "patchouli:text",
-      "text": "Title and background are edited on the same page.$(br2)PNG, 512 KB at most, longest side 1024 px at most.$(br2)Customers see it on opening.",
-      "title": "Title and background"
+      "title": "Title and background",
+      "text": "Title and background are edited on the same page.$(br2)PNG only, at most 512 KB, longest edge 1024 px.$(br2)Customers see it as soon as the screen opens."
     }
   ]
 }

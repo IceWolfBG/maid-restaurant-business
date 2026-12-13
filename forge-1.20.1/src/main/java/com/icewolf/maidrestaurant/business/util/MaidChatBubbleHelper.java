@@ -79,7 +79,7 @@ public class MaidChatBubbleHelper {
             lastBubbleTime.put(uuid, now);
             lastBubbleType.put(uuid, type);
         } catch (Exception e) {
-            Diag.error("[气泡] 添加失败 maid={} type={}", maid.getName().getString(), type, e);
+            Diag.warnEvery("bubble.add", 600L, "[气泡] 添加失败 maid={} type={}", maid.getName().getString(), type, e);
         }
     }
     
@@ -214,7 +214,7 @@ public class MaidChatBubbleHelper {
             // 检查ChatBubbleManager是否可用
             Object manager = maid.getChatBubbleManager();
             if (manager == null) {
-                Diag.error("[气泡] ChatBubbleManager为null maid={}", maidName);
+                Diag.warnEvery("bubble.no_manager", 1200L, "[气泡] ChatBubbleManager为null maid={}", maidName);
                 return;
             }
             
@@ -224,7 +224,7 @@ public class MaidChatBubbleHelper {
             lastBubbleTime.put(uuid, now);
             lastBubbleType.put(uuid, type);
         } catch (Exception e) {
-            Diag.error("[气泡] 添加失败 maid={} type={} error={}", maidName, type, e.toString(), e);
+            Diag.warnEvery("bubble.add_force", 600L, "[气泡] 添加失败 maid={} type={} error={}", maidName, type, e.toString(), e);
         }
     }
     
@@ -269,7 +269,7 @@ public class MaidChatBubbleHelper {
             // 检查ChatBubbleManager是否可用
             Object manager = maid.getChatBubbleManager();
             if (manager == null) {
-                Diag.error("[气泡] ChatBubbleManager为null maid={}", maidName);
+                Diag.warnEvery("bubble.no_manager", 1200L, "[气泡] ChatBubbleManager为null maid={}", maidName);
                 return;
             }
             
@@ -279,7 +279,7 @@ public class MaidChatBubbleHelper {
             lastBubbleTime.put(uuid, now);
             lastBubbleType.put(uuid, type);
         } catch (Exception e) {
-            Diag.error("[气泡] 添加失败 maid={} type={} error={}", maidName, type, e.toString(), e);
+            Diag.warnEvery("bubble.add_force", 600L, "[气泡] 添加失败 maid={} type={} error={}", maidName, type, e.toString(), e);
         }
     }
     

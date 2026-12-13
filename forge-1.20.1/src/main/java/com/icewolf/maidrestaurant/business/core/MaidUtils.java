@@ -180,7 +180,7 @@ public class MaidUtils {
             }
         }
         catch (Throwable t) {
-            Diag.error("MaidUtils: getInventory failed", t);
+            Diag.warnEvery("maid.inventory", 1200L, "MaidUtils: getInventory failed", t);
         }
         return null;
     }
@@ -222,7 +222,7 @@ public class MaidUtils {
             return true;
         }
         catch (Throwable t) {
-            Diag.error("MaidUtils: moveToSide failed to {}", target, t);
+            Diag.warnEvery("maid.move_side", 1200L, "MaidUtils: moveToSide failed to {}", target, t);
             // 回退到原版寻路
             try {
                 return maid.getNavigation().moveTo((double)target.getX() + 0.5, target.getY(), (double)target.getZ() + 0.5, speed);
@@ -292,7 +292,7 @@ public class MaidUtils {
                 }
             } catch (Throwable t) {}
         } catch (Throwable t) {
-            Diag.error("resetMaidState: failed", t);
+            Diag.warnEvery("maid.reset", 600L, "resetMaidState: failed", t);
         }
         // 9. 清掉各 Bridge 写在 PersistentData 上的流程标记。
         //    不走这一步的女仆在新一轮里会被残留的 BusinessXxxStage 当成「还在流程中」，永远接不到新任务。
@@ -547,7 +547,7 @@ public class MaidUtils {
                 }
             }
         } catch (Throwable t) {
-            Diag.error("检测空闲卡住女仆时异常", t);
+            Diag.warnEvery("maid.stuck_scan", 1200L, "检测空闲卡住女仆时异常", t);
         }
         return resetCount;
     }

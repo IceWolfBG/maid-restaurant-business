@@ -1,5 +1,5 @@
 {
-  "name": "Maids & Licenses",
+  "name": "Maids and Licenses",
   "icon": "maid_restaurant:chef_license",
   "category": "maid_restaurant_business:automation",
   "sortnum": 0,
@@ -7,23 +7,23 @@
     {
       "type": "patchouli:spotlight",
       "item": "maid_restaurant:chef_license",
-      "text": "Assigned by license, not by proximity.$(br2)Chef: Chef job + Chef License; Waiter: Waiter job + Waiter License.$(br2)Name and owner must match the machine.",
-      "title": "Selection"
+      "title": "Who works",
+      "text": "Maids work by license, not by distance.$(br2)Chef: Chef job, Chef License. Waiter: Waiter job, Waiter License.$(br2)Shop name and owner on the license must match the machine."
     },
     {
       "type": "patchouli:text",
-      "text": "A maid skips the machine when:$(br2)$(li)license has no shop name$(li)machine is unnamed$(li)names differ$(li)owners differ",
-      "title": "Refused cases"
+      "title": "Not run",
+      "text": "The maid skips that machine if any of these holds:$(br)$(l)license has no shop name$()$(br)$(l)machine is unnamed$()$(br)$(l)shop names differ$()$(br)$(l)owners differ$()$(br2)A maid standing still? Check these four first."
     },
     {
       "type": "patchouli:text",
-      "text": "Maids within 24 blocks horizontally and 32 vertically of an active machine join the schedule.$(br2)No active machine, no scan.$(br2)No cap; more maids, faster service.",
-      "title": "Work range"
+      "title": "Working range",
+      "text": "Maids within 24 blocks horizontally and 32 vertically of an activated machine join the pool.$(br2)With no activated machine the mod scans no maids.$(br2)No cap on maids; more is faster."
     },
     {
       "type": "patchouli:text",
-      "text": "A Chef License marks three zones: work for appliances, storage for ingredients, serving for finished dishes.$(br2)It only decides who cooks, which dish, and where it lands.",
-      "title": "Three zones"
+      "title": "Three zones",
+      "text": "The Chef License draws three zones:$(br)$(l)work zone$()　cookware$(br)$(l)storage zone$()　ingredients$(br)$(l)prep zone$()　finished dishes$(br2)The license decides who cooks, what, and where dishes go."
     }
   ]
 }

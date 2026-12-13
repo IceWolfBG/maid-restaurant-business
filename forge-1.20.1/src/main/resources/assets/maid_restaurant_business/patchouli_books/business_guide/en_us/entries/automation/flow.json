@@ -1,23 +1,23 @@
 {
-  "name": "How a Ticket Moves",
+  "name": "Ticket Flow",
   "icon": "ordertocook:order",
   "category": "maid_restaurant_business:automation",
   "sortnum": 1,
   "pages": [
     {
       "type": "patchouli:text",
-      "text": "A ticket prints, goes to the countertop, then to the head chef; dishes land in the serving zone, are plated or packed, then carried out.$(br2)Any switch off stops the chain there.",
-      "title": "Pipeline"
+      "title": "Flow",
+      "text": "The machine prints a ticket, the ticket moves to the countertop, and a chef takes it.$(br2)Dishes land in the prep zone, are plated or packed, and a waiter serves them.$(br2)Each stage has its own switch; turn one off and the flow stops there."
     },
     {
       "type": "patchouli:text",
-      "text": "Once a fresh batch appears on the machine, auto-accept waits 10 seconds before taking any - time to pick the ticket you want.$(br2)Global autoAccept and the board toggle must both be on.",
-      "title": "Accept delay"
+      "title": "Accept delay",
+      "text": "After a fresh batch of tickets, auto-accept waits 10 seconds before taking one, so you can pick first.$(br2)Global autoAccept and the board's Auto-accept must both be on."
     },
     {
       "type": "patchouli:text",
-      "text": "Dine-in only by default.$(br2)For takeout: acceptDelivery true, Delivery on at the board, a station placed.$(br2)Otherwise tickets stay on the machine.",
-      "title": "Dine-in only"
+      "title": "Takeout",
+      "text": "Dine-in only by default.$(br2)For takeout: set acceptDelivery true, turn on delivery at the board, and place a delivery station.$(br2)Otherwise takeout tickets stay on the machine."
     }
   ]
 }

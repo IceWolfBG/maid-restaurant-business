@@ -271,7 +271,7 @@ public class JiuhuStationBlockEntity extends BlockEntity implements Container {
             baseProfits[slot] = Math.max(1, (int)Math.floor(profit * (1.0 - fee)));
 
         } catch (Exception e) {
-            Diag.error("酒狐速递站: initDelivery错误", e);
+            Diag.warnEvery("jiuhu.init_delivery", 600L, "酒狐速递站: initDelivery错误", e);
             deliveryTimes[slot] = TakeoutConfig.minDeliverySeconds * 20;
             totalDeliveryTimes[slot] = TakeoutConfig.minDeliverySeconds * 20;
             baseProfits[slot] = 1;
@@ -323,7 +323,7 @@ public class JiuhuStationBlockEntity extends BlockEntity implements Container {
                     payee = net.minecraftforge.common.util.FakePlayerFactory.get(
                             serverLevel, new com.mojang.authlib.GameProfile(owner, "MaidOwner"));
                 } catch (Throwable t) {
-                    Diag.error("酒狐速递站: 创建离线主人FakePlayer失败", t);
+                    Diag.warnEvery("jiuhu.fake_player", 600L, "酒狐速递站: 创建离线主人FakePlayer失败", t);
                 }
             }
             if (payee != null) {

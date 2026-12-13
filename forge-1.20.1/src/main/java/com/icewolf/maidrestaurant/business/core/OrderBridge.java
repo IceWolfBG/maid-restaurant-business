@@ -702,7 +702,7 @@ public class OrderBridge {
             spawnMethod.invoke(null, level, fakePlayer, machinePos, orderId, customerName, expiryTick, expirySys, nbt);
         }
         catch (Throwable t) {
-            Diag.error("\u81ea\u52a8\u63a5\u5355\u751f\u6210\u987e\u5ba2\u5931\u8d25: {}", t.getMessage(), t);
+            Diag.warnEvery("autoaccept.spawn_customer", 600L, "\u81ea\u52a8\u63a5\u5355\u751f\u6210\u987e\u5ba2\u5931\u8d25: {}", t.getMessage(), t);
         }
     }
 

@@ -1,5 +1,5 @@
 {
-  "name": "Four Steps",
+  "name": "Five Steps",
   "icon": "ordertocook:order_machine",
   "category": "maid_restaurant_business:getting_started",
   "sortnum": 1,
@@ -7,29 +7,47 @@
     {
       "type": "patchouli:spotlight",
       "item": "ordertocook:order_machine",
-      "text": "Name the machine via \"Restaurant Naming\" on its screen.$(br2)An unnamed machine still prints tickets, but no license matches it, so maids skip its orders.",
-      "title": "1. Name the machine"
+      "title": "1. Name the machine",
+      "text": "Name it under \"Restaurant Naming\" on the machine's screen.$(br2)An unnamed machine still prints tickets, but no license matches it, so maids skip its orders."
+    },
+    {
+      "type": "patchouli:spotlight",
+      "item": "ordertocook:countertop",
+      "title": "2. Basics",
+      "text": "The countertop is required: dishes land on it, and plating and packing both happen here.$(br2)Ingredients go into the storage zone drawn by the license; maids take them from there."
     },
     {
       "type": "patchouli:text",
-      "text": "Countertop serves; dishes land there, and the fridge stores them for the countertop to draw.$(br2)Dishwasher washes plates, shelf keeps them; ingredients go in the storage zone.",
-      "title": "2. Build the service area"
+      "title": "2. Dine-in and takeout",
+      "text": "Dine-in needs chairs: a customer must sit before eating. Plates come from the plate shelf, dirty ones go to the dishwasher.$(br2)Takeout needs a packing shelf; right-click it with leather to restock bags, which the countertop uses when packing."
+    },
+    {
+      "type": "patchouli:text",
+      "title": "2. On a ship",
+      "text": "A shop on a physical structure also needs OTC's Sable compat (ordertocook-compat or otcsablecompat). Restart the game after installing it.$(br2)Without one, ship automation stays off and the chat bar says so."
+    },
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant:chef_license",
+      "title": "3. Issue licenses",
+      "text": "Chef: Chef job, Chef License, shop name, zones.$(br2)Waiter: Waiter job, Waiter License, same name.$(br2)Shift + right-click the machine to copy its name onto the license."
     },
     {
       "type": "patchouli:spotlight",
       "item": "maid_restaurant_business:schedule_board",
-      "text": "Place it within 16 blocks (8 vertically) and interact to bind the nearest machine.$(br2)One board per machine; see $(l:maid_restaurant_business:devices/schedule_board)Schedule Board$().",
-      "title": "3. Bind the board"
+      "title": "4. Bind the board",
+      "text": "Place it within 16 blocks of the machine and interact to bind the nearest one.$(br2)One board per machine; see $(l:maid_restaurant_business:devices/schedule_board)$(#6B4423)$(n)Schedule Board$()$()."
+    },
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant_business:restaurant_menu",
+      "title": "5. Take orders",
+      "text": "Shift + right-click the machine with the menu to copy its dishes.$(br2)Right-click a block for the serving point, air to order.$(br2)See $(l:maid_restaurant_business:devices/menu)$(#6B4423)$(n)Restaurant Menu$()$()."
     },
     {
       "type": "patchouli:text",
-      "text": "Chef: Chef job, Chef License, shop name, zones.$(br2)Waiter: Waiter job, Waiter License, same name.$(br2)Shift + right-click the machine to copy its name onto the license.",
-      "title": "4. Issue licenses"
-    },
-    {
-      "type": "patchouli:text",
-      "text": "Shift + right-click the machine to copy dishes; a plain right-click only opens it.$(br2)Right-click a block for the serving point, air to order; details in $(l:maid_restaurant_business:devices/menu)Restaurant Menu$().",
-      "title": "5. Start taking orders"
+      "title": "Still no tickets",
+      "text": "Work through the $(l:maid_restaurant_business:troubleshooting/checklist)$(#6B4423)$(n)Opening Checklist$()$() one by one."
     }
   ]
 }

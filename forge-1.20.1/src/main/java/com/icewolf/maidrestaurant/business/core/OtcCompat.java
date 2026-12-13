@@ -61,7 +61,7 @@ public class OtcCompat {
             Diag.warn("otc.field_missing", "OtcCompat: 未找到字段 {}，使用 fallback: {}", fieldName, fallbackId);
             return getItemById(fallbackId);
         } catch (IllegalAccessException e) {
-            Diag.error("OtcCompat: 访问字段 {} 失败", fieldName, e);
+            Diag.warnEvery("otc.field_access", 600L, "OtcCompat: 访问字段 {} 失败", fieldName, e);
             return getItemById(fallbackId);
         }
     }

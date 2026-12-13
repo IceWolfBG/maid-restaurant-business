@@ -1,5 +1,5 @@
 {
-  "name": "Order Bell & Clip",
+  "name": "Bell and Order Clip",
   "icon": "maid_restaurant:order_bell",
   "category": "maid_restaurant_business:devices",
   "sortnum": 2,
@@ -7,19 +7,23 @@
     {
       "type": "patchouli:spotlight",
       "item": "maid_restaurant:order_bell",
-      "text": "Right-click the bell to summon a waiter, then right-click that waiter within 5 seconds.$(br2)Miss it and the waiter leaves, the order staying with the player.",
-      "title": "The bell"
+      "title": "Order bell",
+      "text": "Use the bell for orders placed on site.$(br2)Right-click it to call a waiter, then right-click that waiter within 5 seconds to hand over the order.$(br2)One bell waits for one waiter at a time."
     },
     {
       "type": "patchouli:text",
-      "text": "All three must hold:$(br)1　autoAccept true in automation.toml$(br)2　Auto-accept on at the board$(br)3　machine at level 3$(br2)An active machine within 24 blocks is required too; one bell, one waiter.",
-      "title": "Response conditions"
+      "title": "When it answers",
+      "text": "All three must hold:$(br)1　autoAccept is true in automation.toml$(br)2　Auto-accept is on at the board$(br)3　The machine is level 3$(br2)Also, an activated machine must sit within 24 blocks of the bell."
     },
     {
       "type": "patchouli:spotlight",
       "item": "maid_restaurant_business:order_clip",
-      "text": "The waiter puts the order in the first countertop slot or an empty clip.$(br2)If both are full it declines and returns the order.",
-      "title": "The clip"
+      "title": "Order clip",
+      "text": "A waiter puts the order into slot 1 of the countertop, or onto a free order clip.$(br2)If both are full the waiter declines and the order returns to you."
+    },
+    {
+      "type": "patchouli:crafting",
+      "recipe": "maid_restaurant_business:order_clip"
     }
   ]
 }

@@ -1,10 +1,7 @@
 package com.icewolf.maidrestaurant.business.core;
 
-import com.icewolf.maidrestaurant.business.item.GuideBookItem;
 import com.icewolf.maidrestaurant.business.registry.ModItems;
-import net.minecraft.ChatFormatting;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 
@@ -34,9 +31,6 @@ public final class GuideGift {
         if (!player.getInventory().add(book)) {
             player.drop(book, false);
         }
-        player.displayClientMessage(
-                Component.translatable("message.business.guide.given").withStyle(ChatFormatting.GOLD),
-                false);
     }
 
     /** 给命令/调试用：无条件发一本（不写标记）。 */

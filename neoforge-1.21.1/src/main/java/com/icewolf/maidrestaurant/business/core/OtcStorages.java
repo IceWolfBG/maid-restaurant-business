@@ -96,15 +96,21 @@ public final class OtcStorages {
             }
         }
 
+        /**
+         * 0.5.6 起 {@code extract(...,boolean)} 换成 {@code beginExtract} + {@code Extraction} 状态机。
+         * 操作台是<b>同步即时</b>抽取（和本体自带的水果篮 / 桌子一致），所以这里直接扣物、
+         * 返回 {@code completed}，本体的 tick 一次就是 DONE；取不到返回 {@code failed()}。
+         */
         @Override
-        public List<ItemStack> extract(Level level, BlockPos pos, Ingredient ingredient, int amount, boolean simulate) {
+        public IMaidStorage.Extraction beginExtract(Level level, BlockPos pos, Ingredient ingredient, int amount) {
             List<ItemStack> out = new ArrayList<ItemStack>();
-            if (amount <= 0) return out;
+            if (amount <= 0) return IMaidStorage.Extraction.failed();
             try {
-                if (!(level.getBlockEntity(pos) instanceof TakeoutBoxBlockEntity be)) return out;
+                if (!(level.getBlockEntity(pos) instanceof TakeoutBoxBlockEntity be)) {
+                    return IMaidStorage.Extraction.failed();
+                }
                 NonNullList<ItemStack> items = be.getItems();
                 int remaining = amount;
-                boolean changed = false;
                 for (int i = ORDER_SLOT + 1; i < items.size() && remaining > 0; i++) {
                     ItemStack stack = items.get(i);
                     if (stack.isEmpty() || !ingredient.test(stack)) continue;
@@ -113,19 +119,18 @@ public final class OtcStorages {
                     taken.setCount(take);
                     out.add(taken);
                     remaining -= take;
-                    if (!simulate) {
-                        ItemStack left = stack.copy();
-                        left.setCount(stack.getCount() - take);
-                        items.set(i, left.isEmpty() ? ItemStack.EMPTY : left);
-                        changed = true;
-                    }
+                    ItemStack left = stack.copy();
+                    left.setCount(stack.getCount() - take);
+                    items.set(i, left.isEmpty() ? ItemStack.EMPTY : left);
                 }
-                if (changed) be.setChanged();
+                if (!out.isEmpty()) be.setChanged();
             } catch (Throwable t) {
                 com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER
                         .warn("[OTC存储] 从操作台取物失败 pos={}", pos, t);
             }
-            return out;
+            return out.isEmpty()
+                    ? IMaidStorage.Extraction.failed()
+                    : IMaidStorage.Extraction.completed(out);
         }
 
         @Override
@@ -219,11 +224,11 @@ public final class OtcStorages {
         }
 
         @Override
-        public List<ItemStack> extract(Level level, BlockPos pos, Ingredient ingredient, int amount, boolean simulate) {
+        public IMaidStorage.Extraction beginExtract(Level level, BlockPos pos, Ingredient ingredient, int amount) {
             List<ItemStack> out = new ArrayList<ItemStack>();
-            if (amount <= 0) return out;
+            if (amount <= 0) return IMaidStorage.Extraction.failed();
             IItemHandler[] handlers = CookingBridge.fridgeHandlers(level, pos);
-            if (handlers == null) return out;
+            if (handlers == null) return IMaidStorage.Extraction.failed();
             int remaining = amount;
             for (IItemHandler h : handlers) {
                 if (h == null || remaining <= 0) continue;
@@ -231,13 +236,15 @@ public final class OtcStorages {
                     ItemStack stack = h.getStackInSlot(i);
                     if (stack.isEmpty() || !ingredient.test(stack)) continue;
                     int take = Math.min(stack.getCount(), remaining);
-                    ItemStack extracted = h.extractItem(i, take, simulate);
+                    ItemStack extracted = h.extractItem(i, take, false);
                     if (extracted.isEmpty()) continue;
                     out.add(extracted);
                     remaining -= extracted.getCount();
                 }
             }
-            return out;
+            return out.isEmpty()
+                    ? IMaidStorage.Extraction.failed()
+                    : IMaidStorage.Extraction.completed(out);
         }
 
         @Override
@@ -351,6 +358,10 @@ public final class OtcStorages {
             if (prep == null) {
                 return false;
             }
+            // 落点在船上时，备餐区必须标记成 PLOT（plot 坐标），否则本体会按世界坐标去找这些方块
+            if (prep instanceof com.mastermarisa.maid_restaurant.data.zone.AbstractZone prepZone) {
+                MaidRestaurantCompat.withSpace(prepZone, servingZoneSpaceName(maid, landing));
+            }
             com.mastermarisa.maid_restaurant.data.task_data.ChefInformation replaced =
                     MaidRestaurantCompat.withPrep(info, prep);
             if (replaced == null) {
@@ -368,9 +379,26 @@ public final class OtcStorages {
         }
     }
 
+    /**
+     * 备餐区该标记成哪个 space：落点与厨师同船 → {@code PLOT}，否则 {@code WORLD}。
+     *
+     * <p>跨空间（厨师在船下、落点在船上）本就不支持，返回 WORLD 让本体按原逻辑失败即可。
+     */
+    private static String servingZoneSpaceName(EntityMaid maid, BlockPos landing) {
+        try {
+            com.mastermarisa.maid_restaurant.core.ship.SpaceContext space =
+                    com.mastermarisa.maid_restaurant.core.ship.SpaceSupport.of(maid);
+            if (space != null && space.onShip()
+                    && space.accepts(landing, com.mastermarisa.maid_restaurant.data.zone.ZoneSpace.PLOT)) {
+                return "PLOT";
+            }
+        } catch (Throwable ignored) {
+        }
+        return "WORLD";
+    }
+
     /** 还原该厨师被顶掉的备餐区；没被顶过则无操作。 */
-    public static void restoreServingZone(EntityMaid maid) {
-        if (maid == null) {
+    public static void restoreServingZone(EntityMaid maid) {        if (maid == null) {
             return;
         }
         ServingZone zone = SERVING_ZONES.remove(maid.getUUID());

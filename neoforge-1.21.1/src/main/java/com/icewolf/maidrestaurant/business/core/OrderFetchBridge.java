@@ -437,7 +437,7 @@ public class OrderFetchBridge {
                 giveUp(level, maid, data, "打单机消失");
                 return;
             }
-            double d = maid.distanceToSqr(machine.getX() + 0.5, machine.getY(), machine.getZ() + 0.5);
+            double d = SpaceUtil.distSqr(maid, machine);
             if (d > CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
                 MaidUtils.moveToSide(maid, machine, MOVEMENT_SPEED);
                 return;
@@ -478,7 +478,7 @@ public class OrderFetchBridge {
             return;
         }
 
-        double cd = maid.distanceToSqr(counter.getX() + 0.5, counter.getY(), counter.getZ() + 0.5);
+        double cd = SpaceUtil.distSqr(maid, counter);
         if (cd > CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
             MaidUtils.moveToSide(maid, counter, MOVEMENT_SPEED);
             return;
@@ -751,7 +751,7 @@ public class OrderFetchBridge {
             if (reachTargets != null && !MaidUtils.isWithinMaidRange(maid, reachTargets)) {
                 continue;
             }
-            double dist = maid.distanceToSqr(machine.getX() + 0.5, machine.getY(), machine.getZ() + 0.5);
+            double dist = SpaceUtil.distSqr(maid, machine);
             if (dist < bestDist) {
                 bestDist = dist;
                 best = maid;
@@ -793,7 +793,7 @@ public class OrderFetchBridge {
             waitOrGiveUp(level, maid, data, "空挂单夹");
             return;
         }
-        double d = maid.distanceToSqr(clipPos.getX() + 0.5, clipPos.getY(), clipPos.getZ() + 0.5);
+        double d = SpaceUtil.distSqr(maid, clipPos);
         if (d > CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
             MaidUtils.moveToSide(maid, clipPos, MOVEMENT_SPEED);
             return;

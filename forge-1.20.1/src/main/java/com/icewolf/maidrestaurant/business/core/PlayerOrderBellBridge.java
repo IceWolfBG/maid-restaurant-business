@@ -311,7 +311,7 @@ public final class PlayerOrderBellBridge {
                 try {
                     process(serverTick(maid, level), maid, level, manager);
                 } catch (Throwable t) {
-                    Diag.error("[点单铃] 侍者 {} 推进异常，结束任务", maid.getName().getString(), t);
+                    Diag.warnEvery("bell.waiter_advance", 600L, "[点单铃] 侍者 {} 推进异常，结束任务", maid.getName().getString(), t);
                     abandon(level, maid);
                 }
             }

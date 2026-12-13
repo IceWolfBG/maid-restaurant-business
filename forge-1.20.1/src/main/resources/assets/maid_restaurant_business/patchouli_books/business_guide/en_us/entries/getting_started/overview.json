@@ -5,13 +5,26 @@
   "sortnum": 0,
   "pages": [
     {
-      "type": "patchouli:text",
-      "text": "This mod replaces none of its dependencies; it adds management over an existing ticket and kitchen flow.$(br2)Tickets from Order to Cook, cooking from licensed maids, pricing and settlement from this mod.",
-      "title": "Position"
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant_business:guide_book",
+      "title": "Scope",
+      "text": "This mod adds a business layer over an existing ticket and kitchen flow; it replaces nothing below it.$(br2)Tickets come from the Order Machine; cooking and serving from licensed maids; menus, pricing and settlement from this mod."
     },
     {
       "type": "patchouli:text",
-      "text": "Four layers, sharing the same maids and the same machine:$(br2)Maid Restaurant: licenses, jobs$(br)Order to Cook: machine, coins$(br)Cooking mods: appliances, dishes$(br)This mod: board, menus, prices"
+      "title": "Four layers",
+      "text": "One set of maids, one machine, four layers:$(br2)$(l)Maid Restaurant$()　licenses, professions$(br)$(l)Order To Cook$()　machine, coins$(br)$(l)Cooking mods$()　cookware, dishes$(br)$(l)This mod$()　board, menus, prices"
+    },
+    {
+      "type": "patchouli:text",
+      "title": "Where to start",
+      "text": "New here? Read $(l:maid_restaurant_business:getting_started/quick_start)$(#6B4423)$(n)Five Steps$()$().$(br2)Devices under Devices; roles and levels under Automation; pricing and settlement under Business.$(br2)Nothing happening? Open $(l:maid_restaurant_business:troubleshooting/checklist)$(#6B4423)$(n)Opening Checklist$()$()."
+    },
+    {
+      "type": "patchouli:crafting",
+      "recipe": "maid_restaurant_business:guide_book",
+      "title": "A Spare Copy",
+      "text": "One copy is given on first join.$(br2)If it is lost, craft another from a book and a Schedule Board."
     }
   ]
 }

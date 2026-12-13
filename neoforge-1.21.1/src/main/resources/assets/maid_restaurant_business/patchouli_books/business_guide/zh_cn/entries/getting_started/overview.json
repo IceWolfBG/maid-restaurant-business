@@ -5,13 +5,26 @@
   "sortnum": 0,
   "pages": [
     {
-      "type": "patchouli:text",
-      "text": "本模组不替代任何前置内容，只在已有的出单与厨房流程上加一层经营。$(br2)订单由打单机生成，烹饪与送餐由装备执照的女仆完成，排班、菜单、定价与结算由本模组负责。",
-      "title": "定位"
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant_business:guide_book",
+      "title": "定位",
+      "text": "本模组不替代前置内容，只在已有的出单与厨房流程上加一层经营。$(br2)订单由打单机生成，烹饪与送餐由装备执照的女仆完成，排班、菜单、定价与结算归本模组。"
     },
     {
       "type": "patchouli:text",
-      "text": "四层分工，共用同一批女仆与同一台打单机：$(br2)$(li)女仆餐厅：执照、职业$(br2)$(li)下单了：打单机、金币$(br2)$(li)烹饪模组：厨具、菜品$(br2)$(li)营业中：菜单、定价"
+      "title": "四层分工",
+      "text": "同一批女仆、同一台打单机，四层各管一段：$(br2)$(l)女仆餐厅$()　执照与职业$(br)$(l)下单了$()　打单机与金币$(br)$(l)烹饪模组$()　厨具与菜品$(br)$(l)营业中$()　菜单、定价与结算"
+    },
+    {
+      "type": "patchouli:text",
+      "title": "从哪读起",
+      "text": "第一次开店，读 $(l:maid_restaurant_business:getting_started/quick_start)$(#6B4423)$(n)五步开张$()$()。$(br2)设备用法见「设备」，分工与等级见「自动化」，定价结算见「经营」。$(br2)不出单时直接翻 $(l:maid_restaurant_business:troubleshooting/checklist)$(#6B4423)$(n)开张检查清单$()$()。"
+    },
+    {
+      "type": "patchouli:crafting",
+      "recipe": "maid_restaurant_business:guide_book",
+      "title": "再拿一本",
+      "text": "首次进入世界时直接发放一本。$(br2)遗失后可用一本书与一张排班表重做。"
     }
   ]
 }

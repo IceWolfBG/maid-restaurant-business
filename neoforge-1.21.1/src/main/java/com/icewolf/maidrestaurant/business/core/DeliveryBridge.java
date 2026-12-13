@@ -124,7 +124,7 @@ public class DeliveryBridge {
             boolean isWaiter = task instanceof TaskWaiter;
             return isWaiter;
         } catch (Throwable t) {
-            Diag.error("isWaiterMaid error for maid {}: {}", maid.getName().getString(), t.toString());
+            Diag.warnEvery("deliver.is_waiter", 1200L, "isWaiterMaid error for maid {}: {}", maid.getName().getString(), t.toString());
             return false;
         }
     }
@@ -208,7 +208,8 @@ public class DeliveryBridge {
         String orderId = aboveTag.contains("OrderId") ? aboveTag.getString("OrderId") : "";
         if (orderId.isEmpty()) return null;
         LivingEntity customer = findCustomerByOrderId(level, counterPos, orderId);
-        return customer != null ? customer.blockPosition() : null;
+        // 顾客实体给的是世界坐标，配送落点一律用逻辑坐标（船上=plot）
+        return customer != null ? SpaceUtil.logicPos(customer) : null;
     }
 
     /**
@@ -252,7 +253,7 @@ public class DeliveryBridge {
         try {
             com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper.waiterStartDelivery(maid);
         } catch (Exception e) {
-            Diag.error("waiterStartDelivery 调用失败 maid={} error={}", maid.getName().getString(), e.toString(), e);
+            Diag.warnEvery("deliver.start", 600L, "waiterStartDelivery 调用失败 maid={} error={}", maid.getName().getString(), e.toString(), e);
         }
 
         String taskId = TaskManager.getInstance().createTask(TaskManager.TYPE_DELIVERY, counterPos, machinePos);
@@ -270,8 +271,7 @@ public class DeliveryBridge {
             return false;
         }
 
-        maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET,
-            new WalkTarget(counterPos, MOVEMENT_SPEED, 1));
+        SpaceUtil.setWalkTarget(maid, counterPos, MOVEMENT_SPEED, 1);
         return true;
     }
 
@@ -291,7 +291,7 @@ public class DeliveryBridge {
         }
 
         if (stage == STAGE_GO_TO_COUNTER) {
-            double dist = maid.distanceToSqr(counterPos.getX() + 0.5, counterPos.getY(), counterPos.getZ() + 0.5);
+            double dist = SpaceUtil.distSqr(maid, counterPos);
             if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
                 ItemStack plate = pickUpPlate(level, counterPos, maid);
                 if (!plate.isEmpty()) {
@@ -321,8 +321,8 @@ public class DeliveryBridge {
                     // 旧存档里可能还是 OTC 的 customer.id，findCustomerById 两种都认。
                     data.putString(TAG_CUSTOMER_ID, customer.getUUID().toString());
                     data.putInt(TAG_STAGE, STAGE_GO_TO_CUSTOMER);
-                    BlockPos targetPos = findSafeDeliveryPos(level, customer.blockPosition());
-                    maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(targetPos, MOVEMENT_SPEED, 1));
+                    BlockPos targetPos = findSafeDeliveryPos(level, SpaceUtil.logicPos(customer));
+                    SpaceUtil.setWalkTarget(maid, targetPos, MOVEMENT_SPEED, 1);
                 } else {
                     // 没有餐盘，尝试拿取外卖袋
                     ItemStack takeoutBag = pickUpTakeoutBag(level, counterPos, maid);
@@ -341,7 +341,7 @@ public class DeliveryBridge {
                             data.putLong(TAG_STATION_POS, station.getBlockPos().asLong());
                             data.putInt(TAG_STAGE, STAGE_GO_TO_STATION);
                             BlockPos stationPos = station.getBlockPos();
-                            maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(stationPos, MOVEMENT_SPEED, 1));
+                            SpaceUtil.setWalkTarget(maid, stationPos, MOVEMENT_SPEED, 1);
                         } else {
                             Diag.flow("deliver.no_station", "外卖配送: 附近没有酒狐速递站，放弃外卖配送");
                             finishDelivery(maid, false);
@@ -357,13 +357,13 @@ public class DeliveryBridge {
                             finishDelivery(maid, false);
                             return;
                         }
-                        maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(counterPos, MOVEMENT_SPEED, 1));
+                        SpaceUtil.setWalkTarget(maid, counterPos, MOVEMENT_SPEED, 1);
                     }
                 }
             } else {
                 // 未到达操作台，重置重试计数
                 data.remove(TAG_PLATE_PICKUP_RETRY);
-                maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(counterPos, MOVEMENT_SPEED, 1));
+                SpaceUtil.setWalkTarget(maid, counterPos, MOVEMENT_SPEED, 1);
             }
         } else if (stage == STAGE_GO_TO_CUSTOMER) {
             String customerId = data.getString(TAG_CUSTOMER_ID);
@@ -380,13 +380,13 @@ public class DeliveryBridge {
                 finishDelivery(maid, false);
                 return;
             }
-            BlockPos customerPos = customer.blockPosition();
+            BlockPos customerPos = SpaceUtil.logicPos(customer);
             BlockPos targetPos = findSafeDeliveryPos(level, customerPos);
-            double dist = maid.distanceToSqr(targetPos.getX() + 0.5, targetPos.getY(), targetPos.getZ() + 0.5);
+            double dist = SpaceUtil.distSqr(maid, targetPos);
             if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST * 2.25) {
                 deliverToCustomer(level, maid, customer, counterPos, manager);
             } else {
-                maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(targetPos, MOVEMENT_SPEED, 1));
+                SpaceUtil.setWalkTarget(maid, targetPos, MOVEMENT_SPEED, 1);
             }
         } else if (stage == STAGE_GO_TO_STATION) {
             // 外卖配送：前往酒狐速递站
@@ -410,7 +410,7 @@ public class DeliveryBridge {
                   finishDelivery(maid, false);
                 return;
             }
-            double dist = maid.distanceToSqr(stationPos.getX() + 0.5, stationPos.getY(), stationPos.getZ() + 0.5);
+            double dist = SpaceUtil.distSqr(maid, stationPos);
             if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
                 // 到达速递站，放入外卖袋
                 BlockPos machinePos = manager.getCounterToMachine(level).get(counterPos);
@@ -423,7 +423,7 @@ public class DeliveryBridge {
                     finishDelivery(maid, false);
                 }
             } else {
-                maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(stationPos, MOVEMENT_SPEED, 1));
+                SpaceUtil.setWalkTarget(maid, stationPos, MOVEMENT_SPEED, 1);
             }
         } else if (stage == STAGE_GO_TO_PLAYER_POS) {
             // 玩家订单：前往买家选定的送餐点
@@ -440,7 +440,7 @@ public class DeliveryBridge {
             }
             CompoundTag dp = data.getCompound(TAG_PLAYER_POS);
             BlockPos target = new BlockPos(dp.getInt("x"), dp.getInt("y"), dp.getInt("z"));
-            double pdist = maid.distanceToSqr(target.getX() + 0.5, target.getY() + 0.5, target.getZ() + 0.5);
+            double pdist = SpaceUtil.distSqr(maid, target);
             if (pdist <= PLAYER_DELIVERY_PLACE_DIST * PLAYER_DELIVERY_PLACE_DIST) {
                 CombinedInvWrapper pinv = maid.getAvailableInv(false);
                 int slot = findPlayerPackageSlot(pinv);
@@ -467,7 +467,7 @@ public class DeliveryBridge {
                     finishDelivery(maid, false);
                 }
             } else {
-                maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(target, MOVEMENT_SPEED, 1));
+                SpaceUtil.setWalkTarget(maid, target, MOVEMENT_SPEED, 1);
             }
         }
     }
@@ -477,7 +477,7 @@ public class DeliveryBridge {
         data.put(TAG_PLAYER_POS, dp);
         data.putInt(TAG_STAGE, STAGE_GO_TO_PLAYER_POS);
         BlockPos target = new BlockPos(dp.getInt("x"), dp.getInt("y"), dp.getInt("z"));
-        maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(target, MOVEMENT_SPEED, 1));
+        SpaceUtil.setWalkTarget(maid, target, MOVEMENT_SPEED, 1);
     }
 
     private static int findPlayerPackageSlot(CombinedInvWrapper inv) {
@@ -871,7 +871,8 @@ public class DeliveryBridge {
     }
 
     private static BlockPos findCounterWithPlate(ServerLevel level, EntityMaid maid, BusinessManager manager) {
-        BlockPos maidPos = maid.blockPosition();
+        // 用逻辑坐标（船上=plot）作为区块遍历中心，否则会去扫船体投影所在的区块
+        BlockPos maidPos = SpaceUtil.logicPos(maid);
         BlockPos nearest = null;
         double nearestDist = Double.MAX_VALUE;
 
@@ -879,7 +880,7 @@ public class DeliveryBridge {
         List<BlockPos> countersWithPlates = TaskManager.getInstance().getCachedCountersWithPlates(level);
         if (countersWithPlates != null && !countersWithPlates.isEmpty()) {
             for (BlockPos counterPos : countersWithPlates) {
-                double dist = counterPos.distSqr((Vec3i) maidPos);
+                double dist = SpaceUtil.distSqr(maid, counterPos);
                 if (dist > 256.0) continue; // 16格范围内
                 if (dist < nearestDist) {
                     nearestDist = dist;
@@ -900,7 +901,7 @@ public class DeliveryBridge {
                     BlockEntity be = chunk.getBlockEntity(pos);
                     if (!(be instanceof TakeoutBoxBlockEntity)) continue;
                     BlockPos counterPos = pos.immutable();
-                    double dist = counterPos.distSqr((Vec3i) maidPos);
+                    double dist = SpaceUtil.distSqr(maid, counterPos);
                     if (dist > 256.0) continue;
                     // 只检查操作台正上方一个格子（打包好的餐盘就在这里）
                     BlockPos abovePos = counterPos.above();
@@ -978,7 +979,8 @@ public class DeliveryBridge {
      * 查找操作台上的外卖袋
      */
     private static BlockPos findCounterWithTakeoutBag(ServerLevel level, EntityMaid maid, BusinessManager manager) {
-        BlockPos maidPos = maid.blockPosition();
+        // 用逻辑坐标（船上=plot）作为区块遍历中心，否则会去扫船体投影所在的区块
+        BlockPos maidPos = SpaceUtil.logicPos(maid);
         BlockPos nearest = null;
         double nearestDist = Double.MAX_VALUE;
 
@@ -986,7 +988,7 @@ public class DeliveryBridge {
         List<BlockPos> cachedCounters = TaskManager.getInstance().getCachedCountersWithTakeoutBags(level);
         if (cachedCounters != null && !cachedCounters.isEmpty()) {
             for (BlockPos counterPos : cachedCounters) {
-                double dist = counterPos.distSqr((Vec3i) maidPos);
+                double dist = SpaceUtil.distSqr(maid, counterPos);
                 if (dist > 576.0) continue;
                 if (dist < nearestDist) {
                     nearestDist = dist;
@@ -1009,7 +1011,7 @@ public class DeliveryBridge {
                     if (!(be instanceof TakeoutBoxBlockEntity)) continue;
                     scannedCounters++;
                     BlockPos counterPos = pos.immutable();
-                    double dist = counterPos.distSqr((Vec3i) maidPos);
+                    double dist = SpaceUtil.distSqr(maid, counterPos);
                     if (dist > 576.0) continue;
                     if (hasTakeoutBagInCounter(level, counterPos)) {
                         if (dist < nearestDist) {
@@ -1158,7 +1160,7 @@ public class DeliveryBridge {
                 return false;
             }
         } catch (Exception e) {
-            Diag.error("外卖配送放入速递站错误: {}", e.toString(), e);
+            Diag.warnEvery("deliver.insert_station", 600L, "外卖配送放入速递站错误: {}", e.toString(), e);
             return false;
         }
     }

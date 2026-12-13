@@ -67,38 +67,43 @@ public final class EmptyChairCompat {
     }
 
     private static boolean query(ServerLevel level, BlockPos machine) {
+        if (!probed) {
+            probe();
+        }
+        Method m = cachedMethod;
+        if (m == null) {
+            // OTC 未安装 / 没有该方法：永久跳过，不拦自动接单，也不再重复反射
+            return true;
+        }
         try {
-            Method m = cachedMethod;
-            if (!probed || m == null) {
-                Class<?> cls = Class.forName(OTC_NPC_MANAGER);
-                m = null;
-                for (Method candidate : cls.getDeclaredMethods()) {
-                    if (FIND_EMPTY_CHAIR.equals(candidate.getName())
-                            && Modifier.isStatic(candidate.getModifiers())
-                            && candidate.getParameterCount() == 2) {
-                        m = candidate;
-                        break;
-                    }
-                }
-                if (m == null) {
-                    Diag.warnEvery("fetch.empty_chair.method", CACHE_TICKS,
-                            "OTC 无 findEmptyChair，空椅检查跳过");
-                    probed = true;
-                    return true;
-                }
-                m.setAccessible(true);
-                cachedMethod = m;
-                probed = true;
-            }
             // 只判 null，不转型：Connector(Fabric) 下返回类型可能是 intermediary 名
             return m.invoke(null, level, machine) != null;
-        } catch (ClassNotFoundException | NoClassDefFoundError e) {
-            Diag.debug("OTC 未安装，空椅检查跳过");
-            return true;
         } catch (Throwable t) {
             Diag.warnEvery("fetch.empty_chair.reflect", CACHE_TICKS,
                     "OTC 空椅判定失败，本次不拦: {}", t.toString());
             return true;
+        }
+    }
+
+    /** 一次性探测 OTC 的 findEmptyChair；找不到就记下「没有」，之后不再反射。 */
+    private static void probe() {
+        probed = true;
+        try {
+            Class<?> cls = Class.forName(OTC_NPC_MANAGER);
+            for (Method candidate : cls.getDeclaredMethods()) {
+                if (FIND_EMPTY_CHAIR.equals(candidate.getName())
+                        && Modifier.isStatic(candidate.getModifiers())
+                        && candidate.getParameterCount() == 2) {
+                    candidate.setAccessible(true);
+                    cachedMethod = candidate;
+                    return;
+                }
+            }
+            Diag.info("fetch.empty_chair.method", "OTC 无 findEmptyChair，空椅检查跳过");
+        } catch (ClassNotFoundException | NoClassDefFoundError e) {
+            Diag.info("fetch.empty_chair.absent", "OTC 未安装，空椅检查跳过");
+        } catch (Throwable t) {
+            Diag.warn("fetch.empty_chair.probe", "OTC 空椅方法探测失败，空椅检查跳过: {}", t.toString());
         }
     }
 }

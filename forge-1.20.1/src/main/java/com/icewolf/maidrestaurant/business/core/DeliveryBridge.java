@@ -126,7 +126,7 @@ public class DeliveryBridge {
             boolean isWaiter = task instanceof TaskWaiter;
             return isWaiter;
         } catch (Throwable t) {
-            Diag.error("isWaiterMaid error for maid {}: {}", maid.getName().getString(), t.toString());
+            Diag.warnEvery("deliver.is_waiter", 1200L, "isWaiterMaid error for maid {}: {}", maid.getName().getString(), t.toString());
             return false;
         }
     }
@@ -260,7 +260,7 @@ public class DeliveryBridge {
         try {
             MaidChatBubbleHelper.waiterStartDelivery(maid);
         } catch (Exception e) {
-            Diag.error("waiterStartDelivery 调用失败 maid={} error={}", maid.getName().getString(), e.toString(), e);
+            Diag.warnEvery("deliver.start", 600L, "waiterStartDelivery 调用失败 maid={} error={}", maid.getName().getString(), e.toString(), e);
         }
 
         String taskId = TaskManager.getInstance().createTask(TaskManager.TYPE_DELIVERY, counterPos, machinePos);

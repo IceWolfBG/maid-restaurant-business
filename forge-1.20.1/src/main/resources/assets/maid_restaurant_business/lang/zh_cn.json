@@ -60,9 +60,7 @@
   "message.business.shop.mult_set": "本店定价倍率已设为 ×%1$s",
   "message.business.menu.wrong_dim": "打单机与送餐点不在同一维度",
   "message.business.menu.too_far": "送餐点需在打单机24格以内",
-  "message.business.menu.bad_point": "无法将此处设为送餐点",
-  "message.business.menu.point_set": "送餐点已设定：%1$s, %2$s, %3$s；右键空气开始点菜",
-  "message.business.order.not_enough_money": "金币不足，本次需 %1$s 元",
+  "message.business.menu.bad_point": "无法将此处设为送餐点",  "message.business.order.not_enough_money": "金币不足，本次需 %1$s 元",
   "message.business.order.placed": "下单成功，共消费 %1$s 元，请等待出餐",
   "message.business.order.shop_earned": "店铺收入 %1$s 元（店主待领）",
   "message.business.order.shop_earned_tip": "店铺收入 %1$s 元（含小费 %2$s 元）（店主待领）",
@@ -219,5 +217,5 @@
   "message.business.guide.given": "已收到《经营指南》，右键即可翻开",
   "message.business.guide.need_patchouli": "需要安装 Patchouli（帕秋莉手册）才能翻开这本书",
   "book.maid_restaurant_business.business_guide.name": "经营指南",
-  "book.maid_restaurant_business.business_guide.landing_text": "欢迎使用 女仆餐厅：营业中"
+  "book.maid_restaurant_business.business_guide.landing_text": "欢迎使用《女仆餐厅：营业中》。$(br2)第一次开店，读「开张 → 五步开张」。$(br2)本书只讲本模组，执照与打单机请查阅各自的指南。"
 }

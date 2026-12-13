@@ -6,23 +6,23 @@
   "pages": [
     {
       "type": "patchouli:text",
-      "text": "Payments sit in escrow and settle once.$(br2)Unpacked or opened: all to the shop.$(br2)Timeout before packing: full refund; after packing: half back, half to the shop.",
-      "title": "Escrow"
+      "title": "Escrow",
+      "text": "Payment enters escrow first and settles once per order.$(br2)Opened or unpacked: the shop keeps it all. Unpacked and late: the buyer gets it back.$(br2)Packed but late or undelivered: half back, half to the shop."
     },
     {
       "type": "patchouli:text",
-      "text": "The owner is paid on unpack or open: coins to the inventory.$(br2)Offline, the sum waits per machine; right-click to collect later.$(br2)Anyone else only opens the machine's screen.",
-      "title": "Payout"
+      "title": "Payout",
+      "text": "With the owner online, money goes to their inventory the moment the buyer opens or unpacks.$(br2)Otherwise it accrues on the machine; right-click it to collect.$(br2)Non-owners only open the machine screen."
     },
     {
       "type": "patchouli:text",
-      "text": "Favour 1, 2 or 3 rolls 15%, 20%, 30% for a bonus on delivery.$(br2)Tip = payment x favour x 0.1, at most 300%.$(br2)It goes to the maid's owner, apart from the order.",
-      "title": "Favour tips"
+      "title": "Favour tip",
+      "text": "On delivery, a maid at favour 1, 2 or 3 adds a tip with 15%, 20%, 30% chance.$(br2)Tip = pay × favour level × 0.1, up to 300% of the pay.$(br2)It goes to the maid's owner, apart from the order."
     },
     {
       "type": "patchouli:text",
-      "text": "Commission applies to takeout only: 40% down to 20% at level 5.$(br2)Restaurant Menu orders never enter the station; the shop keeps it all.",
-      "title": "Commission"
+      "title": "Commission",
+      "text": "Commission applies to takeout only: 40% base, 20% at level 5.$(br2)Orders placed through the Restaurant Menu skip the station and pay the shop in full."
     }
   ]
 }

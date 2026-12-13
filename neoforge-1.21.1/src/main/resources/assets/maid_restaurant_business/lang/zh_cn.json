@@ -56,9 +56,7 @@
   "message.business.menu.need_bind": "请先右键打单机读取菜单",
   "message.business.menu.wrong_dim": "打单机与送餐点不在同一维度",
   "message.business.menu.too_far": "送餐点需在打单机24格以内",
-  "message.business.menu.bad_point": "无法将此处设为送餐点",
-  "message.business.menu.point_set": "送餐点已设定：%1$s, %2$s, %3$s；右键空气开始点菜",
-  "message.business.order.not_enough_money": "金币不足，本次需 %1$s 元",
+  "message.business.menu.bad_point": "无法将此处设为送餐点",  "message.business.order.not_enough_money": "金币不足，本次需 %1$s 元",
   "message.business.order.placed": "下单成功，共消费 %1$s 元，请等待出餐",
   "message.business.order.shop_earned": "店铺收入 %1$s 元（店主待领）",
   "message.business.order.shop_earned_tip": "店铺收入 %1$s 元（含小费 %2$s 元）（店主待领）",
@@ -209,6 +207,7 @@
   "chat.business.prefix": "[女仆餐厅：营业中] ",
   "chat.business.automation_started": "自动化已启动，场馆等级 %1$s。%2$s",
   "chat.business.automation_stopped": "自动化已停止（未绑定排班表或排班表未启用自动化）",
+  "chat.business.ship_needs_compat": "这艘船上的打单机暂时无法自动化：缺少 OTC 的 Sable 兼容组件（ordertocook-compat 或 otcsablecompat）。装上后重启游戏即可。",
   "chat.business.unlocked": "已解锁:",
   "chat.business.all_features": "全部功能已开启",
   "chat.business.feature.delivery": "送餐",
@@ -220,5 +219,5 @@
   "message.business.guide.given": "已收到《经营指南》，右键即可翻开",
   "message.business.guide.need_patchouli": "需要安装 Patchouli（帕秋莉手册）才能翻开这本书",
   "book.maid_restaurant_business.business_guide.name": "经营指南",
-  "book.maid_restaurant_business.business_guide.landing_text": "欢迎使用 女仆餐厅：营业中"
+  "book.maid_restaurant_business.business_guide.landing_text": "欢迎使用《女仆餐厅：营业中》。$(br2)第一次开店，读「开张 → 五步开张」。$(br2)本书只讲本模组，执照与打单机请查阅各自的指南。"
 }

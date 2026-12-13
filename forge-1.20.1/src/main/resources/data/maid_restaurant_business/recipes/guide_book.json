@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "B",
+    "S"
+  ],
+  "key": {
+    "B": {
+      "item": "minecraft:book"
+    },
+    "S": {
+      "item": "maid_restaurant_business:schedule_board"
+    }
+  },
+  "result": {
+    "item": "maid_restaurant_business:guide_book",
+    "count": 1
+  }
+}

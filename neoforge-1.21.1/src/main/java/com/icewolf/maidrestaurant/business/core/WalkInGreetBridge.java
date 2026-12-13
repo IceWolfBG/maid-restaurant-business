@@ -194,7 +194,8 @@ public class WalkInGreetBridge {
         GreetCandidate best = null;
         double bestDist = Double.MAX_VALUE;
 
-        BlockPos maidPos = maid.blockPosition();
+        // 打单机在船上时是 plot 坐标，女仆位置必须换算成同一空间的逻辑坐标再比范围
+        BlockPos maidPos = SpaceUtil.logicPos(maid);
         for (BlockPos machine : ActivationCache.getActivatedMachines(level)) {
             // 按打单机隔离：女仆必须在该打单机工作范围内才分配，店外（如出生点）的侍者跳过
             if (Math.abs(maidPos.getX() - machine.getX()) > RANGE_H) continue;
@@ -277,7 +278,7 @@ public class WalkInGreetBridge {
         MaidUtils.setOccupied(maid, true);
         MaidUtils.startTask(maid, best.machine, "greet", manager.getTickCounter());
 
-        String taskId = TaskManager.getInstance().createTask(TaskManager.TYPE_GREET, best.npc.blockPosition(), best.machine);
+        String taskId = TaskManager.getInstance().createTask(TaskManager.TYPE_GREET, SpaceUtil.logicPos(best.npc), best.machine);
         if (taskId == null) {
             // 失败退避/无任务：完整回滚接待状态（含顾客身上的认领标记），不启动行走与气泡，避免失败紧循环。
             // 只清一半会让这位女仆永久带着 TAG_NPC 被当成“在途接待”，顾客那边也被永久跳过。
@@ -295,7 +296,7 @@ public class WalkInGreetBridge {
         // 名额预留：成功派发，本tick该机器占用名额 +1
         assignedByMachine.merge(best.machine.asLong(), 1, Integer::sum);
 
-        BlockPos greetPos = greetStandPos(level, best.npc.blockPosition());
+        BlockPos greetPos = greetStandPos(level, SpaceUtil.logicPos(best.npc));
         maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(greetPos, MOVEMENT_SPEED, 1));
 
         // 新接待开始：清除同类去重后打个招呼（受全局 10 秒冷却约束）
@@ -334,8 +335,8 @@ public class WalkInGreetBridge {
                 finishGreet(level, maid, false);
                 return;
             }
-            BlockPos standPos = greetStandPos(level, npc.blockPosition());
-            double dist = maid.distanceToSqr(standPos.getX() + 0.5, standPos.getY(), standPos.getZ() + 0.5);
+            BlockPos standPos = greetStandPos(level, SpaceUtil.logicPos(npc));
+            double dist = SpaceUtil.distSqr(maid, standPos);
             if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST * 2.25) {
                 boolean greeted = doGreet(level, maid, npc, machine, data);
                 if (!greeted) {
@@ -370,7 +371,7 @@ public class WalkInGreetBridge {
             return;
         }
 
-        double dist = maid.distanceToSqr(counterPos.getX() + 0.5, counterPos.getY(), counterPos.getZ() + 0.5);
+        double dist = SpaceUtil.distSqr(maid, counterPos);
         if (dist > CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
             maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(counterPos, MOVEMENT_SPEED, 1));
             return;
@@ -581,7 +582,7 @@ public class WalkInGreetBridge {
         BlockPos free = OrderBridge.findNearestFreeCounter(
                 level, machine, OrderBridge.scanCountersAround(level, machine), manager);
         if (free != null) {
-            double d = maid.distanceToSqr(free.getX() + 0.5, free.getY(), free.getZ() + 0.5);
+            double d = SpaceUtil.distSqr(maid, free);
             if (d <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
                 if (OrderBridge.putOrderIntoSlot0(level, free, order)) {
                     data.putLong(TAG_COUNTER, free.asLong());
@@ -699,9 +700,7 @@ public class WalkInGreetBridge {
     private static List<LivingEntity> findWalkInNpcs(ServerLevel level, BlockPos machine) {
         List<LivingEntity> result = new ArrayList<>();
         long machineKey = machine.asLong();
-        AABB aabb = new AABB(
-                machine.getX() - RANGE_H, machine.getY() - RANGE_V, machine.getZ() - RANGE_H,
-                machine.getX() + RANGE_H, machine.getY() + RANGE_V, machine.getZ() + RANGE_H);
+        AABB aabb = SpaceUtil.worldBox(level, machine, RANGE_H, RANGE_V);
         for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, aabb)) {
             var tags = e.getTags();
             if (!tags.contains(OrderNpcManager.TAG_WALKIN)) {

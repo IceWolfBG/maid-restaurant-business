@@ -1,23 +1,23 @@
 {
-  "name": "Maids Not Working",
+  "name": "Maids Won't Work",
   "icon": "minecraft:redstone_torch",
   "category": "maid_restaurant_business:troubleshooting",
-  "sortnum": 0,
+  "sortnum": 1,
   "pages": [
     {
       "type": "patchouli:text",
-      "text": "Check in order:$(br)1　machine named?$(br)2　license name matches?$(br)3　job correct?$(br)4　board bound, master switch on?$(br)5　toggle on, level high enough?",
-      "title": "Check in order"
+      "title": "Check in order",
+      "text": "1　Is the machine named?$(br)2　Does the license use the same name?$(br)3　Is the maid's job right?$(br)4　Is the board bound and switched on?$(br)5　Is the feature on and the level high enough?$(br2)All six: $(l:maid_restaurant_business:troubleshooting/checklist)$(#6B4423)$(n)Opening Checklist$()$()."
     },
     {
       "type": "patchouli:text",
-      "text": "Still nothing:$(br)maid farther than 24 blocks$(br)no appliance or ingredient in the zones$(br)dine-in only, so takeout is not handled$(br)menu inert until the machine is bound and the point set",
-      "title": "Other causes"
+      "title": "Other causes",
+      "text": "Still nothing:$(br)$(l)distance$()　maid over 24 blocks from the machine$(br)$(l)zone$()　no cookware or ingredients in the zone$(br)$(l)dine-in$()　takeout tickets are ignored when only dine-in is on$(br)$(l)menu$()　bind the machine before setting a serving point"
     },
     {
       "type": "patchouli:text",
-      "text": "$(li)/mrb$(li)/mrb cookinfo$(li)/mrb diag$(br2)Settings, missing items and scheduling, in that order.$(br)Failures are silent by default; enable the debug switch in performance.toml.",
-      "title": "Diagnostics"
+      "title": "Diagnostics",
+      "text": "$(l)/mrb$()　current settings$(br)$(l)/mrb cookinfo$()　missing materials$(br)$(l)/mrb diag$()　dispatch state$(br2)Failure details need the debug switch in performance.toml."
     }
   ]
 }

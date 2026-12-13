@@ -7,23 +7,32 @@
     {
       "type": "patchouli:spotlight",
       "item": "maid_restaurant_business:schedule_board",
-      "text": "The board turns automation on, and one machine takes one board only.$(br2)Place it within 16 blocks of the machine and interact to bind the nearest one.",
-      "title": "Binding"
+      "title": "Binding",
+      "text": "The board turns automation on; one machine takes one board.$(br2)Place it within 16 blocks of the machine and interact to bind the nearest one."
     },
     {
       "type": "patchouli:text",
-      "text": "Master switch stops the shop.$(br2)Business hours follow the machine: Always, Closed, or Day and Night.$(br2)Bell is the closing chime, switchable; wash threshold runs 1 to 10 plates.",
-      "title": "Master controls"
+      "title": "Master controls",
+      "text": "The master switch stops the whole shop.$(br2)Business hours follow the machine: always, closed, or day and night, switching at sunrise and sunset.$(br2)The bell is a closing chime and can be turned off."
     },
     {
       "type": "patchouli:text",
-      "text": "Toggles unlock by level; below the level a button is disabled.$(br2)What each level opens: $(l:maid_restaurant_business:automation/levels)Unlock Levels$().",
-      "title": "Toggles by level"
+      "title": "Wash threshold",
+      "text": "Dirty plates are washed once they reach the set count, 1 to 10.$(br2)A low value washes often; a high value washes more at once but plates stay on the shelf."
     },
     {
       "type": "patchouli:text",
-      "text": "A Cooking Guide makes maids follow the book, ignoring the depth limit.$(br2)Without one the mod expands recipes, up to 6 levels.$(br)Tools (spatula, knife, sieve) need one each.",
-      "title": "Recipe source"
+      "title": "Toggles and levels",
+      "text": "Features unlock by level; below the level a button is disabled.$(br2)What each level opens: $(l:maid_restaurant_business:automation/levels)$(#6B4423)$(n)Unlock Levels$()$()."
+    },
+    {
+      "type": "patchouli:text",
+      "title": "Recipe source",
+      "text": "With a Cooking Guide in the recipe slot maids follow the book, ignoring the depth limit.$(br2)Without one the mod expands recipes, up to 6 levels."
+    },
+    {
+      "type": "patchouli:crafting",
+      "recipe": "maid_restaurant_business:schedule_board"
     }
   ]
 }

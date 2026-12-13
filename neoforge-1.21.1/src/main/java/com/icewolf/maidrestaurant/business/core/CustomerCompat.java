@@ -188,7 +188,7 @@ public class CustomerCompat {
     private static String describeNearbyNpcs(Level level, BlockPos center, double range) {
         try {
             List<LivingEntity> npcs = level.getEntitiesOfClass(LivingEntity.class,
-                    new AABB(center).inflate(range), c -> c.isAlive() && isOtcCustomer(c));
+                    SpaceUtil.worldBox(level, center, range), c -> c.isAlive() && isOtcCustomer(c));
             if (npcs.isEmpty()) return "无";
             StringBuilder sb = new StringBuilder();
             int shown = 0;
@@ -226,7 +226,7 @@ public class CustomerCompat {
      */
     public static LivingEntity findCustomerByOrderId(Level level, BlockPos center, String orderId, double range) {
         if (level == null || center == null || orderId == null || orderId.isEmpty()) return null;
-        AABB area = new AABB(center).inflate(range);
+        AABB area = SpaceUtil.worldBox(level, center, range);
 
         List<LivingEntity> customers = level.getEntitiesOfClass(LivingEntity.class, area,
             c -> c.isAlive() && hasOrderTag(c, orderId));
@@ -260,7 +260,7 @@ public class CustomerCompat {
      */
     public static LivingEntity findCustomerById(Level level, BlockPos center, String customerId, double range) {
         if (level == null || center == null) return null;
-        AABB area = new AABB(center).inflate(range);
+        AABB area = SpaceUtil.worldBox(level, center, range);
         // 候选集不做任何标签/姿态过滤：UUID 是唯一身份，按它找绝不会认错人。
         List<LivingEntity> all = level.getEntitiesOfClass(LivingEntity.class, area, LivingEntity::isAlive);
         if (customerId != null && !customerId.isEmpty()) {

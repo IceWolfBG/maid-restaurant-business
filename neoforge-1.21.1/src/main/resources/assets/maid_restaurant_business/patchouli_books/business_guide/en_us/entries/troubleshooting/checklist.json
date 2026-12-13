@@ -1,0 +1,23 @@
+{
+  "name": "Opening Checklist",
+  "icon": "minecraft:writable_book",
+  "category": "maid_restaurant_business:troubleshooting",
+  "sortnum": 0,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "title": "Machine and license",
+      "text": "1　Machine named, license uses the same name$(br)2　Maid has the right job, license in her bauble slot$(br)3　License has a zone with cookware and ingredients"
+    },
+    {
+      "type": "patchouli:text",
+      "title": "Devices and switches",
+      "text": "4　Board bound, master switch on$(br)5　Feature switch on, level high enough$(br)6　Countertop has a free slot, fridge not full"
+    },
+    {
+      "type": "patchouli:text",
+      "title": "Diagnostics",
+      "text": "$(l)/mrb$()　current settings$(br)$(l)/mrb cookinfo$()　missing materials$(br)$(l)/mrb diag$()　dispatch state$(br2)Failure details need the debug switch in performance.toml.$(br2)Symptoms: $(l:maid_restaurant_business:troubleshooting/not_working)$(#6B4423)$(n)Maids Won't Work$()$()."
+    }
+  ]
+}

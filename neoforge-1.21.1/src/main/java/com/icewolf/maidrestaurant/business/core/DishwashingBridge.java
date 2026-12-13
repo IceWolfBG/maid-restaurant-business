@@ -120,7 +120,7 @@ public class DishwashingBridge {
             }
         }
         catch (Throwable t) {
-            Diag.error("Dishwashing: isDirtyStage check failed", t);
+            Diag.warnEvery("dish.dirty_stage", 1200L, "Dishwashing: isDirtyStage check failed", t);
         }
         return false;
     }
@@ -436,21 +436,19 @@ public class DishwashingBridge {
     }
 
     private static BlockPos scanNearestDirtyPlate(ServerLevel level, EntityMaid maid) {
-        double mx = MaidUtils.getX((Entity)maid);
-        double my = MaidUtils.getY((Entity)maid);
-        double mz = MaidUtils.getZ((Entity)maid);
-        BlockPos center = BlockPos.containing((double)mx, (double)my, (double)mz);
+        // 船上的脏盘是 plot 坐标：以女仆的逻辑坐标为中心扫，距离也换算到同一空间
+        BlockPos center = SpaceUtil.logicPos(maid);
         BlockPos nearest = null;
         double minDist = Double.MAX_VALUE;
-        for (BlockPos pos : BlockPos.betweenClosed((BlockPos)center.offset(-12, -4, -12), (BlockPos)center.offset(12, 4, 12))) {
-            double dz;
-            double dy;
-            double dx;
-            double d;
+        for (BlockPos pos : BlockPos.betweenClosed(center.offset(-12, -4, -12), center.offset(12, 4, 12))) {
             BlockState state = level.getBlockState(pos);
-            if (!state.getBlock().getClass().getName().contains("FoodPlateBlock") || !DishwashingBridge.isDirtyStage(state) || !((d = (dx = (double)pos.getX() + 0.5 - mx) * dx + (dy = (double)pos.getY() + 0.5 - my) * dy + (dz = (double)pos.getZ() + 0.5 - mz) * dz) < minDist)) continue;
-            minDist = d;
-            nearest = pos.immutable();
+            if (!state.getBlock().getClass().getName().contains("FoodPlateBlock")
+                    || !DishwashingBridge.isDirtyStage(state)) continue;
+            double d = SpaceUtil.distSqr(maid, pos);
+            if (d < minDist) {
+                minDist = d;
+                nearest = pos.immutable();
+            }
         }
         return nearest;
     }
@@ -603,7 +601,7 @@ public class DishwashingBridge {
             }
         }
         catch (Throwable t) {
-            Diag.error("Error collecting dirty plate via use", t);
+            Diag.warnEvery("dish.collect_use", 600L, "Error collecting dirty plate via use", t);
         }
         // 备用方案：直接移除方块（不产生掉落物），然后给女仆一个脏盘子
         level.removeBlock(pos, false);
@@ -659,7 +657,7 @@ public class DishwashingBridge {
             return true;
         }
         catch (Throwable t) {
-            Diag.error("Error inserting dirty plates", t);
+            Diag.warnEvery("dish.insert", 600L, "Error inserting dirty plates", t);
             return false;
         }
     }
@@ -702,7 +700,7 @@ public class DishwashingBridge {
             }
         }
         catch (Throwable t) {
-            Diag.error("Error taking clean plates", t);
+            Diag.warnEvery("dish.take", 600L, "Error taking clean plates", t);
         }
     }
 
@@ -786,7 +784,7 @@ public class DishwashingBridge {
             List<EntityMaid> nearbyMaids = new ArrayList<>();
             for (ServerLevel lvl : level.getServer().getAllLevels()) {
                 nearbyMaids.addAll(lvl.getEntitiesOfClass(EntityMaid.class, 
-                    new AABB(machinePos).inflate(scanRange)));
+                    SpaceUtil.worldBox(lvl, machinePos, scanRange)));
             }
             
             for (EntityMaid maid : nearbyMaids) {
@@ -811,7 +809,7 @@ public class DishwashingBridge {
                     BlockPos nearestDw = null;
                     double minDist = Double.MAX_VALUE;
                     for (BlockPos dwPos : dishwashers) {
-                        double dist = dwPos.distSqr(maid.blockPosition());
+                        double dist = SpaceUtil.distSqr(maid, dwPos);
                         if (dist < minDist) {
                             minDist = dist;
                             nearestDw = dwPos;
@@ -954,7 +952,7 @@ public class DishwashingBridge {
             useMethod.setAccessible(true);
             return (InteractionResult) useMethod.invoke(state.getBlock(), state, level, pos, player, hit);
         } catch (Exception e) {
-            Diag.error("反射调用useWithoutItem失败", e);
+            Diag.warnEvery("dish.use_item", 600L, "反射调用useWithoutItem失败", e);
             return InteractionResult.FAIL;
         }
     }

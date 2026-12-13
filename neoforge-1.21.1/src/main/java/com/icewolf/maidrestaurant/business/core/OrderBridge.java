@@ -466,6 +466,12 @@ public class OrderBridge {
      * 反而补发一条方向相反的提示。
      */
     public static void broadcastActivation(ServerLevel level, BlockPos pos, boolean activated) {
+        if (activated && SpaceUtil.shipUnsupported(level, pos)) {
+            // 船上但没有 OTC 的 Sable 兼容：OTC 自己都算不出这艘船的世界坐标，
+            // 这时说「自动化已启动」是假话。改成一次性说明，避免玩家对着不动的女仆排查。
+            notifyShipUnsupported(level);
+            return;
+        }
         MutableComponent msg;
         if (activated) {
             int rl = ProgressionManager.getRestaurantLevel(level, pos);
@@ -481,8 +487,23 @@ public class OrderBridge {
                             .withStyle(ChatFormatting.GRAY));
             level.playSound(null, pos, SoundEvents.VILLAGER_NO, SoundSource.BLOCKS, 0.3f, 0.8f);
         }
-        for (ServerPlayer player : level.getPlayers(p -> p.distanceToSqr(
-                (double) pos.getX() + 0.5, (double) pos.getY() + 0.5, (double) pos.getZ() + 0.5) <= 64.0)) {
+        for (ServerPlayer player : level.getPlayers(p -> SpaceUtil.distSqr(p, pos) <= 64.0)) {
+            player.displayClientMessage(msg, false);
+        }
+    }
+
+    /** 船上缺少 OTC Sable 兼容时，每个维度只提示一次。 */
+    private static final Set<String> shipWarnedDimensions = new HashSet<String>();
+
+    private static void notifyShipUnsupported(ServerLevel level) {
+        String dim = level.dimension().location().toString();
+        if (!shipWarnedDimensions.add(dim)) {
+            return;
+        }
+        MutableComponent msg = Component.translatable("chat.business.prefix").withStyle(ChatFormatting.GOLD)
+                .append(Component.translatable("chat.business.ship_needs_compat")
+                        .withStyle(ChatFormatting.YELLOW));
+        for (ServerPlayer player : level.players()) {
             player.displayClientMessage(msg, false);
         }
     }
@@ -684,7 +705,7 @@ public class OrderBridge {
             Method spawnMethod = npcManagerClass.getMethod("spawn", ServerLevel.class, Player.class, BlockPos.class, String.class, String.class, Long.TYPE, Long.TYPE, CompoundTag.class);
             spawnMethod.invoke(null, level, fakePlayer, machinePos, orderId, customerName, expiryTick, expirySys, nbt);
         } catch (Throwable t) {
-            Diag.error("自动接单生成顾客失败: {}", t.getMessage(), t);
+            Diag.warnEvery("autoaccept.spawn_customer", 600L, "自动接单生成顾客失败: {}", t.getMessage(), t);
         }
     }
 

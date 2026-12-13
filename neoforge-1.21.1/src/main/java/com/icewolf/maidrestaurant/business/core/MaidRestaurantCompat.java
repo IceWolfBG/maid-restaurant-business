@@ -89,11 +89,75 @@ public final class MaidRestaurantCompat {
 
     private static void releaseAll(RequestBus<?> bus, EntityMaid maid) {
         for (UUID key : poolKeys(bus)) {
+            // 0.5.5 及以前（含 1.20.1 的 0.5.6）有 release(UUID, EntityMaid)；
+            // 1.21.1 的 0.5.6 把它删了，改为靠 cleanup 的 isOwnerValid 回收。这里两种都兜：
+            // 有 release 就直接放，没有再手动把池里属于自己的认领人置空（等价语义、立即生效）。
             try {
-                bus.release(key, maid);
+                Method release = method(RequestBus.class, "release", UUID.class, EntityMaid.class);
+                if (release != null && Boolean.TRUE.equals(release.invoke(bus, key, maid))) {
+                    continue;
+                }
+            } catch (Throwable ignored) {
+            }
+            clearClaim(bus, key, maid);
+        }
+    }
+
+    /** 把 {@code bus[restaurant]} 池里认领人等于该女仆的条目置空（0.5.6 没有 release 时的等价实现）。 */
+    private static void clearClaim(RequestBus<?> bus, UUID restaurant, EntityMaid maid) {
+        try {
+            Method poolMethod = method(RequestBus.class, "pool", UUID.class);
+            Object pool = poolMethod == null ? null : poolMethod.invoke(bus, restaurant);
+            if (pool == null) {
+                return;
+            }
+            Method entries = method(pool.getClass(), "getEntries");
+            Object list = entries == null ? null : entries.invoke(pool);
+            if (!(list instanceof List<?> rows)) {
+                return;
+            }
+            UUID id = maid.getUUID();
+            boolean changed = false;
+            for (Object row : rows) {
+                if (row == null) {
+                    continue;
+                }
+                Field owner = ownerField(row.getClass());
+                if (owner == null) {
+                    continue;
+                }
+                if (id.equals(owner.get(row))) {
+                    owner.set(row, null);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                bus.setDirty();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** {@code RequestPool.Entry.owner} 是私有字段，跨版本字段名可能变，按「UUID 类型的实例字段」找一次。 */
+    private static final Map<Class<?>, Field> OWNER_FIELDS = new HashMap<Class<?>, Field>();
+
+    private static Field ownerField(Class<?> type) {
+        if (OWNER_FIELDS.containsKey(type)) {
+            return OWNER_FIELDS.get(type);
+        }
+        Field found = null;
+        for (Field field : type.getDeclaredFields()) {
+            if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+            if (field.getType() != UUID.class) continue;
+            try {
+                field.setAccessible(true);
+                found = field;
+                break;
             } catch (Throwable ignored) {
             }
         }
+        OWNER_FIELDS.put(type, found);
+        return found;
     }
 
     private static boolean hasClaimed(RequestBus<?> bus, EntityMaid maid) {
@@ -472,6 +536,84 @@ public final class MaidRestaurantCompat {
         }
     }
 
+    // -------- 区域空间（0.5.6 的 zoneSpace：船上的区域是 PLOT 坐标） --------
+
+    private static boolean spaceResolved;
+    private static Method spaceWrite;
+    private static Method spaceRead;
+    private static Method withSpaceMethod;
+    private static Class<?> zoneSpaceClass;
+
+    private static void resolveSpaceMethods() {
+        if (spaceResolved) {
+            return;
+        }
+        spaceResolved = true;
+        try {
+            spaceWrite = AbstractZone.class.getDeclaredMethod("writeSpace", net.minecraft.nbt.CompoundTag.class);
+            spaceWrite.setAccessible(true);
+        } catch (Throwable ignored) {
+            spaceWrite = null;
+        }
+        try {
+            spaceRead = AbstractZone.class.getDeclaredMethod("readSpace", net.minecraft.nbt.CompoundTag.class);
+            spaceRead.setAccessible(true);
+        } catch (Throwable ignored) {
+            spaceRead = null;
+        }
+        zoneSpaceClass = classOrNull("com.mastermarisa.maid_restaurant.data.zone.ZoneSpace");
+        if (zoneSpaceClass != null) {
+            try {
+                withSpaceMethod = AbstractZone.class.getMethod("withSpace", zoneSpaceClass);
+            } catch (Throwable ignored) {
+                withSpaceMethod = null;
+            }
+        }
+    }
+
+    /** 写档时保留 zone 的 space（0.5.6 之前没有这个方法，直接跳过）。 */
+    public static void writeZoneSpace(AbstractZone zone, net.minecraft.nbt.CompoundTag tag) {
+        resolveSpaceMethods();
+        if (spaceWrite == null || zone == null) {
+            return;
+        }
+        try {
+            spaceWrite.invoke(zone, tag);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 读档时恢复 zone 的 space。 */
+    public static void readZoneSpace(AbstractZone zone, net.minecraft.nbt.CompoundTag tag) {
+        resolveSpaceMethods();
+        if (spaceRead == null || zone == null) {
+            return;
+        }
+        try {
+            spaceRead.invoke(zone, tag);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 给区域打上 space 标记（{@code WORLD} / {@code PLOT}）。
+     *
+     * <p>我们自己造的备餐区点集默认是 WORLD；厨师在船上时必须是 PLOT，否则本体按世界坐标去找
+     * 那些 plot 方块，落菜会全部失败。
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void withSpace(AbstractZone zone, String spaceName) {
+        resolveSpaceMethods();
+        if (zone == null || zoneSpaceClass == null || withSpaceMethod == null || spaceName == null) {
+            return;
+        }
+        try {
+            Object value = Enum.valueOf((Class<Enum>) zoneSpaceClass, spaceName);
+            withSpaceMethod.invoke(zone, value);
+        } catch (Throwable ignored) {
+        }
+    }
+
     // ==================== 烹饪请求入队 ====================
 
     /**
@@ -524,7 +666,6 @@ public final class MaidRestaurantCompat {
      * 坐标排序，落在「出单台」之前/之后的冰箱会被先写；所以 0.5.4a 上必须自带一个保持插入序的实现。
      */
     public static final class OrderedPointZone extends AbstractZone {
-
         private static final String TAG_POINTS = "points";
 
         private final List<BlockPos> points = new ArrayList<BlockPos>();
@@ -575,6 +716,8 @@ public final class MaidRestaurantCompat {
                 raw[i] = this.points.get(i).asLong();
             }
             tag.putLongArray(TAG_POINTS, raw);
+            // 0.5.6 起区域自带 space（WORLD / PLOT）：不写的话，船上的备餐区存档再读回来会掉回 WORLD
+            writeZoneSpace(this, tag);
             return tag;
         }
 
@@ -584,6 +727,7 @@ public final class MaidRestaurantCompat {
             for (long value : tag.getLongArray(TAG_POINTS)) {
                 this.points.add(BlockPos.of(value));
             }
+            readZoneSpace(this, tag);
         }
 
         public static OrderedPointZone fromNBT(net.minecraft.nbt.CompoundTag tag) {

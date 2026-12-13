@@ -223,23 +223,22 @@ public class MaidUtils {
             }
         }
         catch (Throwable t) {
-            Diag.error("MaidUtils: getInventory failed", t);
+            Diag.warnEvery("maid.inventory", 1200L, "MaidUtils: getInventory failed", t);
         }
         return null;
     }
 
     public static boolean isNear(EntityMaid maid, BlockPos target, double range) {
-        double dz;
-        double dy;
-        double dx = MaidUtils.getX((Entity)maid) - ((double)target.getX() + 0.5);
-        return dx * dx + (dy = MaidUtils.getY((Entity)maid) - (double)target.getY()) * dy + (dz = MaidUtils.getZ((Entity)maid) - ((double)target.getZ() + 0.5)) * dz < range * range;
+        // 船上目标的坐标是 plot 逻辑坐标，必须先把女仆换算进同一空间再比，否则恒判「太远」
+        return SpaceUtil.distSqr(maid, target) < range * range;
     }
 
     public static boolean moveTo(EntityMaid maid, BlockPos target, double speed) {
         try {
             // 使用 Brain Memory 系统，与女仆餐厅保持一致
             // WalkTarget 的到达距离为 1 格，确保女仆能精确到达目标位置
-            maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(target, (float)speed, 1));
+            // 坐标是逻辑坐标，交给 SpaceUtil 包成 SpaceTracker（船上会自动换算成世界位置）
+            SpaceUtil.setWalkTarget(maid, target, (float) speed, 1);
             return true;
         }
         catch (Throwable t) {
@@ -272,14 +271,14 @@ public class MaidUtils {
                 if (!supported) {
                     continue; // 脚下悬空，避免走过去掉落或寻路不可达
                 }
-                double distSqr = maid.distanceToSqr(side.getX() + 0.5, side.getY(), side.getZ() + 0.5);
+                double distSqr = SpaceUtil.distSqr(maid, side);
                 if (distSqr < bestDistSqr) {
                     bestDistSqr = distSqr;
                     bestSide = side;
                 }
             }
             if (bestSide != null) {
-                maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(bestSide, (float)speed, 1));
+                SpaceUtil.setWalkTarget(maid, bestSide, (float) speed, 1);
                 return true;
             }
             // 四周都不可站（被顾客围住）：不设无效目标，返回 false，调用方下拍再试（等待顾客走开）
@@ -356,7 +355,7 @@ public class MaidUtils {
                 }
             } catch (Throwable t) {}
         } catch (Throwable t) {
-            Diag.error("resetMaidState: failed", t);
+            Diag.warnEvery("maid.reset", 600L, "resetMaidState: failed", t);
         }
         // 9. 清掉各 Bridge 写在 PersistentData 上的流程标记。
         //    不走这一步的女仆在新一轮里会被残留的 BusinessXxxStage 当成「还在流程中」，永远接不到新任务。
@@ -589,7 +588,7 @@ public class MaidUtils {
                 }
             }
         } catch (Throwable t) {
-            Diag.error("检测空闲卡住女仆时异常", t);
+            Diag.warnEvery("maid.stuck_scan", 1200L, "检测空闲卡住女仆时异常", t);
         }
         return resetCount;
     }
@@ -698,23 +697,23 @@ public class MaidUtils {
     }
 
     public static EntityMaid findMaid(ServerLevel level, BlockPos center, int range, String taskUid) {
-        List<EntityMaid> maids = (List)level.getEntitiesOfClass(EntityMaid.class, new AABB(center).inflate((double)range));
+        List<EntityMaid> maids = (List)level.getEntitiesOfClass(EntityMaid.class, SpaceUtil.worldBox(level, center, range));
         EntityMaid nearest = null;
         double minDist = Double.MAX_VALUE;
         for (EntityMaid m : maids) {
-            double dz;
-            double dy;
-            double dx;
-            double dist;
             // 检查TaskManager任务：避免返回有卡住任务的女仆
             if (TaskManager.getInstance().hasMaidTask(m.getUUID())) continue;
             // 半径同源：目标必须在该女仆工作半径内，避免派了任务走不过去被拉回
             if (!MaidUtils.isWithinMaidRange(m, center)) {
                 continue;
             }
-            if (MaidUtils.isMaidBusy(m) || !taskMatches(taskUid, MaidUtils.getTaskUid(m)) || !((dist = (dx = MaidUtils.getX((Entity)m) - ((double)center.getX() + 0.5)) * dx + (dy = MaidUtils.getY((Entity)m) - (double)center.getY()) * dy + (dz = MaidUtils.getZ((Entity)m) - ((double)center.getZ() + 0.5)) * dz) < minDist)) continue;
-            minDist = dist;
-            nearest = m;
+            if (MaidUtils.isMaidBusy(m) || !taskMatches(taskUid, MaidUtils.getTaskUid(m))) continue;
+            // 打单机在船上时 center 是 plot 坐标，必须把女仆换算进同一空间再比距离
+            double dist = SpaceUtil.distSqr(m, center);
+            if (dist < minDist) {
+                minDist = dist;
+                nearest = m;
+            }
         }
         return nearest;
     }
@@ -761,7 +760,7 @@ public class MaidUtils {
         if (machinePos == null) {
             return null;
         }
-        List<EntityMaid> maids = (List<EntityMaid>) level.getEntitiesOfClass(EntityMaid.class, new AABB(center).inflate((double) range));
+        List<EntityMaid> maids = (List<EntityMaid>) level.getEntitiesOfClass(EntityMaid.class, SpaceUtil.worldBox(level, center, range));
         EntityMaid nearest = null;
         double minDist = Double.MAX_VALUE;
         for (EntityMaid m : maids) {
@@ -776,10 +775,7 @@ public class MaidUtils {
             // 一旦把它算成忙碌，所有侍者/厨师候选都会被过滤掉，表现为“整店没人干活”。
             if (MaidUtils.isOccupied(m)) continue;
             if (TaskManager.getInstance().hasMaidTask(m.getUUID())) continue;
-            double dx = MaidUtils.getX((Entity) m) - ((double) center.getX() + 0.5);
-            double dy = MaidUtils.getY((Entity) m) - (double) center.getY();
-            double dz = MaidUtils.getZ((Entity) m) - ((double) center.getZ() + 0.5);
-            double dist = dx * dx + dy * dy + dz * dz;
+            double dist = SpaceUtil.distSqr(m, center);
             if (dist < minDist) {
                 minDist = dist;
                 nearest = m;
@@ -815,10 +811,7 @@ public class MaidUtils {
             if (!taskMatches(TASK_WAITER, getTaskUid(m))) continue;
             // 店名闸门：不同餐厅的女仆不参与本店派单
             if (!RestaurantOwner.canServe(level, m, machinePos)) continue;
-            double dx = getX((Entity) m) - (counterPos.getX() + 0.5);
-            double dy = getY((Entity) m) - counterPos.getY();
-            double dz = getZ((Entity) m) - (counterPos.getZ() + 0.5);
-            double dist = dx * dx + dy * dy + dz * dz;
+            double dist = SpaceUtil.distSqr(m, counterPos);
             boolean counterOk = isWithinMaidRange(m, counterPos);
             boolean endOk = (endPos == null) || isWithinMaidRange(m, endPos);
             // ① 操作台：永远校验（范围 + 半径）

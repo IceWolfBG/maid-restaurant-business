@@ -96,15 +96,21 @@ public final class OtcStorages {
             }
         }
 
+        /**
+         * 0.5.6 起 extract(...,boolean) 换成 beginExtract + Extraction 状态机。
+         * 操作台是同步即时抽取（与本体水果篮 / 桌子一致），这里直接扣物并返回 completed，
+         * 本体的 tick 一次即 DONE；取不到返回 failed()。
+         */
         @Override
-        public List<ItemStack> extract(Level level, BlockPos pos, Ingredient ingredient, int amount, boolean simulate) {
+        public IMaidStorage.Extraction beginExtract(Level level, BlockPos pos, Ingredient ingredient, int amount) {
             List<ItemStack> out = new ArrayList<ItemStack>();
-            if (amount <= 0) return out;
+            if (amount <= 0) return IMaidStorage.Extraction.failed();
             try {
-                if (!(level.getBlockEntity(pos) instanceof TakeoutBoxBlockEntity be)) return out;
+                if (!(level.getBlockEntity(pos) instanceof TakeoutBoxBlockEntity be)) {
+                    return IMaidStorage.Extraction.failed();
+                }
                 NonNullList<ItemStack> items = be.getItems();
                 int remaining = amount;
-                boolean changed = false;
                 for (int i = ORDER_SLOT + 1; i < items.size() && remaining > 0; i++) {
                     ItemStack stack = items.get(i);
                     if (stack.isEmpty() || !ingredient.test(stack)) continue;
@@ -113,19 +119,18 @@ public final class OtcStorages {
                     taken.setCount(take);
                     out.add(taken);
                     remaining -= take;
-                    if (!simulate) {
-                        ItemStack left = stack.copy();
-                        left.setCount(stack.getCount() - take);
-                        items.set(i, left.isEmpty() ? ItemStack.EMPTY : left);
-                        changed = true;
-                    }
+                    ItemStack left = stack.copy();
+                    left.setCount(stack.getCount() - take);
+                    items.set(i, left.isEmpty() ? ItemStack.EMPTY : left);
                 }
-                if (changed) be.setChanged();
+                if (!out.isEmpty()) be.setChanged();
             } catch (Throwable t) {
                 com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER
                         .warn("[OTC存储] 从操作台取物失败 pos={}", pos, t);
             }
-            return out;
+            return out.isEmpty()
+                    ? IMaidStorage.Extraction.failed()
+                    : IMaidStorage.Extraction.completed(out);
         }
 
         @Override
@@ -219,11 +224,11 @@ public final class OtcStorages {
         }
 
         @Override
-        public List<ItemStack> extract(Level level, BlockPos pos, Ingredient ingredient, int amount, boolean simulate) {
+        public IMaidStorage.Extraction beginExtract(Level level, BlockPos pos, Ingredient ingredient, int amount) {
             List<ItemStack> out = new ArrayList<ItemStack>();
-            if (amount <= 0) return out;
+            if (amount <= 0) return IMaidStorage.Extraction.failed();
             IItemHandler[] handlers = CookingBridge.fridgeHandlers(level, pos);
-            if (handlers == null) return out;
+            if (handlers == null) return IMaidStorage.Extraction.failed();
             int remaining = amount;
             for (IItemHandler h : handlers) {
                 if (h == null || remaining <= 0) continue;
@@ -231,13 +236,15 @@ public final class OtcStorages {
                     ItemStack stack = h.getStackInSlot(i);
                     if (stack.isEmpty() || !ingredient.test(stack)) continue;
                     int take = Math.min(stack.getCount(), remaining);
-                    ItemStack extracted = h.extractItem(i, take, simulate);
+                    ItemStack extracted = h.extractItem(i, take, false);
                     if (extracted.isEmpty()) continue;
                     out.add(extracted);
                     remaining -= extracted.getCount();
                 }
             }
-            return out;
+            return out.isEmpty()
+                    ? IMaidStorage.Extraction.failed()
+                    : IMaidStorage.Extraction.completed(out);
         }
 
         @Override

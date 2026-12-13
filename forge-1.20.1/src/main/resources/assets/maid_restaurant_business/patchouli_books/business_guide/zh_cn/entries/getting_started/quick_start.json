@@ -1,5 +1,5 @@
 {
-  "name": "四步开张",
+  "name": "五步开张",
   "icon": "ordertocook:order_machine",
   "category": "maid_restaurant_business:getting_started",
   "sortnum": 1,
@@ -7,29 +7,47 @@
     {
       "type": "patchouli:spotlight",
       "item": "ordertocook:order_machine",
-      "text": "放置打单机后右键打开界面，在「餐厅命名」中登记店名。$(br2)未命名的机器仍会正常出单，但执照无从与之匹配，女仆不会承接该机器的订单。",
-      "title": "一、机器命名"
+      "title": "一、命名打单机",
+      "text": "放置打单机后右键打开界面，在「餐厅命名」中登记店名。$(br2)未命名的机器仍会出单，但执照无从匹配，女仆不会承接该机器的订单。"
+    },
+    {
+      "type": "patchouli:spotlight",
+      "item": "ordertocook:countertop",
+      "title": "二、基础",
+      "text": "操作台必需：成品落在台上，装盘与打包都在这里完成。$(br2)食材放进执照划定的储存区，女仆从这里取料。"
     },
     {
       "type": "patchouli:text",
-      "text": "操作台负责出餐，成品生成后先落于此处。$(br2)冰箱存放成品，出单时操作台会自动从周围冰箱取用。$(br2)洗碗机清洗脏盘，盘子架存放干净盘子。食材放入执照划定的储存区。",
-      "title": "二、搭建经营环境"
+      "title": "二、堂食与外卖",
+      "text": "堂食：需要椅子，顾客入座后才能用餐。$(br)空盘从餐盘架取，用过的脏盘送洗碗机。$(br2)外卖：需要包装架，拿皮革右键包装架补充打包袋，操作台打包时从这里取用。"
+    },
+    {
+      "type": "patchouli:text",
+      "title": "二、船上开店",
+      "text": "船上开店需另装 OTC 的 Sable 兼容（ordertocook-compat 或 otcsablecompat），装好后重启游戏。$(br2)缺少时船上自动化不会启动，聊天栏会提示。"
+    },
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant:chef_license",
+      "title": "三、配发执照",
+      "text": "主厨：职业设为主厨，装备厨师执照，填写店名并划定区域。$(br2)侍者：职业设为侍者，装备侍者执照，填写同一店名。$(br2)店名须与打单机一致，手持执照 Shift + 右键打单机可直接同步。"
     },
     {
       "type": "patchouli:spotlight",
       "item": "maid_restaurant_business:schedule_board",
-      "text": "在打单机 16 格范围内（上下 8 格）放下并交互，自动绑定最近的打单机。$(br2)一台打单机只能绑定一张排班表，细节见 $(l:maid_restaurant_business:devices/schedule_board)排班表$()。",
-      "title": "三、绑定排班表"
+      "title": "四、绑定排班表",
+      "text": "在打单机 16 格内放下并交互，自动绑定最近的打单机。$(br2)一台打单机只能绑一张表，用法见 $(l:maid_restaurant_business:devices/schedule_board)$(#6B4423)$(n)排班表$()$()。"
+    },
+    {
+      "type": "patchouli:spotlight",
+      "item": "maid_restaurant_business:restaurant_menu",
+      "title": "五、开始接单",
+      "text": "手持饭店菜单 Shift + 右键打单机读取菜品。$(br2)右键方块设定送餐点，右键空气进入点单。$(br2)用法见 $(l:maid_restaurant_business:devices/menu)$(#6B4423)$(n)饭店菜单$()$()。"
     },
     {
       "type": "patchouli:text",
-      "text": "主厨：职业设为主厨，装备厨师执照，填写店名并划定区域。$(br2)侍者：职业设为侍者，装备侍者执照，填写同一店名。$(br2)店名须与打单机一致。手持执照 Shift + 右键打单机，可直接同步店名。",
-      "title": "四、配发执照"
-    },
-    {
-      "type": "patchouli:text",
-      "text": "手持饭店菜单 Shift + 右键打单机读取菜品，直接右键只会打开打单机自身的界面。$(br2)右键方块设定送餐点，右键空气进入点单。$(br2)细节见 $(l:maid_restaurant_business:devices/menu)饭店菜单$()。",
-      "title": "五、开始接单"
+      "title": "走完仍不出单",
+      "text": "按 $(l:maid_restaurant_business:troubleshooting/checklist)$(#6B4423)$(n)开张检查清单$()$() 逐项核对。"
     }
   ]
 }

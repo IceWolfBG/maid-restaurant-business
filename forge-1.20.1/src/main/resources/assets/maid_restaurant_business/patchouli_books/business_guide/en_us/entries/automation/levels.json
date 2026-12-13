@@ -6,13 +6,13 @@
   "pages": [
     {
       "type": "patchouli:text",
-      "text": "The level lives on the machine.$(br2)$(li)0　Delivery, Plating$(li)1　Cooking$(li)2　Collect, Washing$(li)3　Auto-accept$(li)4　Pre-cooking$(br2)Each toggle is described under $(l:maid_restaurant_business:devices/schedule_board)Schedule Board$().",
-      "title": "Levels"
+      "title": "Levels and features",
+      "text": "The level lives on the machine.$(br2)$(l)0$()　delivery, plating$(br)$(l)1$()　cooking$(br)$(l)2$()　bussing, washing$(br)$(l)3$()　auto-accept$(br)$(l)4$()　pre-cooking$(br2)Switches are described in $(l:maid_restaurant_business:devices/schedule_board)$(#6B4423)$(n)Schedule Board$()$()."
     },
     {
       "type": "patchouli:text",
-      "text": "To skip levels, an operator may run:$(br2)/mrb set levelBasedProgression false$(br2)Every toggle opens at once; the value is also written back.",
-      "title": "Skipping levels"
+      "title": "Skip unlocking",
+      "text": "Admins can skip the ladder:$(br2)$(l)/mrb set levelBasedProgression false$()$(br2)Every feature unlocks at once and the setting is written back to the file."
     }
   ]
 }

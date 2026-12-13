@@ -835,7 +835,7 @@ public final class KitchenStock {
             maids = TaskManager.getInstance().getCachedMaids(level);
         } catch (Throwable t) {
             maids = level.getEntitiesOfClass(EntityMaid.class,
-                    new net.minecraft.world.phys.AABB(machinePos).inflate(64.0));
+                    SpaceUtil.worldBox(level, machinePos, 64.0));
         }
         List<EntityMaid> out = new ArrayList<EntityMaid>();
         if (maids == null) {

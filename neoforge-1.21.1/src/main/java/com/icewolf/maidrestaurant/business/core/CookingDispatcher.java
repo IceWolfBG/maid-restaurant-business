@@ -1718,7 +1718,8 @@ public final class CookingDispatcher {
             if (entity == null) {
                 return Double.MAX_VALUE;
             }
-            return entity.distanceToSqr(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+            // 目标可能是船上的 plot 坐标，必须把实体换算到目标所在空间再比
+            return SpaceUtil.distSqr(entity, pos);
         }
 
         /**
@@ -2483,7 +2484,7 @@ public final class CookingDispatcher {
         sb.append("附近女仆（判定口径=执照店名 vs 打单机店名）：\n");
         int shown = 0;
         for (EntityMaid maid : level.getEntitiesOfClass(EntityMaid.class,
-                new net.minecraft.world.phys.AABB(machine).inflate(16.0))) {
+                SpaceUtil.worldBox(level, machine, 16.0))) {
             if (shown++ >= 20) {
                 sb.append("  …\n");
                 break;

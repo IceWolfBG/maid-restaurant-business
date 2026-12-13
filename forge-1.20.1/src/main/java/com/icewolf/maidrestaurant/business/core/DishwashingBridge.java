@@ -110,7 +110,7 @@ public class DishwashingBridge {
             }
         }
         catch (Throwable t) {
-            Diag.error("Dishwashing: isDirtyStage check failed", t);
+            Diag.warnEvery("dish.dirty_stage", 1200L, "Dishwashing: isDirtyStage check failed", t);
         }
         return false;
     }
@@ -589,7 +589,7 @@ public class DishwashingBridge {
             }
         }
         catch (Throwable t) {
-            Diag.error("Error collecting dirty plate via use", t);
+            Diag.warnEvery("dish.collect_use", 600L, "Error collecting dirty plate via use", t);
         }
         // 备用方案：直接移除方块（不产生掉落物），然后给女仆一个脏盘子
         level.removeBlock(pos, false);
@@ -642,7 +642,7 @@ public class DishwashingBridge {
             return true;
         }
         catch (Throwable t) {
-            Diag.error("Error inserting dirty plates", t);
+            Diag.warnEvery("dish.insert", 600L, "Error inserting dirty plates", t);
             return false;
         }
     }
@@ -685,7 +685,7 @@ public class DishwashingBridge {
             }
         }
         catch (Throwable t) {
-            Diag.error("Error taking clean plates", t);
+            Diag.warnEvery("dish.take", 600L, "Error taking clean plates", t);
         }
     }
 

@@ -412,7 +412,15 @@ public class RestockBridge {
         if (storage == null || maidInv == null || want <= 0) return 0;
         java.util.List<ItemStack> extracted;
         try {
-            extracted = storage.extract(level, pos, leather, want, false);
+            // 0.5.6 的抽取是 beginExtract → tick → result 状态机；OTC 与本体容器都是即时抽取，
+            // 第一次 tick 即 DONE。拿不到 DONE 说明这次没取成，必须 cancel 掉别留残留状态。
+            IMaidStorage.Extraction extraction = storage.beginExtract(level, pos, leather, want);
+            if (extraction == null) return 0;
+            if (extraction.tick(level, null) != IMaidStorage.Extraction.Status.DONE) {
+                extraction.cancel(level);
+                return 0;
+            }
+            extracted = extraction.result();
         } catch (Throwable t) {
             Diag.warn("restock.extract_leather_fail", "[补货] 从存储抽取皮革失败 pos={}", pos, t);
             return 0;

@@ -327,7 +327,7 @@ public class TaskManager {
             if (task.status != TaskStatus.PENDING) continue;
 
             // 优先分配距离女仆最近的任务
-            double dist = task.targetPos.distSqr(maidEntity.blockPosition());
+            double dist = SpaceUtil.distSqr(maidEntity, task.targetPos);
             if (dist < bestDist) {
                 bestDist = dist;
                 bestTask = task;
@@ -694,10 +694,7 @@ public class TaskManager {
             } else {
                 for (BlockPos machinePos : activatedMachines) {
                     if (machinePos == null) continue;
-                    AABB aabb = new AABB(
-                        machinePos.getX() - range, machinePos.getY() - yRange, machinePos.getZ() - range,
-                        machinePos.getX() + range, machinePos.getY() + yRange, machinePos.getZ() + range
-                    );
+                    AABB aabb = SpaceUtil.worldBox(level, machinePos, range, yRange);
                     List<com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid> maids = 
                         level.getEntitiesOfClass(com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid.class, aabb);
                     for (com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid maid : maids) {
@@ -723,7 +720,7 @@ public class TaskManager {
         int rangeSqr = range * range;
         for (com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid maid : allMaids) {
             if (maid == null || !maid.isAlive()) continue;
-            if (maid.blockPosition().distSqr(machinePos) <= rangeSqr) {
+            if (SpaceUtil.distSqr(maid, machinePos) <= rangeSqr) {
                 result.add(maid);
             }
         }
@@ -997,8 +994,7 @@ public class TaskManager {
      */
     public BlockPos getNearestCachedDirtyPlate(ServerLevel level, com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid maid) {
         scanMachineArea(level); // 内部自带10tick门控，到点才扫
-        BlockPos center = maid.blockPosition();
-        double mx = maid.getX(), my = maid.getY(), mz = maid.getZ();
+        BlockPos center = SpaceUtil.logicPos(maid);
         BlockPos nearest = null;
         double minDist = Double.MAX_VALUE;
         for (List<BlockPos> list : cache(level).dirtyPlates.values()) {
@@ -1006,10 +1002,7 @@ public class TaskManager {
                 if (pos.getX() < center.getX() - 12 || pos.getX() > center.getX() + 12) continue;
                 if (pos.getY() < center.getY() - 4 || pos.getY() > center.getY() + 4) continue;
                 if (pos.getZ() < center.getZ() - 12 || pos.getZ() > center.getZ() + 12) continue;
-                double dx = pos.getX() + 0.5 - mx;
-                double dy = pos.getY() + 0.5 - my;
-                double dz = pos.getZ() + 0.5 - mz;
-                double d = dx * dx + dy * dy + dz * dz;
+                double d = SpaceUtil.distSqr(maid, pos);
                 if (d < minDist) { minDist = d; nearest = pos.immutable(); }
             }
         }
@@ -1019,8 +1012,7 @@ public class TaskManager {
     /** 同 getNearestCachedDirtyPlate，但求最近的可放盘子架。 */
     public BlockPos getNearestCachedPlateRack(ServerLevel level, com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid maid) {
         scanMachineArea(level);
-        BlockPos center = maid.blockPosition();
-        double mx = maid.getX(), my = maid.getY(), mz = maid.getZ();
+        BlockPos center = SpaceUtil.logicPos(maid);
         BlockPos nearest = null;
         double minDist = Double.MAX_VALUE;
         for (List<BlockPos> list : cache(level).plateRacks.values()) {
@@ -1028,10 +1020,7 @@ public class TaskManager {
                 if (pos.getX() < center.getX() - 12 || pos.getX() > center.getX() + 12) continue;
                 if (pos.getY() < center.getY() - 4 || pos.getY() > center.getY() + 4) continue;
                 if (pos.getZ() < center.getZ() - 12 || pos.getZ() > center.getZ() + 12) continue;
-                double dx = pos.getX() + 0.5 - mx;
-                double dy = pos.getY() + 0.5 - my;
-                double dz = pos.getZ() + 0.5 - mz;
-                double d = dx * dx + dy * dy + dz * dz;
+                double d = SpaceUtil.distSqr(maid, pos);
                 if (d < minDist) { minDist = d; nearest = pos.immutable(); }
             }
         }

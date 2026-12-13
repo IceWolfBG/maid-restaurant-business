@@ -320,8 +320,6 @@ public final class PlayerOrderManager {
         dp.putString("dim", level.dimension().location().toString());
         dp.putBoolean("container", container);
         tag.put(M_DELIVERY_POS, dp);
-        player.displayClientMessage(
-                Component.translatable("message.business.menu.point_set", point.getX(), point.getY(), point.getZ()), true);
         return true;
     }
 

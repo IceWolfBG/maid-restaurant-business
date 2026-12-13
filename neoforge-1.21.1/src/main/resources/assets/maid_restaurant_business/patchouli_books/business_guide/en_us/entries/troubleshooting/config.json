@@ -2,22 +2,22 @@
   "name": "Config",
   "icon": "minecraft:writable_book",
   "category": "maid_restaurant_business:troubleshooting",
-  "sortnum": 1,
+  "sortnum": 2,
   "pages": [
     {
       "type": "patchouli:text",
-      "text": "All in config/maid_restaurant_business/:$(br2)automation.toml　toggles$(br)gameplay.toml　levels, delay, tips, depth$(br)performance　scan radii; safety　timeouts$(br)takeout.toml　station",
-      "title": "Five files"
+      "title": "Five files",
+      "text": "Config lives in config/maid_restaurant_business/:$(br)$(l)automation.toml$()　switches, takeout$(br)$(l)gameplay.toml$()　levels, priority, delay, tips$(br)$(l)performance.toml$()　search radius$(br)$(l)safety.toml$()　timeouts$(br)$(l)takeout.toml$()　delivery station"
     },
     {
       "type": "patchouli:text",
-      "text": "Common settings:$(br2)acceptDelay 200 (10 s)$(br)priorityMode PRESTIGE or FIFO$(br)favorabilityBonus 0.1; 0 disables tips$(br)acceptDelivery false by default",
-      "title": "Common keys"
+      "title": "Common keys",
+      "text": "$(l)acceptDelay$()　default 200, i.e. 10s$(br)$(l)priorityMode$()　PRESTIGE by price, FIFO first come$(br)$(l)favorabilityBonus$()　default 0.1, 0 turns tips off$(br)$(l)acceptDelivery$()　default false"
     },
     {
       "type": "patchouli:text",
-      "text": "An operator can change most settings in game:$(br2)/mrb set <key> <value>, for example /mrb set acceptDelivery true.$(br2)Applied at once, and written back.",
-      "title": "Quick edits"
+      "title": "Quick edits",
+      "text": "Most settings need no file edit: run $(l)/mrb set <key> <value>$() as an admin.$(br2)e.g. $(l)/mrb set acceptDelivery true$()$(br2)Changes apply at once and are written back."
     }
   ]
 }

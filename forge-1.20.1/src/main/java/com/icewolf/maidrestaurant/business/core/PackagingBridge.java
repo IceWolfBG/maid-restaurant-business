@@ -399,7 +399,7 @@ public class PackagingBridge {
                 nbt.putInt("order_machine.id", machineId);
             }
         } catch (Throwable t) {
-            Diag.error("设置订单machineId失败", t);
+            Diag.warnEvery("pack.machine_id_set", 600L, "设置订单machineId失败", t);
         }
     }
 
@@ -436,7 +436,7 @@ public class PackagingBridge {
                 }
             } catch (NoSuchFieldException ignored) {}
         } catch (Throwable t) {
-            Diag.error("从订单机获取machineId失败", t);
+            Diag.warnEvery("pack.machine_id_get", 600L, "从订单机获取machineId失败", t);
         }
         return 0;
     }
