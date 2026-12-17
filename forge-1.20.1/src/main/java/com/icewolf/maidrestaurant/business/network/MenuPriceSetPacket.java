@@ -4,7 +4,6 @@ import com.icewolf.maidrestaurant.business.core.PlayerOrderManager;
 import com.icewolf.maidrestaurant.business.core.ShopConfig;
 import java.util.function.Supplier;
 import net.minecraft.ChatFormatting;
-import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;

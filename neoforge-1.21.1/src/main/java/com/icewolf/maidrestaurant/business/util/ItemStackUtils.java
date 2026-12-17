@@ -28,11 +28,6 @@ public class ItemStackUtils {
         return tag;
     }
 
-    public static boolean hasTag(ItemStack stack) {
-        if (stack == null || stack.isEmpty()) return false;
-        return DataCompat.copy(stack) != null;
-    }
-
     public static void setTag(ItemStack stack, @Nullable CompoundTag tag) {
         if (stack == null || stack.isEmpty()) return;
         if (tag == null) {

@@ -4,7 +4,6 @@ import com.icewolf.maidrestaurant.business.item.GuideBookItem;
 import com.icewolf.maidrestaurant.business.item.RestaurantMenuItem;
 import com.icewolf.maidrestaurant.business.item.TooltipBlockItem;
 import com.icewolf.maidrestaurant.business.registry.ModBlocks;
-import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.Block;
 import net.minecraftforge.eventbus.api.IEventBus;

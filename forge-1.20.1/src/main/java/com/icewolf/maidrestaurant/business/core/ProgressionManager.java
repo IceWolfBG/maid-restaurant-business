@@ -1,7 +1,6 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
-import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.util.Diag;
 import java.lang.reflect.Field;
@@ -53,15 +52,15 @@ public final class ProgressionManager {
     }
 
     public static boolean isDeliveryUnlocked(ServerLevel level, BlockPos machinePos) {
-        return ProgressionManager.isUnlocked(level, machinePos, 0);
+        return ProgressionManager.isUnlocked(level, machinePos, LEVEL_DELIVERY);
     }
 
     public static boolean isCookAndPrepUnlocked(ServerLevel level, BlockPos machinePos) {
-        return ProgressionManager.isUnlocked(level, machinePos, 1);
+        return ProgressionManager.isUnlocked(level, machinePos, LEVEL_COOK_AND_PREP);
     }
 
     public static boolean isDishwashingUnlocked(ServerLevel level, BlockPos machinePos) {
-        return ProgressionManager.isUnlocked(level, machinePos, 2);
+        return ProgressionManager.isUnlocked(level, machinePos, LEVEL_DISHWASHING);
     }
 
     public static boolean isAutoOrderUnlocked(ServerLevel level, BlockPos machinePos) {

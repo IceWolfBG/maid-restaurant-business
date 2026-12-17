@@ -5,7 +5,6 @@ import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
 import cn.breezeth.ordertocook.core.ModConstants;
 import cn.breezeth.ordertocook.item.OrderItem;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
-import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
@@ -49,7 +48,7 @@ import net.minecraftforge.registries.ForgeRegistries;
  *
  * <p><b>落点（D12）</b>：操作台订单 → 这张操作台自身（OTC 打包时就从这里取）；挂单夹 → 24 格内最近的冰箱。
  * 落点通过 {@link OtcStorages#applyServingZone} 临时顶掉主厨的备餐区，请求结束（宽限
- * {@link #SERVING_ZONE_GRACE} tick）后原样还原，不会改掉玩家自己划的备餐区。
+ * 后立刻原样还原（不再留宽限窗口），不会改掉玩家自己划的备餐区，也不会影响本体自己的烹饪任务。
  *
  * <p><b>派发规则</b>：
  * <ol>
@@ -123,7 +122,20 @@ public final class CookingDispatcher {
     private static final long RETRY_COOLDOWN = 6000L;
 
     /** 请求结束后，备餐区再保持多久才还原（避免两道请求之间的空档反复重建）。 */
-    private static final long SERVING_ZONE_GRACE = 80L;
+    /**
+     * 本体请求池变更事件（入池/认领/提交/取消/cleanup 都会同步 post）的即时回调：
+     * 立刻按当前的池归属重算「该顶的顶、该还的还」，不再等 10 tick 轮询，
+     * 杜绝我们请求刚离池、她接了本体单时还读到操作台（以及反向）的窗口。
+     */
+    public static void onOrdersChanged(ServerLevel level) {
+        if (level == null || level.isClientSide) {
+            return;
+        }
+        try {
+            new Pass(level).syncServingZones();
+        } catch (Throwable ignored) {
+        }
+    }
 
     /** 同一张单内多道菜的入池顺序：直取 &gt; 能做 &gt; 有厨具 &gt; 开火次数少 &gt; 缺口大。 */
     private static final Comparator<Dish> DISH_ORDER = (a, b) -> {
@@ -1883,6 +1895,27 @@ public final class CookingDispatcher {
                     return null;
                 }
                 boolean bound = owner != null && bindOwner(machine, request.id, owner);
+                if (bound) {
+                    // 防御：若该厨师名下已有别的已认领请求（本体自己派给她的任务等），立刻撤回本条。
+                    // 同一池里两条 owner=她 会让本体 submit(maid) 撤掉列表里第一条 owner 匹配的条目，
+                    // 可能撤错——真正做完的那条永远留在池里变成僵尸认领，之后新单她就再也不接了。
+                    boolean conflict = false;
+                    for (Map.Entry<UUID, UUID> e : poolOf(machine).entrySet()) {
+                        if (!request.id.equals(e.getKey()) && owner.equals(e.getValue())) {
+                            conflict = true;
+                            break;
+                        }
+                    }
+                    if (conflict) {
+                        Diag.warnEvery("dispatch.dup_owner." + owner, 1200L,
+                                "[烹饪派发] 厨师 {} 名下已有别的请求（本体任务），本次不派发", owner);
+                        try {
+                            b.cancel(key.uuid(), request.id);
+                        } catch (Throwable ignored) {
+                        }
+                        return null;
+                    }
+                }
                 ledger.put(new CookingLedger.Rec(request.id, dim, machine.asLong(), source.asLong(),
                         landing == null ? 0L : landing.asLong(), dish.itemId, reqCount, now, expiry,
                         owner, dish.orderId));
@@ -2141,16 +2174,33 @@ public final class CookingDispatcher {
          * 落点从落盘的账本里读，所以重启后也能继续把成品送对地方。
          */
         void syncServingZones() {
-            long now = level.getGameTime();
+            // 只有「该厨师在池里名下确实只有我们这一条请求」时才顶备餐区。
+            // 若她还挂着别的已认领请求（例如本体菜单/补货单发给她的烹饪任务），顶掉备餐区会把
+            // 本体的成品也引到我们的操作台，本体任务存菜失败或卡死；一人两条 owner 还会让本体
+            // submit 撤错条目。这种时候不顶替，宁可我们这条只是分不到厨师也不碰本体任务。
             Map<UUID, BlockPos> desired = new HashMap<UUID, BlockPos>();
             for (CookingLedger.Rec rec : ledger.snapshot()) {
                 if (!rec.dim.equals(dim) || rec.landing == 0L) {
                     continue;
                 }
-                UUID owner = poolOf(BlockPos.of(rec.machine)).get(rec.id);
-                if (owner != null) {
-                    desired.put(owner, BlockPos.of(rec.landing));
+                BlockPos machine = BlockPos.of(rec.machine);
+                Map<UUID, UUID> view = poolOf(machine);
+                UUID owner = view.get(rec.id);
+                if (owner == null) {
+                    continue;
                 }
+                int owned = 0;
+                for (UUID o : view.values()) {
+                    if (owner.equals(o)) {
+                        ++owned;
+                    }
+                }
+                if (owned != 1) {
+                    Diag.warnEvery("zone.skip_foreign." + owner, 1200L,
+                            "[备餐区] 厨师 {} 名下还有别的请求（本体任务），本次不顶替备餐区", owner);
+                    continue;
+                }
+                desired.putIfAbsent(owner, BlockPos.of(rec.landing));
             }
             if (desired.isEmpty() && ZONE_OWNERS.isEmpty()) {
                 return;
@@ -2167,14 +2217,20 @@ public final class CookingDispatcher {
                 if (want != null) {
                     if (OtcStorages.applyServingZone(maid, want)) {
                         ZONE_OWNERS.add(maidId);
+                    } else if (OtcStorages.hasServingZone(maid)) {
+                        // 之前顶过备餐区、这次却顶不上（如 ChefInformation 被清空）：按快照还原，
+                        // 不能把旧快照留在内存里占着位置
+                        OtcStorages.restoreServingZone(maid);
+                        ZONE_OWNERS.remove(maidId);
                     }
                     continue;
                 }
-                if (OtcStorages.hasServingZone(maid)
-                        && now - OtcStorages.servingZoneLastUsed(maid) >= SERVING_ZONE_GRACE) {
+                // 我们的请求已经不在她名下（提交/取消/改挂别人）→ 立刻还原，不再留宽限窗口：
+                // 她随时可能接本体自己的单，多顶一秒都是风险。
+                if (OtcStorages.hasServingZone(maid)) {
                     OtcStorages.restoreServingZone(maid);
-                    ZONE_OWNERS.remove(maidId);
                 }
+                ZONE_OWNERS.remove(maidId);
             }
         }
 

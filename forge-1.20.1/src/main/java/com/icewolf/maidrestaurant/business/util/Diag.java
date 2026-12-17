@@ -2,7 +2,6 @@ package com.icewolf.maidrestaurant.business.util;
 
 import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
-import com.icewolf.maidrestaurant.business.util.Diag;
 
 /**
  * 统一日志门面：把「正常业务事件」与「真异常」分开，避免正常游玩时日志刷屏。

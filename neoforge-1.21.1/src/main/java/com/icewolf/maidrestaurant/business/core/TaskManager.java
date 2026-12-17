@@ -4,7 +4,6 @@ package com.icewolf.maidrestaurant.business.core;
 import cn.breezeth.ordertocook.block.entity.DishwasherBlockEntity;
 import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
-import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.util.Diag;
@@ -465,15 +464,6 @@ public class TaskManager {
             }
         }
         return false;
-    }
-
-    /**
-     * 获取女仆当前正在执行的任务
-     */
-    public TaskInfo getMaidTask(UUID maidUUID) {
-        String taskId = tasksByMaid.get(maidUUID);
-        if (taskId == null) return null;
-        return tasks.get(taskId);
     }
 
     /**
@@ -969,12 +959,6 @@ public class TaskManager {
         return result != null ? result : new ArrayList<>();
     }
 
-    /** 获取指定打单机缓存的可放盘子架位置（10tick更新） */
-    public List<BlockPos> getCachedPlateRacks(ServerLevel level, BlockPos machinePos) {
-        List<BlockPos> result = cache(level).plateRacks.get(machinePos.asLong());
-        return result != null ? result : new ArrayList<>();
-    }
-
     /**
      * 判断盘子架是否还能放干净盘子（plates 属性 &lt;18；无该属性或读取异常视为可放）。
      */
@@ -1025,14 +1009,6 @@ public class TaskManager {
             }
         }
         return nearest;
-    }
-
-    /**
-     * Get cached all containers for a specific machine.
-     */
-    public List<BlockPos> getCachedContainers(ServerLevel level, BlockPos machinePos) {
-        List<BlockPos> result = cache(level).containers.get(machinePos.asLong());
-        return result != null ? result : new ArrayList<>();
     }
 
     /**

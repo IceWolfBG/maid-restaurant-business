@@ -45,21 +45,6 @@ public final class SpaceUtil {
         }
     }
 
-    /** 实体在「目标逻辑坐标所在空间」中的位置；世界内即实体自身坐标。 */
-    public static Vec3 posIn(Entity entity, BlockPos logical) {
-        if (entity == null || logical == null) {
-            return Vec3.ZERO;
-        }
-        try {
-            SpaceContext space = SpaceSupport.of(entity);
-            if (space != null) {
-                return space.positionIn(logical);
-            }
-        } catch (Throwable ignored) {
-        }
-        return entity.position();
-    }
-
     /**
      * 实体到逻辑坐标的平方距离（y 以方块底面为准，沿用本项目原来的口径）。
      *
@@ -82,37 +67,6 @@ public final class SpaceUtil {
         double dy = entity.getY() - w.getY();
         double dz = entity.getZ() - (w.getZ() + 0.5);
         return dx * dx + dy * dy + dz * dz;
-    }
-
-    /** 只算水平距离的平方。 */
-    public static double distSqrHorizontal(Entity entity, BlockPos logical) {
-        if (entity == null || logical == null) {
-            return Double.MAX_VALUE;
-        }
-        Level level = entity.level();
-        if (shipUnsupported(level, logical)) {
-            return Double.MAX_VALUE;
-        }
-        BlockPos w = worldPos(level, logical);
-        double dx = entity.getX() - (w.getX() + 0.5);
-        double dz = entity.getZ() - (w.getZ() + 0.5);
-        return dx * dx + dz * dz;
-    }
-
-    /** 该实体是否与这个逻辑坐标处在同一个物理结构里（世界内恒 true）。 */
-    public static boolean sameSpace(Entity entity, BlockPos logical) {
-        if (entity == null || logical == null) {
-            return false;
-        }
-        try {
-            SpaceContext space = SpaceSupport.of(entity);
-            if (space == null || !space.onShip()) {
-                return true;
-            }
-            return space.accepts(logical, com.mastermarisa.maid_restaurant.data.zone.ZoneSpace.PLOT);
-        } catch (Throwable ignored) {
-            return true;
-        }
     }
 
     /** 逻辑坐标 → 世界坐标（取方块中心）。给掉落、粒子、需要世界位置的原版 API 用。 */
@@ -301,13 +255,45 @@ public final class SpaceUtil {
         return new BlockPosTracker(logical);
     }
 
-    /** 把女仆的走路目标设成这个逻辑坐标（替代裸 {@code new WalkTarget(pos, ...)}）。 */
+    /** 把女仆的走路目标设成这个逻辑坐标（替代裸 {@code new WalkTarget(pos, ...)}），同时盯着它。 */
     public static void setWalkTarget(EntityMaid maid, BlockPos logical, float speed, int closeDistance) {
+        setWalkAndLookTarget(maid, logical, logical, speed, closeDistance);
+    }
+
+    /**
+     * 同时设置走路目标与视线目标，对齐本体 0.5.6 的
+     * {@code MemoryUtil.setWalkAndLookTargetMemories(maid, walkPos, lookPos, speed, distance)}。
+     *
+     * <p><b>为什么不能只写 WALK_TARGET</b>：走路时的朝向由 {@link WalkTarget} 里的
+     * {@link SpaceTracker} 带着走，但站定/交互时车万女仆的 LookAtTarget 读的是
+     * {@code LOOK_TARGET}；营业中以前一个都没设，女仆到达后只能盯向残存的旧目标（或干脆不转头）。
+     * 本体是用 {@code new SpaceTracker(maid, lookPos.above())} 把视线设到「世界坐标的方块中心上方」——
+     * sable 结构上必须用同一个 SpaceTracker 换算，用 {@code BlockPosTracker(逻辑坐标)} 会盯向 plot 区。
+     */
+    public static void setWalkAndLookTarget(EntityMaid maid, BlockPos walkLogical, BlockPos lookLogical,
+                                            float speed, int closeDistance) {
+        if (maid == null || walkLogical == null) {
+            return;
+        }
+        try {
+            maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET,
+                    new WalkTarget(trackerOf(maid, walkLogical), speed, closeDistance));
+            if (lookLogical != null) {
+                maid.getBrain().setMemory(MemoryModuleType.LOOK_TARGET, trackerOf(maid, lookLogical.above()));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 单独设置视线目标（到位后仍要盯着目标的工作阶段用）：看这个逻辑坐标上方一格，与本体口径一致。 */
+    public static void setLookTarget(EntityMaid maid, BlockPos logical) {
         if (maid == null || logical == null) {
             return;
         }
-        maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET,
-                new WalkTarget(trackerOf(maid, logical), speed, closeDistance));
+        try {
+            maid.getBrain().setMemory(MemoryModuleType.LOOK_TARGET, trackerOf(maid, logical.above()));
+        } catch (Throwable ignored) {
+        }
     }
 
     /** 把物品丢在世界里的「逻辑坐标对应的世界位置」，而不是丢在 plot 区。 */

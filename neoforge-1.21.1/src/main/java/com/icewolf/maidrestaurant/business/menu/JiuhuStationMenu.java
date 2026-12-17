@@ -65,7 +65,6 @@ public class JiuhuStationMenu extends AbstractContainerMenu {
     private void addSlots() {
         // 速递站的5个格子（只读显示，不允许玩家交互）
         for (int i = 0; i < JiuhuStationBlockEntity.SLOT_COUNT; i++) {
-            final int slotIndex = i;
             this.addSlot(new Slot(blockEntity != null ? blockEntity : new net.minecraft.world.SimpleContainer(JiuhuStationBlockEntity.SLOT_COUNT), i, 20 + i * 30, 19) {
                 @Override
                 public boolean mayPlace(ItemStack stack) {

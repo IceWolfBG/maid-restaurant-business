@@ -66,9 +66,6 @@ public class ScheduleBoardUpdatePacket implements CustomPacketPayload {
 
     public BlockPos getPos() { return pos; }
     public int getType() { return type; }
-    public boolean getBoolValue() { return boolValue; }
-    public int getIntValue() { return intValue; }
-
     public void handle(ServerPlayer player) {
         if (player == null || this.pos == null) return;
         BlockEntity be = player.level().getBlockEntity(this.pos);

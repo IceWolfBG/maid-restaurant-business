@@ -1,12 +1,10 @@
 package com.icewolf.maidrestaurant.business.core;
 
-import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
 import cn.breezeth.ordertocook.block.entity.TakeoutBagBlockEntity;
 import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
 import cn.breezeth.ordertocook.core.ModConstants;
 import cn.breezeth.ordertocook.item.TakeoutBagItem;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
-import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.core.BusinessManager;
 import com.icewolf.maidrestaurant.business.core.MaidUtils;
 import com.icewolf.maidrestaurant.business.core.OrderBridge;
@@ -17,18 +15,14 @@ import java.lang.ref.WeakReference;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.neoforge.items.IItemHandler;
 
@@ -139,6 +133,8 @@ public class PackagingBridge {
                     // 打包任务超时（默认600tick=30s）判定失败、重新分配，不会卡死。
                     boolean near = MaidUtils.isNear(maid, counterPos, 3.0);
                     if (near) {
+                        // 近距直达也要盯住操作台（走到这里才设 look 的话，一开始就在附近的女仆会盯旧目标）
+                        SpaceUtil.setLookTarget(maid, counterPos);
                         task.state = 1;
                         break;
                     }

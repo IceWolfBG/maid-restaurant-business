@@ -171,7 +171,7 @@ public class OrderClipBlock extends BaseEntityBlock {
     @SuppressWarnings("deprecation")
     @Override
     public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean moved) {
-        if (!state.is(newState.getBlock())) {
+        if (!state.is(newState.getBlock()) && !moved) {
             BlockEntity be = level.getBlockEntity(pos);
             if (be instanceof OrderClipBlockEntity clip) {
                 ItemStack order = clip.content();

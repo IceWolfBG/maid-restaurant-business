@@ -29,7 +29,6 @@ public class JiuhuStationMenu extends AbstractContainerMenu {
         // 速递站的5个格子（只读显示，不允许玩家交互）
         // 背景图坐标：x=26+i*26, y=28，格子大小20x20，间距6
         for (int i = 0; i < JiuhuStationBlockEntity.SLOT_COUNT; i++) {
-            final int slotIndex = i;
             this.addSlot(new Slot(blockEntity, i, 20 + i * 30, 19) {
                 @Override
                 public boolean mayPlace(ItemStack stack) {
@@ -75,7 +74,6 @@ public class JiuhuStationMenu extends AbstractContainerMenu {
 
         // 速递站的5个格子（只读）
         for (int i = 0; i < JiuhuStationBlockEntity.SLOT_COUNT; i++) {
-            final int slotIndex = i;
             this.addSlot(new Slot(blockEntity != null ? blockEntity : new net.minecraft.world.SimpleContainer(JiuhuStationBlockEntity.SLOT_COUNT), i, 20 + i * 30, 19) {
                 @Override
                 public boolean mayPlace(ItemStack stack) { return false; }

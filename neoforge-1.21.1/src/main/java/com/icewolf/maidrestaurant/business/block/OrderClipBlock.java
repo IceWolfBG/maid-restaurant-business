@@ -176,7 +176,8 @@ public class OrderClipBlock extends BaseEntityBlock {
     @Override
     public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean moved) {
         if (!state.is(newState.getBlock())) {
-            if (!level.isClientSide && level.getBlockEntity(pos) instanceof OrderClipBlockEntity clip) {
+            // 结构移动时方块与夹着的订单会被整体搬走，不能再掉一份。
+            if (!level.isClientSide && !moved && level.getBlockEntity(pos) instanceof OrderClipBlockEntity clip) {
                 ItemStack content = clip.content();
                 if (!content.isEmpty()) {
                     Block.popResource(level, pos, content);

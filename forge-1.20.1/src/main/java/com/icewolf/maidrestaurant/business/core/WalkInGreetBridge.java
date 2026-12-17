@@ -7,7 +7,6 @@ import cn.breezeth.ordertocook.core.OrderGenerator;
 import cn.breezeth.ordertocook.core.OrderNpcManager;
 import cn.breezeth.ordertocook.core.WalkInNpcManager;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
-import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.block.OrderClipBlock;
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
 import com.icewolf.maidrestaurant.business.util.Diag;
@@ -25,8 +24,6 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.ai.memory.MemoryModuleType;
-import net.minecraft.world.entity.ai.memory.WalkTarget;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -294,7 +291,7 @@ public class WalkInGreetBridge {
         assignedByMachine.merge(best.machine.asLong(), 1, Integer::sum);
 
         BlockPos greetPos = greetStandPos(level, best.npc.blockPosition());
-        maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(greetPos, MOVEMENT_SPEED, 1));
+        MaidUtils.setWalkTarget(maid, greetPos, MOVEMENT_SPEED, 1);
 
         // 新接待开始：清除同类去重后打个招呼（受全局 10 秒冷却约束）
         MaidChatBubbleHelper.onStateChanged(maid);
@@ -335,6 +332,7 @@ public class WalkInGreetBridge {
             BlockPos standPos = greetStandPos(level, npc.blockPosition());
             double dist = maid.distanceToSqr(standPos.getX() + 0.5, standPos.getY(), standPos.getZ() + 0.5);
             if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST * 2.25) {
+                MaidUtils.setLookTarget(maid, npc.blockPosition());
                 boolean greeted = doGreet(level, maid, npc, machine, data);
                 if (!greeted) {
                     npc.removeTag(CLAIMED_TAG);
@@ -344,9 +342,9 @@ public class WalkInGreetBridge {
                 npc.removeTag(CLAIMED_TAG);
                 data.putInt(TAG_STAGE, STAGE_GO_TO_COUNTER);
                 data.remove(TAG_WAIT_SINCE);
-                maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(counterPos, MOVEMENT_SPEED, 1));
+                MaidUtils.setWalkTarget(maid, counterPos, MOVEMENT_SPEED, 1);
             } else {
-                maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(standPos, MOVEMENT_SPEED, 1));
+                MaidUtils.setWalkTarget(maid, standPos, MOVEMENT_SPEED, 1);
             }
             return;
         }
@@ -359,7 +357,7 @@ public class WalkInGreetBridge {
                 counterPos = alt.immutable();
                 data.putLong(TAG_COUNTER, counterPos.asLong());
                 data.remove(TAG_WAIT_SINCE);
-                maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(counterPos, MOVEMENT_SPEED, 1));
+                MaidUtils.setWalkTarget(maid, counterPos, MOVEMENT_SPEED, 1);
                 return;
             }
             if (waitOrGiveUp(level, maid, data, "操作台")) {
@@ -370,9 +368,10 @@ public class WalkInGreetBridge {
 
         double dist = maid.distanceToSqr(counterPos.getX() + 0.5, counterPos.getY(), counterPos.getZ() + 0.5);
         if (dist > CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
-            maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(counterPos, MOVEMENT_SPEED, 1));
+            MaidUtils.setWalkTarget(maid, counterPos, MOVEMENT_SPEED, 1);
             return;
         }
+        MaidUtils.setLookTarget(maid, counterPos);
 
         int placeResult = placeOrder(level, maid, machine, counterPos, data, manager);
         if (placeResult == PLACE_ON_COUNTER || placeResult == PLACE_CLIPPED) {
@@ -584,6 +583,7 @@ public class WalkInGreetBridge {
         if (free != null) {
             double d = maid.distanceToSqr(free.getX() + 0.5, free.getY(), free.getZ() + 0.5);
             if (d <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
+                MaidUtils.setLookTarget(maid, free);
                 if (OrderBridge.putOrderIntoSlot0(level, free, order)) {
                     data.putLong(TAG_COUNTER, free.asLong());
                     afterPutOnCounter(level, maid, free);
@@ -594,7 +594,7 @@ public class WalkInGreetBridge {
                 returnOrderToBag(level, inv, order, counterPos);
                 data.putLong(TAG_COUNTER, free.asLong());
                 data.remove(TAG_WAIT_SINCE);
-                maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(free, MOVEMENT_SPEED, 1));
+                MaidUtils.setWalkTarget(maid, free, MOVEMENT_SPEED, 1);
                 return PLACE_REPATH;
             }
         }

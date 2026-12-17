@@ -6,7 +6,6 @@ import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
 import cn.breezeth.ordertocook.core.ModConstants;
 import cn.breezeth.ordertocook.item.TakeoutBagItem;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
-import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.core.BusinessManager;
 import com.icewolf.maidrestaurant.business.core.MaidUtils;
 import com.icewolf.maidrestaurant.business.core.OrderBridge;
@@ -22,11 +21,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraftforge.items.IItemHandler;
 
@@ -117,6 +113,7 @@ public class PackagingBridge {
                     // 打包任务超时（默认600tick=30s）判定失败、重新分配，不会卡死。
                     boolean near = MaidUtils.isNear(maid, counterPos, 3.0);
                     if (near) {
+                        MaidUtils.setLookTarget(maid, counterPos);
                         task.state = 1;
                         break;
                     }

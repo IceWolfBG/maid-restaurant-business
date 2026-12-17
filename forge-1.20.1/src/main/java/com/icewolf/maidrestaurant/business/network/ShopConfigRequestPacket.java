@@ -3,7 +3,6 @@ package com.icewolf.maidrestaurant.business.network;
 import com.icewolf.maidrestaurant.business.core.PlayerOrderManager;
 import com.icewolf.maidrestaurant.business.core.ShopConfig;
 import java.util.function.Supplier;
-import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.server.level.ServerLevel;

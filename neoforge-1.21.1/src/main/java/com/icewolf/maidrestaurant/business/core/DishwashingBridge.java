@@ -2,7 +2,6 @@ package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.block.entity.DishwasherBlockEntity;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
-import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.core.BusinessManager;
@@ -21,6 +20,7 @@ import java.util.Map;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
@@ -37,7 +37,6 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.IntegerProperty;
 import net.minecraft.world.level.block.state.properties.Property;
-import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.common.util.FakePlayer;
@@ -46,15 +45,6 @@ import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemHandlerHelper;
 
 public class DishwashingBridge {
-    private static final int STATE_GO_TO_PLATE = 0;
-    private static final int STATE_COLLECT = 1;
-    private static final int STATE_GO_TO_DISHWASHER = 2;
-    private static final int STATE_INSERT = 3;
-    private static final int STATE_WAIT_WASH = 4;
-    private static final int STATE_TAKE_CLEAN = 5;
-    private static final int STATE_GO_TO_RACK = 6;
-    private static final int STATE_PUT_TO_RACK = 7;
-    private static final int MAX_PLATES_PER_WASH = 16;
     // 键 = 维度@目标坐标：任务表是全局的，多维度同坐标不能互相顶掉；tick 时只处理本维度的键。
     private static final Map<String, DishTask> dishTasks = new HashMap<String, DishTask>();
     private static final Map<String, CollectPlateTask> collectTasks = new HashMap<String, CollectPlateTask>();
@@ -63,10 +53,124 @@ public class DishwashingBridge {
         return level.dimension().location() + "@" + pos.asLong();
     }
 
+    /** 本服务端会话里已经做过「读档全量兜底扫描」的维度。 */
+    private static final java.util.Set<net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level>> SWEPT =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     /** 服务器启动时清空洗碗/收盘流程任务（见 {@link RuntimeState}）。 */
     public static void clearRuntimeState() {
         dishTasks.clear();
         collectTasks.clear();
+        SWEPT.clear();
+    }
+
+    /** 洗碗任务持久化键（写在女仆 PersistentData 上，随实体存盘）。 */
+    private static final String PD_DISH_TASK = "MRB_DishTask";
+
+    /** 把洗碗任务当前阶段写入女仆 PersistentData，退出重进后可恢复。 */
+    private static void persistDishTask(EntityMaid maid, DishTask task) {
+        if (maid == null || task == null || task.dishwasherPos == null) return;
+        try {
+            CompoundTag tag = new CompoundTag();
+            tag.putInt("state", task.state);
+            tag.putLong("dw", task.dishwasherPos.asLong());
+            if (task.machinePos != null) tag.putLong("machine", task.machinePos.asLong());
+            maid.getPersistentData().put(PD_DISH_TASK, tag);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void clearPersistedDishTask(EntityMaid maid) {
+        if (maid == null) return;
+        try {
+            maid.getPersistentData().remove(PD_DISH_TASK);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 读档/重进后从女仆 PersistentData 恢复被中断的洗碗流程。
+     *
+     * <p>退出重进时 {@link #clearRuntimeState()} 会清空内存里的 {@code dishTasks}，但此时女仆
+     * 背包的脏盘已经放进洗碗机（背包为空），洗碗机里的盘子还会继续洗完——没有恢复逻辑的话
+     * 既不会再派“取干净盘→放回架子”的任务，女仆就停在原地不再拿盘子。这里按 PD 上的阶段
+     * <p>触发时机：女仆进入世界（读档/区块加载）时按单只女仆恢复（{@link #restoreOnJoin}）；
+     * 每个维度在本服务端会话里第一次 tick 时再做一次全量兜底扫描（{@link #restoreDishTasks}）。
+     * 不能在每轮 tick 里全量扫实体：{@code tickDishwashing} 每 10 tick 跑一次，那样等于每 10 tick
+     * 遍历一遍维度所有实体。
+     */
+    private static void restoreDishTasks(ServerLevel level) {
+        try {
+            for (Entity e : level.getAllEntities()) {
+                if (e instanceof EntityMaid maid && maid.isAlive()) {
+                    restoreDishTask(level, maid);
+                }
+            }
+        } catch (Throwable t) {
+            Diag.warnEvery("dish.restore", 1200L, "恢复洗碗任务失败", t);
+        }
+    }
+
+    /** 女仆进入世界（含读档、区块重新加载）时，尝试恢复她身上被中断的洗碗任务。 */
+    public static void restoreOnJoin(EntityMaid maid) {
+        if (maid == null || !(maid.level() instanceof ServerLevel level)) {
+            return;
+        }
+        try {
+            restoreDishTask(level, maid);
+        } catch (Throwable t) {
+            Diag.warnEvery("dish.restore.join", 1200L, "恢复洗碗任务失败", t);
+        }
+    }
+
+    private static void restoreDishTask(ServerLevel level, EntityMaid maid) {
+        CompoundTag pd = maid.getPersistentData();
+        if (!pd.contains(PD_DISH_TASK)) {
+            return;
+        }
+        CompoundTag tag = pd.getCompound(PD_DISH_TASK);
+        BlockPos dw = BlockPos.of(tag.getLong("dw"));
+        if (!(level.getBlockEntity(dw) instanceof DishwasherBlockEntity)) {
+            // 洗碗机没了：标记作废，让女仆回到空闲
+            clearPersistedDishTask(maid);
+            return;
+        }
+        String key = taskKey(level, dw);
+        DishTask existing = dishTasks.get(key);
+        if (existing != null) {
+            EntityMaid owner = (EntityMaid) existing.maidRef.get();
+            if (owner == null || !owner.getUUID().equals(maid.getUUID())) {
+                // 这台洗碗机已有别的女仆/任务在用（或旧任务残留）：这只女仆身上的标记作废
+                clearPersistedDishTask(maid);
+            }
+            return;
+        }
+        int state = tag.getInt("state");
+        if (state < 0 || state > 7) {
+            state = 0;
+        }
+        // 还在「带脏盘去洗碗机/放脏盘」阶段但背包里已没有脏盘：任务早就不成立，别再复活
+        if ((state == 2 || state == 3) && countDirtyPlatesInMaid(maid) <= 0) {
+            clearPersistedDishTask(maid);
+            return;
+        }
+        BlockPos machine = tag.contains("machine") ? BlockPos.of(tag.getLong("machine")) : null;
+        DishTask task = new DishTask(dw, maid, machine, state);
+        dishTasks.put(key, task);
+        MaidUtils.setOccupied(maid, true);
+        TaskManager tm = TaskManager.getInstance();
+        if (tm.createTask(TaskManager.TYPE_DISHWASHING, dw, machine) != null) {
+            tm.assignTask(maid.getUUID(), TaskManager.TYPE_DISHWASHING, level);
+            tm.startInteraction(maid.getUUID());
+        }
+        Diag.warnEvery("dish.restore." + shortUuid(maid), 600L,
+                "[洗碗] 已恢复中断的洗碗任务: 女仆={} state={} 洗碗机={}",
+                maid.getName().getString(), state, dw);
+    }
+
+    private static String shortUuid(EntityMaid maid) {
+        String s = maid.getUUID().toString();
+        return s.length() > 8 ? s.substring(0, 8) : s;
     }
     private static Method isDirtyStageMethod = null;
     private static boolean reflectionInit = false;
@@ -126,6 +230,11 @@ public class DishwashingBridge {
     }
 
     public static void tickDishwashing(ServerLevel level, BusinessManager manager) {
+        // 本服务端会话里该维度第一次 tick 时做一次全量兜底恢复（实体进入世界时已由 restoreOnJoin 处理过）；
+        // 之后不再每 10 tick 遍历所有实体。
+        if (SWEPT.add(level.dimension())) {
+            DishwashingBridge.restoreDishTasks(level);
+        }
         // 处理进行中的任务（收盘子和洗碗）
         DishwashingBridge.tickCollectTasks(level);
         DishwashingBridge.tickDishTasks(level);
@@ -202,6 +311,7 @@ public class DishwashingBridge {
                         break;
                     }
                     if (MaidUtils.isNear(maid, task.currentPlatePos, 3.0)) {
+                        SpaceUtil.setLookTarget(maid, task.currentPlatePos);
                         task.state = 1;
                         break;
                     }
@@ -304,6 +414,7 @@ public class DishwashingBridge {
                     }
                     task.state = 2;
                     task.lastChange = now;
+                    DishwashingBridge.persistDishTask(maid, task);
                     break;
                 }
                 case 2: {
@@ -327,9 +438,11 @@ public class DishwashingBridge {
                     if (MaidUtils.isNear(maid, task.dishwasherPos, 2.5)) {
                         // 到达即停：state4 要在机器旁等 10 秒，残留的
                         // WALK_TARGET(closeDistance=0) 会把女仆一路拉上洗碗机顶部。
+                        SpaceUtil.setLookTarget(maid, task.dishwasherPos);
                         stopNavigation(maid);
                         task.state = 3;
                         task.lastChange = now;
+                        DishwashingBridge.persistDishTask(maid, task);
                         break;
                     }
                     // 移动超时保护：如果在state 2停留超过200tick还没到，结束任务
@@ -349,6 +462,7 @@ public class DishwashingBridge {
                         stopNavigation(maid);
                         task.state = 4;
                         task.lastChange = now;
+                        DishwashingBridge.persistDishTask(maid, task);
                         break;
                     }
                     Diag.flow("dish.insert_fail", "洗碗：放入脏盘子失败，结束任务 女仆={}", maid.getName().getString());
@@ -360,6 +474,7 @@ public class DishwashingBridge {
                 case 4: {
                     if (DishwashingBridge.canTakeCleanPlates(level, task.dishwasherPos)) {
                         task.state = 5;
+                        DishwashingBridge.persistDishTask(maid, task);
                         break;
                     }
                     if (now - task.lastChange <= 200L) break;
@@ -373,6 +488,7 @@ public class DishwashingBridge {
                     DishwashingBridge.takeCleanPlatesFromDishwasher(level, maid, task.dishwasherPos);
                     task.state = 6;
                     task.lastChange = now;
+                    DishwashingBridge.persistDishTask(maid, task);
                     break;
                 }
                 case 6: {
@@ -387,8 +503,10 @@ public class DishwashingBridge {
                         break;
                     }
                     if (MaidUtils.isNear(maid, rackPos, 3.0)) {
+                        SpaceUtil.setLookTarget(maid, rackPos);
                         task.state = 7;
                         task.lastChange = now;
+                        DishwashingBridge.persistDishTask(maid, task);
                         break;
                     }
                     // 移动超时保护：如果在state 6停留超过200tick还没到，结束任务
@@ -901,23 +1019,33 @@ public class DishwashingBridge {
         BlockPos currentPlatePos;
 
         DishTask(BlockPos dishwasherPos, EntityMaid maid, BlockPos machinePos) {
+            this(dishwasherPos, maid, machinePos, 0);
+        }
+
+        /** @param initialState 从 PersistentData 恢复时的阶段（新任务传 0） */
+        DishTask(BlockPos dishwasherPos, EntityMaid maid, BlockPos machinePos, int initialState) {
             this.dishwasherPos = dishwasherPos;
             this.machinePos = machinePos;
-            this.state = 0;
-            this.lastChange = 0L;
-            this.startTime = maid.level().getGameTime();
+            this.state = initialState;
+            long now = maid.level().getGameTime();
+            this.startTime = now; // 恢复的任务从当前时间重新计时，避免一进存档就超时
+            this.lastChange = initialState > 0 ? now : 0L;
             this.maidRef = new WeakReference<EntityMaid>(maid);
             this.currentPlatePos = null;
             MaidUtils.setOccupied(maid, true);
-            // 显示侍者洗碗气泡
-            try {
-                com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper.waiterWashing(maid);
-            } catch (Exception e) {}
+            DishwashingBridge.persistDishTask(maid, this);
+            // 显示侍者洗碗气泡（恢复的任务不再重复弹）
+            if (initialState == 0) {
+                try {
+                    com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper.waiterWashing(maid);
+                } catch (Exception e) {}
+            }
         }
 
         void cleanup() {
             EntityMaid maid = (EntityMaid)this.maidRef.get();
             if (maid != null) {
+                DishwashingBridge.clearPersistedDishTask(maid);
                 try {
                     // 调用 MaidUtils.resetMaidState 彻底重置女仆状态
                     MaidUtils.resetMaidState(maid);

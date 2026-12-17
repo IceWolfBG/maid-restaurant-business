@@ -110,6 +110,39 @@ public class MaidRestaurantBusiness {
         }
     }
 
+    /**
+     * 本体请求池变更（入池/认领/提交/取消/cleanup）的即时回调：立刻顶 / 立刻还备餐区，
+     * 不再依赖 10 tick 轮询，避免请求切换瞬间读到被顶过的备餐区。
+     */
+    @SubscribeEvent
+    public void onRestaurantOrdersChanged(com.mastermarisa.maid_restaurant.core.request.RestaurantOrdersChangedEvent event) {
+        try {
+            com.icewolf.maidrestaurant.business.core.CookingDispatcher.onOrdersChanged(event.getLevel());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 女仆进入世界（含读档/区块加载）时修两件事：
+     * ① 「退出时残留的临时备餐区」按执照还原（不需要全维度扫描所有女仆）；
+     * ② 若退出时洗碗任务被中断，从 PersistentData 恢复该女仆的洗碗流程。
+     */
+    @SubscribeEvent
+    public void onEntityJoinLevel(net.minecraftforge.event.entity.EntityJoinLevelEvent event) {
+        if (event.getEntity() instanceof EntityMaid maid && !event.getLevel().isClientSide()) {
+            try {
+                if (com.icewolf.maidrestaurant.business.core.OtcStorages.hasStaleServingZone(maid)) {
+                    com.icewolf.maidrestaurant.business.core.MaidRestaurantCompat.syncZonesFromLicense(maid);
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                com.icewolf.maidrestaurant.business.core.DishwashingBridge.restoreOnJoin(maid);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     @SubscribeEvent
     public void onServerStopping(ServerStoppingEvent event) {
         manager = null;

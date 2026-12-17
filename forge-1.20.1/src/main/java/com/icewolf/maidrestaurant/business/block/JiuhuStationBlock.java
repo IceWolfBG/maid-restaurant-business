@@ -5,7 +5,6 @@ import com.icewolf.maidrestaurant.business.registry.ModItems;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
@@ -120,7 +119,8 @@ public class JiuhuStationBlock extends BaseEntityBlock {
     @Override
     public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean moved) {
         if (!state.is(newState.getBlock())) {
-            if (!level.isClientSide) {
+            // 结构移动（活塞/可移动结构）：容器内容会被整体搬走，这里掉落只会复制一份
+            if (!level.isClientSide && !moved) {
                 BlockEntity be = level.getBlockEntity(pos);
                 if (be instanceof JiuhuStationBlockEntity station) {
                     // 掉落所有外卖袋

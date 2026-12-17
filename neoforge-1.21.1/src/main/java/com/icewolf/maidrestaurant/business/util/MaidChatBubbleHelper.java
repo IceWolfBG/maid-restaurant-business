@@ -9,7 +9,6 @@ import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
 
 /**
  * 女仆对话气泡工具类
@@ -26,61 +25,9 @@ public class MaidChatBubbleHelper {
     
     // ==================== 厨师女仆气泡 ====================
     
-        /**
-     * 厨师完全没有所需厨具（非四类设备）。
-     * deviceName 为可翻译组件（来自女仆餐厅 getIcon().getHoverName()），随客户端语言显示，
-     * 如中文环境下显示"烤炉"，不再硬编码猜测。
-     */
-    public static void chefNoDeviceAtAll(EntityMaid maid, Component deviceName) {
-        Component d = (deviceName != null) ? deviceName : Component.translatable("bubble.business.generic_device");
-        // 物品显示名自带白色稀有度样式，照本体报缺气泡的口径盖 GRAY，保持与本体一致
-        d = d.copy().withStyle(net.minecraft.ChatFormatting.GRAY);
-        Component[] msgs = new Component[]{
-            Component.translatable("bubble.business.chef_no_device_all.0", d),
-            Component.translatable("bubble.business.chef_no_device_all.1", d),
-            Component.translatable("bubble.business.chef_no_device_all.2", d),
-            Component.translatable("bubble.business.chef_no_device_all.3", d)
-        };
-        showBubbleComponent(maid, "chef_no_device_all_comp", msgs, 80);
-    }
-
     /** 按气泡类型随机取一条翻译键文案：{@code bubble.business.<type>.<0..3>}。 */
     private static Component bubbleText(String type) {
         return Component.translatable("bubble.business." + type + "." + RANDOM.nextInt(BUBBLE_VARIANTS));
-    }
-
-    /**
-     * 与 showBubble 相同，但消息为可翻译 Component[]（设备名随客户端语言翻译）。
-     */
-    private static void showBubbleComponent(EntityMaid maid, String type, Component[] messages, int duration) {
-        if (maid == null || maid.level().isClientSide) {
-            return;
-        }
-        UUID uuid = maid.getUUID();
-        long now = maid.level().getGameTime();
-        long cooldown = getBubbleCooldown();
-        Long lastTime = lastBubbleTime.get(uuid);
-        if (lastTime != null && now - lastTime < cooldown) {
-            return;
-        }
-        String lastType = lastBubbleType.get(uuid);
-        if (type.equals(lastType)) {
-            return;
-        }
-        Component text = messages[RANDOM.nextInt(messages.length)];
-        try {
-            TextChatBubbleData bubbleData = TextChatBubbleData.create(
-                duration, text, IChatBubbleData.TYPE_2, IChatBubbleData.DEFAULT_PRIORITY);
-            Object manager = maid.getChatBubbleManager();
-            if (manager == null) {
-                return;
-            }
-            maid.getChatBubbleManager().addChatBubble(bubbleData);
-            lastBubbleTime.put(uuid, now);
-            lastBubbleType.put(uuid, type);
-        } catch (Exception e) {
-            Diag.warnEvery("bubble.add", 600L, "[气泡] 添加失败 maid={} type={}", maid.getName().getString(), type, e);
-        }
     }
 
     // ==================== 侍者女仆气泡 ====================

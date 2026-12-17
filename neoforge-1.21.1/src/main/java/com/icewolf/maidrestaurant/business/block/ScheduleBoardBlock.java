@@ -7,7 +7,6 @@ import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.server.level.ServerPlayer;
@@ -110,6 +109,11 @@ public class ScheduleBoardBlock extends BaseEntityBlock {
             return InteractionResult.PASS;
         }
         ScheduleBoardBlockEntity board = (ScheduleBoardBlockEntity)be;
+        // 绑定的打单机已经不在原位（船被装配/拆解搬走、机器被单独拆掉）：先清掉失效绑定再重绑，
+        // 否则会卡在「显示已绑定、却永远找不到机器」。
+        if (board.hasBoundMachine() && !board.isBoundMachinePresent(level)) {
+            board.clearBinding();
+        }
         // 尝试自动绑定最近的打单机
         if (!board.hasBoundMachine()) {
             if (board.tryBindNearestMachine(level)) {
@@ -142,12 +146,21 @@ public class ScheduleBoardBlock extends BaseEntityBlock {
     public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean moved) {
         if (!state.is(newState.getBlock())) {
             if (!level.isClientSide) {
-                popResource(level, pos, new ItemStack(ModItems.SCHEDULE_BOARD.get()));
-                net.minecraft.world.level.block.entity.BlockEntity be = level.getBlockEntity(pos);
-                if (be instanceof ScheduleBoardBlockEntity board) {
-                    for (net.minecraft.world.item.ItemStack book : board.getRecipeBooks()) {
-                        if (!book.isEmpty()) {
-                            popResource(level, pos, book.copy());
+                if (moved) {
+                    // 结构移动（sable 装配/拆解成物理结构、航空学、活塞推动）：
+                    // 方块实体连同 NBT 会被整体搬到新位置，这里绝不能掉落，
+                    // 也不能让 setRemoved 把自动化当成「拆除」停掉。
+                    if (level.getBlockEntity(pos) instanceof ScheduleBoardBlockEntity board) {
+                        board.markMovedSilently(level);
+                    }
+                } else {
+                    popResource(level, pos, new ItemStack(ModItems.SCHEDULE_BOARD.get()));
+                    BlockEntity be = level.getBlockEntity(pos);
+                    if (be instanceof ScheduleBoardBlockEntity board) {
+                        for (net.minecraft.world.item.ItemStack book : board.getRecipeBooks()) {
+                            if (!book.isEmpty()) {
+                                popResource(level, pos, book.copy());
+                            }
                         }
                     }
                 }

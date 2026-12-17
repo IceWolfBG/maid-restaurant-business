@@ -4,7 +4,6 @@ import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
 import cn.breezeth.ordertocook.core.ModConstants;
 import cn.breezeth.ordertocook.core.OrderGenerator;
 import cn.breezeth.ordertocook.util.CoinUtils;
-import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.util.ItemStackUtils;
 import java.lang.reflect.Field;
@@ -82,7 +81,6 @@ public final class PlayerOrderManager {
 
     public static final int MAX_KINDS = 6;
     public static final int MAX_PER_KIND = 6;
-    public static final long DURATION_TICKS = 30L * 60L * 20L;
     public static final int BIND_RADIUS = 24;
 
     // ===== 配送时限档位（决定到期时长与时限加价，百分比）=====

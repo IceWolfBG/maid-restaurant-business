@@ -2,8 +2,6 @@ package com.icewolf.maidrestaurant.business.core;
 
 /** 饭店菜单背景图：跨端共享的常量与文件名校验。 */
 public final class MenuBgConstants {
-    /** 存放在每张 RESTAURANT_MENU 物品 NBT 里的键（只存文件名引用，不存字节）。 */
-    public static final String NBT_KEY = "MenuBg";
 
     /** 服务端公用图库子目录（位于 config/maid_restaurant_business/ 下）。 */
     public static final String SERVER_SUBDIR = "menu_bg_server";

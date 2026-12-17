@@ -1,16 +1,11 @@
 package com.icewolf.maidrestaurant.business.core;
 
-import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.item.Item;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.wrapper.InvWrapper;
@@ -144,16 +139,6 @@ public class CookingBridge {
         } catch (Throwable t) {
             return null;
         }
-    }
-
-    /** simulate：某物品栏是否还能收下至少 1 个 probe（不实际移动） */
-    public static boolean handlerCanAccept(IItemHandler handler, ItemStack probe) {
-        if (handler == null || probe == null || probe.isEmpty()) return false;
-        for (int slot = 0; slot < handler.getSlots(); ++slot) {
-            ItemStack leftover = handler.insertItem(slot, probe.copy(), true);
-            if (leftover.isEmpty()) return true;
-        }
-        return false;
     }
 
 }

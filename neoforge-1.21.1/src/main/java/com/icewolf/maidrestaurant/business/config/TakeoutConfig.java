@@ -2,7 +2,6 @@ package com.icewolf.maidrestaurant.business.config;
 
 import net.neoforged.neoforge.common.ModConfigSpec;
 import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.event.config.ModConfigEvent;
 
 /**

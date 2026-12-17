@@ -15,7 +15,6 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
-import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.ContainerHelper;
 import net.minecraft.world.MenuProvider;
@@ -25,7 +24,6 @@ import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.entity.BlockEntityTicker;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -36,6 +34,18 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
     public static final String TAG_HAS_MACHINE = "HasBoundMachine";
     /** 绑定打单机的等级，服务端刷新后同步给客户端排班表界面用；未绑定时恒为 0。 */
     public static final String TAG_BOUND_MACHINE_LEVEL = "BoundMachineLevel";
+
+    /**
+     * 存档时排班表自己的坐标。
+     *
+     * <p>sable / 航空学把船装配成物理结构时，会用 {@code LevelChunk#setBlockState(pos, air, true)}
+     * 把方块整体搬进 plot（方块实体 NBT 先存后读），排班表的位置数值随之改变，而
+     * {@link #TAG_MACHINE_X} 等记录的打单机坐标还是装配前的世界坐标——不跟着平移就会
+     * 「船还在、排班表还在，但绑定丢了」。这里记下搬走前的自身坐标，装载时算位移把绑定一起挪过去。
+     */
+    public static final String TAG_SELF_X = "SelfX";
+    public static final String TAG_SELF_Y = "SelfY";
+    public static final String TAG_SELF_Z = "SelfZ";
     
     // 自动化配置
     public static final String TAG_AUTO_ENABLED = "AutoEnabled";
@@ -66,7 +76,6 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
     // 时间节点（Minecraft dayTime）
     public static final int DAY_START = 1000;    // 日出
     public static final int DAY_END = 12000;     // 日落（白天休息时间）
-    public static final int NIGHT_END = 23000;   // 日出前（黑天休息时间）
     
     private boolean hasBoundMachine = false;
     @Nullable
@@ -95,6 +104,15 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
     private long lastCheckTick = 0;
     private int lastDayPhase = -1; // 上一次的时间段：0=白天, 1=黑夜, -1=未初始化
     private boolean lastMachineActive = true; // 上一次设置的打单机状态，避免重复设置
+
+    /**
+     * 「结构移动」而不是「拆除」：由 {@code ScheduleBoardBlock#onRemove} 在 {@code moved=true} 时打标。
+     *
+     * <p>sable 装配/拆解会用 {@code setBlockState(pos, air, true)} 搬方块，原位置同样会走
+     * {@code onRemove → setRemoved}。搬家时数据已经被整体带到新位置，这里既不能当成拆除去
+     * 停用自动化、也不能播报「已停止」，否则玩家会以为船上的店被拆了。
+     */
+    private boolean movedSilently;
     
     /** 27 本食谱。只经 GUI 放取，不注册 item capability（防漏斗抽走）。 */
     private NonNullList<ItemStack> recipeBooks = NonNullList.withSize(RECIPE_SLOTS, ItemStack.EMPTY);
@@ -140,6 +158,12 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
     }
 
     public void bindMachine(BlockPos machinePos) {
+        // 改绑到另一台机器：把旧机器的激活缓存摘掉，否则旧坐标会一直留在已激活集合里，
+        // 按最近打单机选机器时会选中已经不存在的旧位置
+        if (this.hasBoundMachine && this.boundMachinePos != null && !this.boundMachinePos.equals(machinePos)
+                && this.autoEnabled && this.level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+            ActivationCache.deactivate(serverLevel, this.boundMachinePos);
+        }
         this.boundMachinePos = machinePos;
         this.hasBoundMachine = true;
         this.setChanged();
@@ -152,9 +176,34 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
         }
     }
 
+    /**
+     * 绑定的打单机现在是否真的就在那个位置。
+     *
+     * <p>结构被搬迁（sable 装配 / 拆解、活塞推）或打单机被单独拆掉后，存档里的坐标可能指着空气。
+     * 交给右键入口判断：目标不在就允许重新绑定，避免卡在「显示已绑定、却永远找不到机器」。
+     */
+    public boolean isBoundMachinePresent(Level level) {
+        if (!this.hasBoundMachine || this.boundMachinePos == null || level == null) {
+            return false;
+        }
+        BlockEntity be = level.getBlockEntity(this.boundMachinePos);
+        return be != null && be.getClass().getName().contains("OrderMachineBlockEntity");
+    }
+
+    /** 清掉绑定；当前在激活缓存里的打单机一并摘掉，避免旧机器坐标残留成“幽灵打单机”。 */
+    public void clearBinding() {
+        if (this.hasBoundMachine && this.boundMachinePos != null && this.autoEnabled
+                && this.level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+            ActivationCache.deactivate(serverLevel, this.boundMachinePos);
+        }
+        this.boundMachinePos = null;
+        this.hasBoundMachine = false;
+        this.boundMachineLevel = 0;
+        this.setChanged();
+    }
+
     public boolean tryBindNearestMachine(Level level) {
-        if (this.hasBoundMachine) return true;
-        BlockPos nearest = null;
+        if (this.hasBoundMachine) return true;        BlockPos nearest = null;
         double nearestDist = Double.MAX_VALUE;
         for (BlockPos pos : BlockPos.betweenClosed(this.worldPosition.offset(-16, -8, -16), this.worldPosition.offset(16, 8, 16))) {
             BlockEntity be = level.getBlockEntity(pos);
@@ -413,7 +462,7 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
     @Override
     public void setRemoved() {
         super.setRemoved();
-        if (this.hasBoundMachine && this.boundMachinePos != null && this.autoEnabled
+        if (!this.movedSilently && this.hasBoundMachine && this.boundMachinePos != null && this.autoEnabled
                 && this.level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
             ActivationCache.deactivate(serverLevel, this.boundMachinePos);
             // 即时触发停用通知
@@ -421,6 +470,21 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
         }
         if (this.level != null && !this.level.isClientSide) {
             com.icewolf.maidrestaurant.business.core.RecipeBooks.invalidate(this.worldPosition);
+        }
+    }
+
+    /**
+     * 结构移动前调用：本次卸载不算拆除，不停用自动化、不播报。
+     *
+     * <p>但旧坐标要从激活缓存里摘掉：方块实体连同数据会被搬到新位置（排班表会按位移重算
+     * 打单机的新坐标并在新位置激活），旧的「世界坐标世界里的打单机」已经不存在了；不摘的话
+     * 激活缓存会永远留着一个幽灵打单机，按最近打单机归属时会被它抢走。
+     */
+    public void markMovedSilently(Level level) {
+        this.movedSilently = true;
+        if (this.hasBoundMachine && this.boundMachinePos != null && this.autoEnabled
+                && level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+            ActivationCache.deactivate(serverLevel, this.boundMachinePos);
         }
     }
 
@@ -467,15 +531,6 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
         this.touchRecipes();
     }
 
-    /** 非空格子数（诊断用）。 */
-    public int countBooks() {
-        int n = 0;
-        for (ItemStack book : this.recipeBooks) {
-            if (!book.isEmpty()) n++;
-        }
-        return n;
-    }
-
     /** 内容变化后调用：换一个新的版本号并落盘。 */
     public void touchRecipes() {
         this.recipeVersion = RECIPE_VERSION_SEQ.getAndIncrement();
@@ -506,6 +561,15 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
         } else {
             this.boundMachinePos = null;
             this.boundMachineLevel = 0;
+        }
+        // 结构移动（sable 装配/拆解、被活塞推）：自身坐标变了，绑定坐标按同一位移平移。
+        // 普通重进存档时位移为 0，不改变任何东西；旧存档没有 SelfX 时直接跳过，等下一次保存补上。
+        if (this.hasBoundMachine && this.boundMachinePos != null && tag.contains(TAG_SELF_X)) {
+            BlockPos oldSelf = new BlockPos(tag.getInt(TAG_SELF_X), tag.getInt(TAG_SELF_Y), tag.getInt(TAG_SELF_Z));
+            BlockPos delta = this.worldPosition.subtract(oldSelf);
+            if (delta.getX() != 0 || delta.getY() != 0 || delta.getZ() != 0) {
+                this.boundMachinePos = this.boundMachinePos.offset(delta);
+            }
         }
         this.autoEnabled = tag.contains(TAG_AUTO_ENABLED) ? tag.getBoolean(TAG_AUTO_ENABLED) : true;
         this.autoDelivery = tag.contains(TAG_AUTO_DELIVERY) ? tag.getBoolean(TAG_AUTO_DELIVERY) : true;
@@ -554,6 +618,9 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
 
     protected void saveAdditional(CompoundTag tag, net.minecraft.core.HolderLookup.Provider provider) {
         super.saveAdditional(tag, provider);
+        tag.putInt(TAG_SELF_X, this.worldPosition.getX());
+        tag.putInt(TAG_SELF_Y, this.worldPosition.getY());
+        tag.putInt(TAG_SELF_Z, this.worldPosition.getZ());
         tag.putBoolean(TAG_HAS_MACHINE, this.hasBoundMachine);
         if (this.hasBoundMachine && this.boundMachinePos != null) {
             tag.putInt(TAG_MACHINE_X, this.boundMachinePos.getX());

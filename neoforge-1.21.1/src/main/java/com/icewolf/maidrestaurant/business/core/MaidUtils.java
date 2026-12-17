@@ -1,7 +1,6 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
-import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.util.Diag;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -27,7 +26,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.items.IItemHandler;
-import net.neoforged.neoforge.items.ItemHandlerHelper;
 
 public class MaidUtils {
     private static Method GET_X;
@@ -278,7 +276,8 @@ public class MaidUtils {
                 }
             }
             if (bestSide != null) {
-                SpaceUtil.setWalkTarget(maid, bestSide, (float) speed, 1);
+                // 走到目标旁边，但视线仍盯着目标本身（不是自己站的侧边格）
+                SpaceUtil.setWalkAndLookTarget(maid, bestSide, target, (float) speed, 1);
                 return true;
             }
             // 四周都不可站（被顾客围住）：不设无效目标，返回 false，调用方下拍再试（等待顾客走开）
@@ -305,6 +304,28 @@ public class MaidUtils {
      */
     public static void resetMaidState(ServerLevel level, EntityMaid maid) {
         if (maid == null) return;
+        // 她是否还认领着「不是营业中账本里的」请求（本体/别的模组自己发的）：
+        // 是的话说明本体的厨师/侍者行为正在驱动她，这里只能收掉我们自己的东西，
+        // 不能照拆除那套停导航、擦 TARGET_POS、放占块——那会把本体的任务也打断。
+        boolean nativeBusy = false;
+        try {
+            nativeBusy = MaidRestaurantCompat.hasForeignClaims(level, maid);
+        } catch (Throwable ignored) {
+        }
+        if (nativeBusy) {
+            try {
+                MaidRestaurantCompat.releaseBusinessClaims(level, maid);
+            } catch (Throwable ignored) {
+            }
+            try {
+                if (MaidUtils.isOccupied(maid)) {
+                    MaidUtils.setOccupied(maid, false);
+                }
+            } catch (Throwable ignored) {
+            }
+            clearBusinessTags(maid);
+            return;
+        }
         try {
             // 1. 下坐骑 / 从厨凳起身
             try {
@@ -677,6 +698,51 @@ public class MaidUtils {
         return false;
     }
 
+    /** 女仆身上是否挂着本体的任务相位（{@code TARGET_POS} / {@code TARGET_TYPE}）。 */
+    public static boolean hasNativeTaskPhase(EntityMaid maid) {
+        if (maid == null) return false;
+        try {
+            Brain<?> brain = maid.getBrain();
+            return brain.hasMemoryValue(com.mastermarisa.maid_restaurant.init.ModEntities.TARGET_POS.get())
+                    || brain.hasMemoryValue(com.mastermarisa.maid_restaurant.init.ModEntities.TARGET_TYPE.get());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * 现在能不能把营业中的任务派给这位女仆。
+     *
+     * <p>口径（全部来自可公开读取的状态，不 mixin 本体）：
+     * <ul>
+     *   <li>营业中自己：未占用（{@link #isOccupied}）、{@link TaskManager} 无在册任务；</li>
+     *   <li>本体：没有任务相位（{@code TARGET_POS/TARGET_TYPE}），两条请求总线上也没有认领的请求——
+     *       包括玩家用本体系统下的单或其它附属投进总线的请求。本体行为每 ≤60 tick 就会去
+     *       {@code claim} 总线请求，一旦她身上已挂着本体任务，再派我们的活两边会抢
+     *       {@code WALK_TARGET/TARGET_POS}，本体 {@code stop()} 还会无条件擦掉 WALK_TARGET。</li>
+     * </ul>
+     * 刻意不用 {@link #isMaidBusy} / {@link #hasActualWorkSignal}：它们把 WALK_TARGET/PATH/导航
+     * 也算忙，女仆闲逛或跟随主人时导航一直在跑，会把整店候选全过滤掉。
+     */
+    public static boolean isFreeForBusiness(ServerLevel level, EntityMaid maid) {
+        if (maid == null || !maid.isAlive()) return false;
+        try {
+            if (isOccupied(maid)) return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
+        try {
+            if (TaskManager.getInstance().hasMaidTask(maid.getUUID())) return false;
+        } catch (Throwable ignored) {
+        }
+        if (hasNativeTaskPhase(maid)) return false;
+        try {
+            if (MaidRestaurantCompat.hasRequests(level, maid)) return false;
+        } catch (Throwable ignored) {
+        }
+        return true;
+    }
+
     /**
      * 判断目标是否全部在女仆的工作半径内（与女仆餐厅本体同源，直接调用 TLM 的
      * EntityMaid.isWithinRestriction）。家模式下目标必须在工作点的限制半径内；
@@ -696,35 +762,6 @@ public class MaidUtils {
         return true;
     }
 
-    public static EntityMaid findMaid(ServerLevel level, BlockPos center, int range, String taskUid) {
-        List<EntityMaid> maids = (List)level.getEntitiesOfClass(EntityMaid.class, SpaceUtil.worldBox(level, center, range));
-        EntityMaid nearest = null;
-        double minDist = Double.MAX_VALUE;
-        for (EntityMaid m : maids) {
-            // 检查TaskManager任务：避免返回有卡住任务的女仆
-            if (TaskManager.getInstance().hasMaidTask(m.getUUID())) continue;
-            // 半径同源：目标必须在该女仆工作半径内，避免派了任务走不过去被拉回
-            if (!MaidUtils.isWithinMaidRange(m, center)) {
-                continue;
-            }
-            if (MaidUtils.isMaidBusy(m) || !taskMatches(taskUid, MaidUtils.getTaskUid(m))) continue;
-            // 打单机在船上时 center 是 plot 坐标，必须把女仆换算进同一空间再比距离
-            double dist = SpaceUtil.distSqr(m, center);
-            if (dist < minDist) {
-                minDist = dist;
-                nearest = m;
-            }
-        }
-        return nearest;
-    }
-
-    public static EntityMaid findWaiterMaid(ServerLevel level, BlockPos center, int range) {
-        return MaidUtils.findMaid(level, center, range, TASK_WAITER);
-    }
-
-    public static EntityMaid findCookMaid(ServerLevel level, BlockPos center, int range) {
-        return MaidUtils.findMaid(level, center, range, TASK_COOK);
-    }
     
     /**
      * 找一位可以为这台打单机工作的侍者。
@@ -734,13 +771,6 @@ public class MaidUtils {
      */
     public static EntityMaid findBoundWaiterMaid(ServerLevel level, BlockPos center, int range, BlockPos machinePos) {
         return findScopedMaid(level, center, range, machinePos, TASK_WAITER);
-    }
-
-    /**
-     * 找一位可以为这台打单机工作的厨师；判定口径与 {@link #findBoundWaiterMaid} 完全一致。
-     */
-    public static EntityMaid findBoundCookMaid(ServerLevel level, BlockPos center, int range, BlockPos machinePos) {
-        return findScopedMaid(level, center, range, machinePos, TASK_COOK);
     }
 
     /**
@@ -770,11 +800,10 @@ public class MaidUtils {
             if (!RestaurantOwner.canServe(level, m, machinePos)) continue;
             // 半径同源：目标必须在该女仆工作半径内
             if (!MaidUtils.isWithinMaidRange(m, center)) continue;
-            // 只看我们自己的占用标记与 TaskManager 账本：
-            // 不能用 isMaidBusy——车万女仆的大脑几乎时刻持有 WALK_TARGET/PATH（闲逛、本体侍者任务都会写），
+            // 统一「可派」判定：我们自己的占用/任务账本 + 本体任务相位/请求 claim 都算忙。
+            // 不能直接用 isMaidBusy——车万女仆的大脑几乎时刻持有 WALK_TARGET/PATH（闲逛），
             // 一旦把它算成忙碌，所有侍者/厨师候选都会被过滤掉，表现为“整店没人干活”。
-            if (MaidUtils.isOccupied(m)) continue;
-            if (TaskManager.getInstance().hasMaidTask(m.getUUID())) continue;
+            if (!isFreeForBusiness(level, m)) continue;
             double dist = SpaceUtil.distSqr(m, center);
             if (dist < minDist) {
                 minDist = dist;
@@ -811,6 +840,8 @@ public class MaidUtils {
             if (!taskMatches(TASK_WAITER, getTaskUid(m))) continue;
             // 店名闸门：不同餐厅的女仆不参与本店派单
             if (!RestaurantOwner.canServe(level, m, machinePos)) continue;
+            // 统一可派判定：我们自己的占用/任务 + 本体任务相位/请求 claim 都算忙
+            if (!isFreeForBusiness(level, m)) continue;
             double dist = SpaceUtil.distSqr(m, counterPos);
             boolean counterOk = isWithinMaidRange(m, counterPos);
             boolean endOk = (endPos == null) || isWithinMaidRange(m, endPos);
@@ -827,11 +858,6 @@ public class MaidUtils {
         return nearest;
     }
 
-    /** 厨师候选：只在本店（执照店名一致）里挑，没有就是没有。 */
-    public static EntityMaid findCookMaidSmart(ServerLevel level, BlockPos center, int range, BlockPos machinePos) {
-        return findBoundCookMaid(level, center, range, machinePos);
-    }
-
     public static int countItem(IItemHandler inv, ResourceLocation itemId) {
         if (inv == null || itemId == null) {
             return 0;
@@ -846,36 +872,7 @@ public class MaidUtils {
         return count;
     }
 
-    public static int takeItem(IItemHandler from, IItemHandler to, ResourceLocation itemId, int maxCount) {
-        if (from == null || to == null || itemId == null) {
-            return 0;
-        }
-        int taken = 0;
-        for (int i = 0; i < from.getSlots() && taken < maxCount; ++i) {
-            int toTake;
-            ItemStack extracted;
-            ResourceLocation rl;
-            ItemStack stack = from.getStackInSlot(i);
-            if (stack.isEmpty() || !itemId.equals((Object)(rl = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()))) || (extracted = from.extractItem(i, toTake = Math.min(stack.getCount(), maxCount - taken), false)).isEmpty()) continue;
-            ItemStack remainder = ItemHandlerHelper.insertItemStacked((IItemHandler)to, (ItemStack)extracted, (boolean)false);
-            taken += extracted.getCount() - remainder.getCount();
-            if (remainder.isEmpty()) continue;
-            from.insertItem(i, remainder, false);
-        }
-        return taken;
-    }
-
-    public static int transferFromMaid(EntityMaid maid, String itemId, int maxCount, IItemHandler target) {
-        IItemHandler maidInv = MaidUtils.getInventory(maid);
-        if (maidInv == null || target == null) {
-            return 0;
-        }
-        ResourceLocation rl = ResourceLocation.tryParse(itemId);
-        return MaidUtils.takeItem(maidInv, target, rl, maxCount);
-    }
-
     // ========== 排班表配置检查 ==========
-    public static final int SCHED_AUTO_ENABLED = 0;
     public static final int SCHED_AUTO_DELIVERY = 1;
     public static final int SCHED_AUTO_PACKAGING = 2;
     public static final int SCHED_AUTO_COOKING = 3;

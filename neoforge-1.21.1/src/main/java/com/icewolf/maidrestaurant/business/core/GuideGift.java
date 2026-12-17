@@ -33,16 +33,4 @@ public final class GuideGift {
         }
     }
 
-    /** 给命令/调试用：无条件发一本（不写标记）。 */
-    public static void giveNow(ServerPlayer player) {
-        ItemStack book = new ItemStack(ModItems.GUIDE_BOOK.get());
-        if (!player.getInventory().add(book)) {
-            player.drop(book, false);
-        }
-    }
-
-    /** 便于将来做「书丢了再领一次」的入口。 */
-    public static void resetFlag(ServerPlayer player) {
-        player.getPersistentData().remove(KEY);
-    }
 }

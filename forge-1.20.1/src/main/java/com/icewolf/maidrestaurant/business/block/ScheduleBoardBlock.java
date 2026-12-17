@@ -104,6 +104,10 @@ public class ScheduleBoardBlock extends BaseEntityBlock {
             return InteractionResult.PASS;
         }
         ScheduleBoardBlockEntity board = (ScheduleBoardBlockEntity)be;
+        // 绑定的打单机已经不在原位（结构被移动、机器被单独拆掉）：先清掉失效绑定再重绑
+        if (board.hasBoundMachine() && !board.isBoundMachinePresent(level)) {
+            board.clearBinding();
+        }
         // 尝试自动绑定最近的打单机
         if (!board.hasBoundMachine()) {
             if (board.tryBindNearestMachine(level)) {
@@ -136,12 +140,20 @@ public class ScheduleBoardBlock extends BaseEntityBlock {
     public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean moved) {
         if (!state.is(newState.getBlock())) {
             if (!level.isClientSide) {
-                popResource(level, pos, new ItemStack(ModItems.SCHEDULE_BOARD.get()));
-                net.minecraft.world.level.block.entity.BlockEntity be = level.getBlockEntity(pos);
-                if (be instanceof ScheduleBoardBlockEntity board) {
-                    for (net.minecraft.world.item.ItemStack book : board.getRecipeBooks()) {
-                        if (!book.isEmpty()) {
-                            popResource(level, pos, book.copy());
+                if (moved) {
+                    // 结构移动（活塞推动 / 可移动结构）：方块实体连同 NBT 一起搬走，这里不掉落，
+                    // 也不让 setRemoved 把自动化当成「拆除」停掉。
+                    if (level.getBlockEntity(pos) instanceof ScheduleBoardBlockEntity board) {
+                        board.markMovedSilently(level);
+                    }
+                } else {
+                    popResource(level, pos, new ItemStack(ModItems.SCHEDULE_BOARD.get()));
+                    net.minecraft.world.level.block.entity.BlockEntity be = level.getBlockEntity(pos);
+                    if (be instanceof ScheduleBoardBlockEntity board) {
+                        for (net.minecraft.world.item.ItemStack book : board.getRecipeBooks()) {
+                            if (!book.isEmpty()) {
+                                popResource(level, pos, book.copy());
+                            }
                         }
                     }
                 }

@@ -3,7 +3,6 @@ package com.icewolf.maidrestaurant.business.core;
 import cn.breezeth.ordertocook.block.entity.OrderMachineBlockEntity;
 import cn.breezeth.ordertocook.core.ModConstants;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
-import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.block.OrderClipBlock;
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
@@ -20,8 +19,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.entity.ai.memory.MemoryModuleType;
-import net.minecraft.world.entity.ai.memory.WalkTarget;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
@@ -441,6 +438,7 @@ public class OrderFetchBridge {
                 MaidUtils.moveToSide(maid, machine, MOVEMENT_SPEED);
                 return;
             }
+            MaidUtils.setLookTarget(maid, machine);
             if (!takeOrderFromMachine(level, maid, machine, orderId, data)) {
                 giveUp(level, maid, data, "打单机内订单已不存在");
                 return;
@@ -482,6 +480,7 @@ public class OrderFetchBridge {
             MaidUtils.moveToSide(maid, counter, MOVEMENT_SPEED);
             return;
         }
+        MaidUtils.setLookTarget(maid, counter);
 
         // 取得订单引用与实时 NBT（此步不移除源物品）
         ItemStack order;
@@ -798,6 +797,7 @@ public class OrderFetchBridge {
             MaidUtils.moveToSide(maid, clipPos, MOVEMENT_SPEED);
             return;
         }
+        MaidUtils.setLookTarget(maid, clipPos);
         IItemHandler inv = MaidUtils.getInventory(maid);
         String orderId = data.getString(F_ORDER_ID);
         ItemStack moving = extractOrderFromInventory(inv, orderId);

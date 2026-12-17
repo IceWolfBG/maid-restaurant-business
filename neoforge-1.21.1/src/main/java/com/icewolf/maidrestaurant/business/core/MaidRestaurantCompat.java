@@ -4,6 +4,11 @@ import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import com.mastermarisa.maid_restaurant.api.ICookCapability;
 import com.mastermarisa.maid_restaurant.api.IMaidStorage;
 import com.mastermarisa.maid_restaurant.core.request.CookingRequestBus;
+import com.mastermarisa.maid_restaurant.core.cook.CookCapabilityRegistry;
+import com.mastermarisa.maid_restaurant.core.storage.MaidStorageRegistry;
+import com.mastermarisa.maid_restaurant.data.zone.ZoneSlot;
+import com.mastermarisa.maid_restaurant.data.zone.ZoneStorage;
+import com.mastermarisa.maid_restaurant.maid.ChefScheduler;
 import com.mastermarisa.maid_restaurant.core.request.RequestBus;
 import com.mastermarisa.maid_restaurant.core.request.RequestPool;
 import com.mastermarisa.maid_restaurant.core.request.ServingRequestBus;
@@ -11,10 +16,8 @@ import com.mastermarisa.maid_restaurant.data.restaurant.RestaurantKey;
 import com.mastermarisa.maid_restaurant.data.task_data.ChefInformation;
 import com.mastermarisa.maid_restaurant.data.zone.AbstractZone;
 import com.mastermarisa.maid_restaurant.init.ModTaskDataKeys;
-import com.mastermarisa.maid_restaurant.maid.behavior.TargetType;
 import com.mastermarisa.maid_restaurant.utils.BlockUsageUtil;
 import com.mastermarisa.maid_restaurant.utils.MemoryUtil;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -138,9 +141,18 @@ public final class MaidRestaurantCompat {
         }
     }
 
-    /** {@code RequestPool.Entry.owner} 是私有字段，跨版本字段名可能变，按「UUID 类型的实例字段」找一次。 */
+    /** {@code RequestPool.Entry.owner} 是私有字段，跨版本字段名可能变，按字段名找一次。 */
     private static final Map<Class<?>, Field> OWNER_FIELDS = new HashMap<Class<?>, Field>();
 
+    /**
+     * 找 {@code RequestPool.Entry} 的 owner 字段。
+     *
+     * <p><b>不能取「第一个 UUID 字段」</b>：0.5.x 的 Entry 声明顺序是 {@code id, request, owner}，
+     * 第一个 UUID 字段其实是 {@code id}。旧实现按类型取第一个，1.21.1 上（0.5.6 删掉了
+     * {@code RequestBus#release}，走这条反射清理）会把条目的 id 置空而不是清 owner——
+     * claim 没释放，存档保存时 {@code putUUID("id", null)} 还可能直接炸。
+     * 这里按字段名 {@code owner} 找，找不到再退回「非 id 的 UUID 字段」。
+     */
     private static Field ownerField(Class<?> type) {
         if (OWNER_FIELDS.containsKey(type)) {
             return OWNER_FIELDS.get(type);
@@ -149,15 +161,151 @@ public final class MaidRestaurantCompat {
         for (Field field : type.getDeclaredFields()) {
             if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
             if (field.getType() != UUID.class) continue;
-            try {
-                field.setAccessible(true);
-                found = field;
+            if ("owner".equals(field.getName())) {
+                try {
+                    field.setAccessible(true);
+                    found = field;
+                } catch (Throwable ignored) {
+                }
                 break;
-            } catch (Throwable ignored) {
+            }
+        }
+        if (found == null) {
+            for (Field field : type.getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+                if (field.getType() != UUID.class) continue;
+                if ("id".equals(field.getName())) continue;
+                try {
+                    field.setAccessible(true);
+                    found = field;
+                    break;
+                } catch (Throwable ignored) {
+                }
             }
         }
         OWNER_FIELDS.put(type, found);
         return found;
+    }
+
+    // ==================== 区分「营业中账本里的请求」与「本体/别人发的请求」 ====================
+
+    /**
+     * 该女仆在两条本体请求总线上，是否还认领着<b>不是营业中账本里发出去</b>的请求
+     * （即玩家用本体系统下的单、其它附属放进总线的请求）。
+     *
+     * <p>{@link #hasRequests} 不分来源，会把营业中自己发的烹饪请求也算进去；重置流程要据此决定
+     * 「能不能当成本体在干活、从而不动她的相位/占块/导航」，必须区分来源。
+     */
+    public static boolean hasForeignClaims(ServerLevel level, EntityMaid maid) {
+        if (level == null || maid == null) return false;
+        UUID id = maid.getUUID();
+        // 送餐总线营业中从不投递 → 上面任何属于她的 claim 都是别人的
+        try {
+            if (hasForeignClaim(ServingRequestBus.getInstance(level), id, java.util.Collections.emptySet())) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            return hasForeignClaim(CookingRequestBus.getInstance(level), id, businessRequestIds(level));
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /** 只释放该女仆在烹饪总线上属于营业中账本（{@link CookingLedger}）的 claim，不动别的请求。 */
+    public static void releaseBusinessClaims(ServerLevel level, EntityMaid maid) {
+        if (level == null || maid == null) return;
+        try {
+            RequestBus<?> bus = CookingRequestBus.getInstance(level);
+            UUID id = maid.getUUID();
+            java.util.Set<UUID> ours = businessRequestIds(level);
+            boolean changed = false;
+            for (UUID key : poolKeys(bus)) {
+                Object pool = poolOf(bus, key);
+                if (pool == null) continue;
+                for (Object row : rowsOf(pool)) {
+                    if (row == null) continue;
+                    Field owner = ownerField(row.getClass());
+                    if (owner == null) continue;
+                    try {
+                        if (!id.equals(owner.get(row))) continue;
+                        UUID rid = entryId(row);
+                        if (rid != null && ours.contains(rid)) {
+                            owner.set(row, null);
+                            changed = true;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (changed) {
+                bus.setDirty();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean hasForeignClaim(RequestBus<?> bus, UUID maidId, java.util.Set<UUID> ourIds) {
+        for (UUID key : poolKeys(bus)) {
+            Object pool = poolOf(bus, key);
+            if (pool == null) continue;
+            for (Object row : rowsOf(pool)) {
+                if (row == null) continue;
+                Field owner = ownerField(row.getClass());
+                if (owner == null) continue;
+                try {
+                    if (!maidId.equals(owner.get(row))) continue;
+                    UUID rid = entryId(row);
+                    if (rid == null || !ourIds.contains(rid)) {
+                        return true;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 营业中账本（{@link CookingLedger}）里记过的全部 request id。 */
+    private static java.util.Set<UUID> businessRequestIds(ServerLevel level) {
+        java.util.Set<UUID> ids = new java.util.HashSet<UUID>();
+        try {
+            for (CookingLedger.Rec rec : CookingLedger.get(level).snapshot()) {
+                if (rec.id != null) ids.add(rec.id);
+            }
+        } catch (Throwable ignored) {
+        }
+        return ids;
+    }
+
+    private static Object poolOf(RequestBus<?> bus, UUID key) {
+        try {
+            Method m = method(RequestBus.class, "pool", UUID.class);
+            return m == null ? null : m.invoke(bus, key);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static List<?> rowsOf(Object pool) {
+        try {
+            Method m = method(pool.getClass(), "getEntries");
+            Object rows = m == null ? null : m.invoke(pool);
+            return rows instanceof List<?> list ? list : java.util.Collections.emptyList();
+        } catch (Throwable ignored) {
+            return java.util.Collections.emptyList();
+        }
+    }
+
+    private static UUID entryId(Object row) {
+        try {
+            Method m = row.getClass().getMethod("getId");
+            Object v = m.invoke(row);
+            return v instanceof UUID uuid ? uuid : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static boolean hasClaimed(RequestBus<?> bus, EntityMaid maid) {
@@ -203,10 +351,7 @@ public final class MaidRestaurantCompat {
         }
     }
 
-    // ==================== 0.5.3 / 0.5.4a API 兼容 ====================
-    // 0.5.4a 把 CapabilityRegistry 改名为 CookCapabilityRegistry、StorageRegistry 改名为
-    // MaidStorageRegistry、ChefScheduler 从 utils 挪到 maid 包；直接编译期引用旧类会在新版本
-    // 加载时 NoClassDefFoundError。这里统一反射调用，两版都能跑。
+    // ==================== 反射工具（仅保留跨 loader / 非公开字段需要的反射） ====================
 
     private static Class<?> classOrNull(String... names) {
         for (String name : names) {
@@ -224,7 +369,11 @@ public final class MaidRestaurantCompat {
         if (owner == null) {
             return null;
         }
-        String key = owner.getName() + "#" + name + "/" + params.length;
+        StringBuilder keyBuf = new StringBuilder(owner.getName()).append('#').append(name).append('(');
+        for (Class<?> p : params) {
+            keyBuf.append(p == null ? "null" : p.getName()).append(',');
+        }
+        String key = keyBuf.append(')').toString();
         Method cached = METHOD_CACHE.get(key);
         if (cached != null) {
             return cached;
@@ -240,116 +389,68 @@ public final class MaidRestaurantCompat {
         }
     }
 
-    private static Class<?> schedulerClass() {
-        return classOrNull(
-                "com.mastermarisa.maid_restaurant.maid.ChefScheduler",
-                "com.mastermarisa.maid_restaurant.utils.ChefScheduler");
+    /** 厨师执照物品（0.5.6 起固定在 {@code ChefScheduler#getChefLicense}）。 */
+    public static ItemStack chefLicense(EntityMaid maid) {
+        if (maid == null) {
+            return ItemStack.EMPTY;
+        }
+        try {
+            ItemStack stack = ChefScheduler.getChefLicense(maid);
+            return stack == null ? ItemStack.EMPTY : stack;
+        } catch (Throwable ignored) {
+            return ItemStack.EMPTY;
+        }
     }
 
-    /** 本体调度器是否存在；不存在时调用方应把区域视为「未知」而不是「没划」。 */
-    public static boolean schedulerAvailable() {
-        return schedulerClass() != null;
-    }
-
-    private static Object callScheduler(String name, EntityMaid maid, Class<?> returnType) {
+    public static AbstractZone workZone(EntityMaid maid) {
         if (maid == null) {
             return null;
         }
-        Class<?> owner = schedulerClass();
-        Method m = method(owner, name, EntityMaid.class);
-        if (m == null) {
-            return null;
-        }
         try {
-            Object value = m.invoke(null, maid);
-            return returnType.isInstance(value) ? value : null;
+            return ChefScheduler.getWorkZone(maid);
         } catch (Throwable ignored) {
             return null;
         }
     }
 
-    /** 厨师执照物品（两版都在 ChefScheduler#getChefLicense）。 */
-    public static ItemStack chefLicense(EntityMaid maid) {
-        Object value = callScheduler("getChefLicense", maid, ItemStack.class);
-        return value instanceof ItemStack stack ? stack : ItemStack.EMPTY;
-    }
-
-    public static AbstractZone workZone(EntityMaid maid) {
-        Object value = callScheduler("getWorkZone", maid, AbstractZone.class);
-        return value instanceof AbstractZone zone ? zone : null;
-    }
-
     public static AbstractZone storageZone(EntityMaid maid) {
-        Object value = callScheduler("getStorageZone", maid, AbstractZone.class);
-        return value instanceof AbstractZone zone ? zone : null;
+        if (maid == null) {
+            return null;
+        }
+        try {
+            return ChefScheduler.getStorageZone(maid);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
-    public static AbstractZone prepZone(EntityMaid maid) {
-        Object value = callScheduler("getPrepZone", maid, AbstractZone.class);
-        return value instanceof AbstractZone zone ? zone : null;
-    }
-
-    // -------- 厨具能力注册表 --------
-
-    private static Class<?> capabilityRegistryClass() {
-        return classOrNull(
-                "com.mastermarisa.maid_restaurant.core.cook.CookCapabilityRegistry",
-                "com.mastermarisa.maid_restaurant.capability.CapabilityRegistry");
-    }
+    // -------- 厨具能力 / 女仆存储注册表（0.5.6 起为 CookCapabilityRegistry / MaidStorageRegistry） --------
 
     public static ICookCapability capability(ResourceLocation id) {
         if (id == null) {
             return null;
         }
-        Class<?> owner = capabilityRegistryClass();
-        Method m = method(owner, "get", ResourceLocation.class);
-        if (m == null) {
-            return null;
-        }
         try {
-            Object value = m.invoke(null, id);
-            return value instanceof ICookCapability capability ? capability : null;
+            return CookCapabilityRegistry.get(id);
         } catch (Throwable ignored) {
             return null;
         }
     }
 
-    @SuppressWarnings("unchecked")
     public static Collection<ICookCapability> allCapabilities() {
-        Class<?> owner = capabilityRegistryClass();
-        Method m = method(owner, "getAll");
-        if (m == null) {
-            return Collections.emptyList();
-        }
         try {
-            Object value = m.invoke(null);
-            return value instanceof Collection<?> collection
-                    ? (Collection<ICookCapability>) collection
-                    : Collections.emptyList();
+            return CookCapabilityRegistry.getAll();
         } catch (Throwable ignored) {
             return Collections.emptyList();
         }
-    }
-
-    // -------- 女仆存储注册表 --------
-
-    private static Class<?> storageRegistryClass() {
-        return classOrNull(
-                "com.mastermarisa.maid_restaurant.core.storage.MaidStorageRegistry",
-                "com.mastermarisa.maid_restaurant.core.storage.StorageRegistry");
     }
 
     public static boolean registerStorage(IMaidStorage storage) {
         if (storage == null) {
             return false;
         }
-        Class<?> owner = storageRegistryClass();
-        Method m = method(owner, "register", IMaidStorage.class);
-        if (m == null) {
-            return false;
-        }
         try {
-            m.invoke(null, storage);
+            MaidStorageRegistry.register(storage);
             return true;
         } catch (Throwable ignored) {
             return false;
@@ -360,61 +461,27 @@ public final class MaidRestaurantCompat {
         if (level == null || pos == null) {
             return null;
         }
-        Class<?> owner = storageRegistryClass();
-        Method m = method(owner, "tryGetAt", Level.class, BlockPos.class);
-        if (m == null) {
-            return null;
-        }
         try {
-            Object value = m.invoke(null, level, pos);
-            return value instanceof IMaidStorage storage ? storage : null;
+            return MaidStorageRegistry.tryGetAt(level, pos);
         } catch (Throwable ignored) {
             return null;
         }
     }
 
-    // -------- ChefInformation 区域读写（0.5.4a 返回 AbstractZone，0.5.3 返回 CombinedZoneWrapper） --------
+    // -------- ChefInformation 区域读写 --------
 
-    private static Object infoZone(ChefInformation info, String getter) {
-        if (info == null) {
-            return null;
-        }
-        Method m = method(ChefInformation.class, getter);
-        if (m == null) {
-            return null;
-        }
-        try {
-            return m.invoke(info);
-        } catch (Throwable ignored) {
-            return null;
-        }
+    /** 取 ChefInformation 当前的备餐区（没配置过返回 null）。 */
+    public static Object prepZoneOf(ChefInformation info) {
+        return info == null ? null : info.getPrepZone();
     }
 
-    /** 用指定的备餐区克隆一份 ChefInformation；两版构造参数类型不同，按可赋值性挑构造器。 */
+    /** 用指定的备餐区克隆一份 ChefInformation（保留 work/storage 不变）。 */
     public static ChefInformation withPrep(ChefInformation info, Object prep) {
         if (info == null) {
             return null;
         }
-        Object work = infoZone(info, "getWorkZone");
-        Object storage = infoZone(info, "getStorageZone");
-        try {
-            for (Constructor<?> ctor : ChefInformation.class.getConstructors()) {
-                Class<?>[] types = ctor.getParameterTypes();
-                if (types.length != 3) {
-                    continue;
-                }
-                if (!fits(types[0], work) || !fits(types[1], storage) || !fits(types[2], prep)) {
-                    continue;
-                }
-                return (ChefInformation) ctor.newInstance(work, storage, prep);
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
-    }
-
-    private static boolean fits(Class<?> type, Object value) {
-        return value == null || type.isInstance(value);
+        return new ChefInformation(info.getWorkZone(), info.getStorageZone(),
+                prep instanceof AbstractZone zone ? zone : null);
     }
 
     /**
@@ -431,80 +498,49 @@ public final class MaidRestaurantCompat {
         if (maid == null) {
             return;
         }
-        Class<?> zoneStorage = classOrNull("com.mastermarisa.maid_restaurant.data.zone.ZoneStorage");
-        Class<?> zoneSlot = classOrNull("com.mastermarisa.maid_restaurant.data.zone.ZoneSlot");
-        if (zoneStorage == null || zoneSlot == null || !zoneSlot.isEnum()) {
-            return;
-        }
         try {
             ItemStack license = chefLicense(maid);
             if (license.isEmpty()) {
                 return;
             }
-            Method get = zoneStorage.getMethod("get", ItemStack.class, zoneSlot);
-            Object work = get.invoke(null, license, Enum.valueOf((Class<Enum>) zoneSlot, "WORK"));
-            Object storage = get.invoke(null, license, Enum.valueOf((Class<Enum>) zoneSlot, "STORAGE"));
-            Object prep = get.invoke(null, license, Enum.valueOf((Class<Enum>) zoneSlot, "PREP"));
-            if (work == null && storage == null && prep == null) {
-                return;
-            }
+            AbstractZone work = ZoneStorage.get(license, ZoneSlot.WORK);
+            AbstractZone storage = ZoneStorage.get(license, ZoneSlot.STORAGE);
+            AbstractZone prep = ZoneStorage.get(license, ZoneSlot.PREP);
             ChefInformation info = maid.getData(ModTaskDataKeys.CHEF_INFO);
-            Object currentWork = infoZone(info, "getWorkZone");
-            Object currentStorage = infoZone(info, "getStorageZone");
-            if (Objects.equals(work, currentWork) && Objects.equals(storage, currentStorage)) {
+            AbstractZone currentWork = info == null ? null : info.getWorkZone();
+            AbstractZone currentStorage = info == null ? null : info.getStorageZone();
+            AbstractZone currentPrep = info == null ? null : info.getPrepZone();
+            boolean overridden = OtcStorages.hasServingZone(maid);
+            // 上次退出/崩溃时临时备餐区可能被写进了存档：内存里已无顶替记录、但当前 prep 还是
+            // 我们的 OrderedPointZone → 属于残留，按执照上的原备餐区还原；正常顶替期间保留当前值。
+            boolean stale = !overridden && OtcStorages.isServingZoneObject(currentPrep);
+            boolean hasLicenseZones = work != null || storage != null || prep != null;
+            if (!hasLicenseZones && !stale) {
                 return;
             }
-            // 备餐区可能正被我们的「直接落菜」临时顶掉：保留当前值，别用执照里玩家划的覆盖
-            Object effectivePrep = OtcStorages.hasServingZone(maid)
-                    ? infoZone(info, "getPrepZone")
-                    : prep;
-            ChefInformation next = withZones(work, storage, effectivePrep);
-            if (next != null) {
-                maid.setData(ModTaskDataKeys.CHEF_INFO, next);
+            AbstractZone effectiveWork = hasLicenseZones ? work : currentWork;
+            AbstractZone effectiveStorage = hasLicenseZones ? storage : currentStorage;
+            AbstractZone effectivePrep = overridden ? currentPrep : prep;
+            if (Objects.equals(effectiveWork, currentWork)
+                    && Objects.equals(effectiveStorage, currentStorage)
+                    && Objects.equals(effectivePrep, currentPrep)) {
+                return;
             }
+            maid.setData(ModTaskDataKeys.CHEF_INFO,
+                    new ChefInformation(effectiveWork, effectiveStorage, effectivePrep));
         } catch (Throwable ignored) {
         }
-    }
-
-    private static ChefInformation withZones(Object work, Object storage, Object prep) {
-        try {
-            for (Constructor<?> ctor : ChefInformation.class.getConstructors()) {
-                Class<?>[] types = ctor.getParameterTypes();
-                if (types.length == 3
-                        && fits(types[0], work) && fits(types[1], storage) && fits(types[2], prep)) {
-                    return (ChefInformation) ctor.newInstance(work, storage, prep);
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
     }
 
     /**
-     * 构造一份「落点优先、冰箱兜底」的备餐区。
+     * 构造一份「落点优先、冰箱兜底」的备餐区：按加入顺序遍历，先试操作台、满了再试冰箱。
      *
-     * <p>0.5.3 有 {@code CombinedZoneWrapper}（顺序遍历），0.5.4a 删掉了它；新版本用我们自己的
-     * {@link OrderedPointZone}，同样保证先试操作台、满了再试冰箱。两版都通过反射构造，避免编译期
-     * 引用只在某一个版本存在的类。
+     * <p>本体 {@code PointsetZone} 用 {@code ConcurrentSkipListSet}，遍历顺序按坐标排序，
+     * 会把冰箱排在操作台前面；所以用自带的有序点集 {@link OrderedPointZone}。
      */
     public static Object orderedZone(List<BlockPos> ordered) {
         if (ordered == null || ordered.isEmpty()) {
             return null;
-        }
-        Class<?> combined = classOrNull("com.mastermarisa.maid_restaurant.data.zone.CombinedZoneWrapper");
-        if (combined != null) {
-            try {
-                List<Object> parts = new ArrayList<Object>();
-                for (BlockPos pos : ordered) {
-                    com.mastermarisa.maid_restaurant.data.zone.PointsetZone point =
-                            new com.mastermarisa.maid_restaurant.data.zone.PointsetZone();
-                    point.add(pos);
-                    parts.add(point);
-                }
-                Constructor<?> ctor = combined.getConstructor(List.class);
-                return ctor.newInstance(parts);
-            } catch (Throwable ignored) {
-            }
         }
         OrderedPointZone zone = new OrderedPointZone();
         for (BlockPos pos : ordered) {
@@ -518,16 +554,10 @@ public final class MaidRestaurantCompat {
     }
 
     /**
-     * 注册我们自己的有序点集区域类型（0.5.4a 没有 CombinedZoneWrapper 时用于备餐区）。
-     *
-     * <p>0.5.3 仍然有 {@code CombinedZoneWrapper}，{@link #orderedZone} 会走本体那个，不需要注册；
-     * 只有在 0.5.4a 才把 {@code OrderedPointZone} 塞进本体的区域注册表——不注册的话
+     * 把 {@link OrderedPointZone} 登记进本体的区域注册表——不注册的话
      * {@code ChefInformation.serializeNBT} 会直接抛 {@code IllegalArgumentException}（写档即崩）。
      */
     public static void registerOrderedZone() {
-        if (classOrNull("com.mastermarisa.maid_restaurant.data.zone.CombinedZoneWrapper") != null) {
-            return;
-        }
         try {
             AbstractZone.REGISTRY.register(
                     ResourceLocation.fromNamespaceAndPath("maid_restaurant_business", "serving_point_zone"),
@@ -616,47 +646,19 @@ public final class MaidRestaurantCompat {
 
     // ==================== 烹饪请求入队 ====================
 
-    /**
-     * 把一条烹饪请求投进总线。
-     *
-     * <p>0.5.3 是 {@code enqueue(UUID, CookingRequest)}，0.5.4a 加了 {@code createdAt}（用于 24000t
-     * 超时清理），签名变成三参。直接调两参在 0.5.4a 上是 {@code NoSuchMethodError}。
-     */
+    /** 把一条烹饪请求投进总线（0.5.6 的 {@code enqueue(restaurant, request, createdAt)}）。 */
     public static boolean enqueueCooking(ServerLevel level, UUID restaurant, Object request) {
-        if (restaurant == null || request == null) {
+        if (restaurant == null || request == null
+                || !(request instanceof com.mastermarisa.maid_restaurant.core.request.CookingRequest cooking)) {
             return false;
         }
-        Object bus;
         try {
-            bus = com.mastermarisa.maid_restaurant.core.request.CookingRequestBus.getInstance(level);
-        } catch (Throwable t) {
+            CookingRequestBus.getInstance(level)
+                    .enqueue(restaurant, cooking, level == null ? 0L : level.getGameTime());
+            return true;
+        } catch (Throwable ignored) {
             return false;
         }
-        Class<?> owner = com.mastermarisa.maid_restaurant.core.request.CookingRequestBus.class;
-        Method withTime = method(owner, "enqueue", UUID.class, request.getClass(), long.class);
-        if (withTime == null) {
-            // 形参声明的是 CookingRequest，实际类也是它；取不到就退回按 CookingRequest 找
-            withTime = method(owner, "enqueue", UUID.class,
-                    com.mastermarisa.maid_restaurant.core.request.CookingRequest.class, long.class);
-        }
-        if (withTime != null) {
-            try {
-                long now = level == null ? 0L : level.getGameTime();
-                withTime.invoke(bus, restaurant, request, now);
-                return true;
-            } catch (Throwable ignored) {
-            }
-        }
-        Method plain = method(owner, "enqueue", UUID.class,
-                com.mastermarisa.maid_restaurant.core.request.CookingRequest.class);
-        if (plain != null) {
-            try {
-                plain.invoke(bus, restaurant, request);
-                return true;
-            } catch (Throwable ignored) {
-            }
-        }
-        return false;
     }
 
     /**

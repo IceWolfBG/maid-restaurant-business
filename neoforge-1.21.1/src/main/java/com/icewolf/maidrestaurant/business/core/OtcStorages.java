@@ -9,7 +9,6 @@ import java.util.List;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.NonNullList;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
@@ -269,22 +268,28 @@ public final class OtcStorages {
      *
      * <p>为什么要这么做：本体落菜只看 {@code ChefInformation.prepZone}，没有“给这次请求指定落点”
      * 的入口。所以派发器只能在厨师<b>认领了我们的请求期间</b>把 prepZone 顶掉，请求一结束就还原
-     * （见 {@link #restoreServingZone}）。原值整份保存在内存快照里，不写回 NBT 也不污染玩家配置。
+     * （见 {@link #restoreServingZone}）。原备餐区保存在内存快照里；只有厨师「此刻只认领了我们的请求」
+     * 时才会顶替，请求一结束立刻还原，避免把本体自己的烹饪任务引到操作台。
      *
-     * <p>风险边界：如果服务器在“顶掉期间”被强行杀掉，prepZone 会以操作台的形式留在存档里。
-     * 这不会导致错乱（操作台本来就是合法落点），玩家重新划一次备餐区即可。
+     * <p>风险边界：如果服务器在“顶掉期间”被强行杀掉/直接退出，prepZone 会以操作台的形式留在存档里。
+     * 下次加载后由 {@link #hasStaleServingZone} 识别残留并按执照还原（见 syncZonesFromLicense 与亏底扫描）。
      */
     private static final Map<java.util.UUID, ServingZone> SERVING_ZONES = new HashMap<java.util.UUID, ServingZone>();
 
-    /** 一次“顶掉”的快照：原 ChefInformation + 当前落点 + 溢出落点 + 最后一次使用时刻。 */
+    /** 一次“顶掉”的快照：原始备餐区 + 当前落点 + 溢出落点 + 最后一次使用时刻。 */
     private static final class ServingZone {
         final com.mastermarisa.maid_restaurant.data.task_data.ChefInformation original;
+        /** 顶替前玩家原本的备餐区（可能为 null）；还原只回写这一项，不整份覆盖 work/storage。 */
+        final Object originalPrep;
+        /** 当前写进 ChefInformation 的有序点集（用来识别「现在这份还是不是我们顶的」）。 */
+        Object appliedPrep;
         BlockPos landing;
         List<BlockPos> overflow = java.util.Collections.emptyList();
         long lastUsed;
 
-        ServingZone(com.mastermarisa.maid_restaurant.data.task_data.ChefInformation original) {
+        ServingZone(com.mastermarisa.maid_restaurant.data.task_data.ChefInformation original, Object originalPrep) {
             this.original = original;
+            this.originalPrep = originalPrep;
         }
     }
 
@@ -330,19 +335,16 @@ public final class OtcStorages {
         try {
             long now = maid.level() == null ? 0L : maid.level().getGameTime();
             ServingZone zone = SERVING_ZONES.get(maid.getUUID());
-            if (zone != null && landing.equals(zone.landing)) {
-                zone.lastUsed = now;
-                return true;
-            }
             com.mastermarisa.maid_restaurant.data.task_data.ChefInformation info =
                     maid.getData(com.mastermarisa.maid_restaurant.init.ModTaskDataKeys.CHEF_INFO);
             if (info == null) {
                 // 厨师还没划过工作区/储存区，本体根本不会做菜，不必也不该改动
                 return false;
             }
-            if (zone == null) {
-                zone = new ServingZone(info);
-                SERVING_ZONES.put(maid.getUUID(), zone);
+            Object currentPrep = MaidRestaurantCompat.prepZoneOf(info);
+            if (zone != null && landing.equals(zone.landing) && isServingZoneObject(currentPrep)) {
+                zone.lastUsed = now;
+                return true;
             }
             List<BlockPos> overflow = overflowTargets(maid.level(), landing);
             // 顺序即优先级：出单台在最前，溢出的冰箱在后。0.5.3 走本体 CombinedZoneWrapper，
@@ -367,7 +369,12 @@ public final class OtcStorages {
             if (replaced == null) {
                 return false;
             }
+            if (zone == null) {
+                zone = new ServingZone(info, currentPrep);
+                SERVING_ZONES.put(maid.getUUID(), zone);
+            }
             maid.setData(com.mastermarisa.maid_restaurant.init.ModTaskDataKeys.CHEF_INFO, replaced);
+            zone.appliedPrep = prep;
             zone.landing = landing;
             zone.overflow = overflow;
             zone.lastUsed = now;
@@ -398,7 +405,8 @@ public final class OtcStorages {
     }
 
     /** 还原该厨师被顶掉的备餐区；没被顶过则无操作。 */
-    public static void restoreServingZone(EntityMaid maid) {        if (maid == null) {
+    public static void restoreServingZone(EntityMaid maid) {
+        if (maid == null) {
             return;
         }
         ServingZone zone = SERVING_ZONES.remove(maid.getUUID());
@@ -406,22 +414,53 @@ public final class OtcStorages {
             return;
         }
         try {
-            maid.setData(com.mastermarisa.maid_restaurant.init.ModTaskDataKeys.CHEF_INFO, zone.original);
+            com.mastermarisa.maid_restaurant.data.task_data.ChefInformation info =
+                    maid.getData(com.mastermarisa.maid_restaurant.init.ModTaskDataKeys.CHEF_INFO);
+            if (info == null) {
+                return;
+            }
+            Object currentPrep = MaidRestaurantCompat.prepZoneOf(info);
+            // 当前备餐区已经不是我们顶的那份（玩家/本体改过了）就不覆盖，只丢掉快照
+            if (!isServingZoneObject(currentPrep) && currentPrep != zone.appliedPrep) {
+                return;
+            }
+            // 只还原备餐区，work/storage 保留最新值（override 期间可能被执照校正过）
+            com.mastermarisa.maid_restaurant.data.task_data.ChefInformation next =
+                    MaidRestaurantCompat.withPrep(info, zone.originalPrep);
+            if (next != null) {
+                maid.setData(com.mastermarisa.maid_restaurant.init.ModTaskDataKeys.CHEF_INFO, next);
+            }
         } catch (Throwable t) {
             com.icewolf.maidrestaurant.business.MaidRestaurantBusiness.LOGGER
                     .warn("[备餐区] 还原失败 maid={}", maid.getUUID(), t);
         }
     }
 
+    /** 传进来的区域对象是不是我们临时生成的备餐区（{@link MaidRestaurantCompat.OrderedPointZone}）。 */
+    public static boolean isServingZoneObject(Object prep) {
+        return prep instanceof MaidRestaurantCompat.OrderedPointZone;
+    }
+
+    /**
+     * 该女仆的 ChefInformation 里是否残留着「上次退出/崩溃时没来得及还原」的临时备餐区：
+     * 内存里没有顶替记录，但当前 prepZone 还是我们的有序点集。残留会让本体任务一直往操作台落菜。
+     */
+    public static boolean hasStaleServingZone(EntityMaid maid) {
+        if (maid == null || SERVING_ZONES.containsKey(maid.getUUID())) {
+            return false;
+        }
+        try {
+            com.mastermarisa.maid_restaurant.data.task_data.ChefInformation info =
+                    maid.getData(com.mastermarisa.maid_restaurant.init.ModTaskDataKeys.CHEF_INFO);
+            return info != null && isServingZoneObject(MaidRestaurantCompat.prepZoneOf(info));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     /** 该厨师当前是否处于“备餐区被顶掉”状态。 */
     public static boolean hasServingZone(EntityMaid maid) {
         return maid != null && SERVING_ZONES.containsKey(maid.getUUID());
-    }
-
-    /** 上次使用时刻（用于延迟还原，避免两道请求之间的空档反复重建）。 */
-    public static long servingZoneLastUsed(EntityMaid maid) {
-        ServingZone zone = maid == null ? null : SERVING_ZONES.get(maid.getUUID());
-        return zone == null ? 0L : zone.lastUsed;
     }
 
     /** 服务器切换存档时丢弃快照（此时实体数据随存档重新加载，无需还原）。 */

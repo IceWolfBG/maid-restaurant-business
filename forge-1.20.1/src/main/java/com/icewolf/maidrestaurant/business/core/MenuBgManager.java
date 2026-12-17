@@ -1,6 +1,5 @@
 package com.icewolf.maidrestaurant.business.core;
 
-import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.util.Diag;
 import java.io.IOException;
 import java.nio.file.Files;

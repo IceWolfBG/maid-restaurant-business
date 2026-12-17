@@ -3,12 +3,10 @@ package com.icewolf.maidrestaurant.business.menu;
 import com.icewolf.maidrestaurant.business.block.entity.ScheduleBoardBlockEntity;
 import com.icewolf.maidrestaurant.business.registry.ModMenuTypes;
 import net.minecraft.core.BlockPos;
-import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ContainerLevelAccess;
-import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.BlockEntity;
 

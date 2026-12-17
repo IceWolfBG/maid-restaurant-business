@@ -384,6 +384,7 @@ public final class PlayerOrderBellBridge {
                 // 到达后原地待命：停导航并清掉 WALK_TARGET，防止本体常驻任务把侍者拉走。
                 // 不摆臂：走到铃边只是「站好等单」，挥手没有对应动作，看起来像在乱比划。
                 clearMovement(maid);
+                MaidUtils.setLookTarget(maid, bell);
             } else {
                 // 每 tick 续约 WALK_TARGET（限制/归家开关不动，严格只从附近走过来）
                 MaidUtils.moveTo(maid, stand, MOVEMENT_SPEED);
@@ -912,7 +913,7 @@ public final class PlayerOrderBellBridge {
         try {
             maid.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
             maid.getBrain().eraseMemory(MemoryModuleType.PATH);
-            maid.getBrain().eraseMemory(MemoryModuleType.LOOK_TARGET);
+            // 不擦 LOOK_TARGET：站铃边等待时由到达分支设成盯铃，擦掉会变回看别处
         } catch (Throwable ignored) {
         }
     }

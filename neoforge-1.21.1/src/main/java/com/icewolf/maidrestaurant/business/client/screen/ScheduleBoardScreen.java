@@ -3,7 +3,6 @@ package com.icewolf.maidrestaurant.business.client.screen;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.menu.RecipeManageMenu;
 import com.icewolf.maidrestaurant.business.menu.ScheduleBoardMenu;
-import com.icewolf.maidrestaurant.business.network.ModMessages;
 import com.icewolf.maidrestaurant.business.network.OpenRecipeMenuPacket;
 import com.icewolf.maidrestaurant.business.network.ScheduleBoardUpdatePacket;
 import com.mojang.blaze3d.systems.RenderSystem;

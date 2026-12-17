@@ -4,10 +4,8 @@ import cn.breezeth.ordertocook.block.entity.FoodPlateBlockEntity;
 import cn.breezeth.ordertocook.block.entity.TakeoutBoxBlockEntity;
 import cn.breezeth.ordertocook.entity.CustomerEntity;
 import cn.breezeth.ordertocook.item.TakeoutBagItem;
-import cn.breezeth.ordertocook.registry.ModItems;
 import com.github.tartaricacid.touhoulittlemaid.api.task.IMaidTask;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
-import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.core.CustomerCompat;
@@ -17,27 +15,19 @@ import com.mastermarisa.maid_restaurant.maid.task.TaskWaiter;
 import com.mojang.authlib.GameProfile;
 import java.lang.reflect.Method;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Vec3i;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.ai.behavior.BlockPosTracker;
-import net.minecraft.world.entity.ai.behavior.PositionTracker;
-import net.minecraft.world.entity.ai.memory.MemoryModuleType;
-import net.minecraft.world.entity.ai.memory.WalkTarget;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.phys.AABB;
 import net.neoforged.neoforge.common.util.FakePlayer;
 import net.neoforged.neoforge.common.util.FakePlayerFactory;
 import net.neoforged.neoforge.items.IItemHandler;
@@ -108,11 +98,16 @@ public class DeliveryBridge {
                     Diag.flow("deliver.ghost:" + maid.getUUID(),
                             "送餐: 女仆 {} 被标记为忙碌但没有实际任务，立即清理忙碌标记", maid.getName().getString());
                     MaidUtils.setOccupied(maid, false);
-                    idleWaiters.add(maid);
+                    if (MaidUtils.isFreeForBusiness(level, maid)) {
+                        idleWaiters.add(maid);
+                    }
                 }
                 continue;
             }
-            idleWaiters.add(maid);
+            // 本体正在驱动这位侍者（有任务相位 / 总线 claim）：不能和她抢 WALK_TARGET
+            if (MaidUtils.isFreeForBusiness(level, maid)) {
+                idleWaiters.add(maid);
+            }
         }
         assignDeliveryTasks(level, manager, idleWaiters);
     }
@@ -293,6 +288,7 @@ public class DeliveryBridge {
         if (stage == STAGE_GO_TO_COUNTER) {
             double dist = SpaceUtil.distSqr(maid, counterPos);
             if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
+                SpaceUtil.setLookTarget(maid, counterPos);
                 ItemStack plate = pickUpPlate(level, counterPos, maid);
                 if (!plate.isEmpty()) {
                     // 成功拿到餐盘，重置重试计数
@@ -321,8 +317,9 @@ public class DeliveryBridge {
                     // 旧存档里可能还是 OTC 的 customer.id，findCustomerById 两种都认。
                     data.putString(TAG_CUSTOMER_ID, customer.getUUID().toString());
                     data.putInt(TAG_STAGE, STAGE_GO_TO_CUSTOMER);
-                    BlockPos targetPos = findSafeDeliveryPos(level, SpaceUtil.logicPos(customer));
-                    SpaceUtil.setWalkTarget(maid, targetPos, MOVEMENT_SPEED, 1);
+                    BlockPos targetPos = findSafeDeliveryPos(level, customer);
+                    // 走位落点是顾客旁边的空气格，但视线要盯着顾客（不然会盯旁格）
+                    SpaceUtil.setWalkAndLookTarget(maid, targetPos, SpaceUtil.logicPos(customer), MOVEMENT_SPEED, 1);
                 } else {
                     // 没有餐盘，尝试拿取外卖袋
                     ItemStack takeoutBag = pickUpTakeoutBag(level, counterPos, maid);
@@ -380,13 +377,15 @@ public class DeliveryBridge {
                 finishDelivery(maid, false);
                 return;
             }
-            BlockPos customerPos = SpaceUtil.logicPos(customer);
-            BlockPos targetPos = findSafeDeliveryPos(level, customerPos);
+            BlockPos targetPos = findSafeDeliveryPos(level, customer);
             double dist = SpaceUtil.distSqr(maid, targetPos);
             if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST * 2.25) {
+                // 近距交付也要盯住顾客（找的落点是旁边的空气格，视线别盯旁格）
+                SpaceUtil.setLookTarget(maid, SpaceUtil.logicPos(customer));
                 deliverToCustomer(level, maid, customer, counterPos, manager);
             } else {
-                SpaceUtil.setWalkTarget(maid, targetPos, MOVEMENT_SPEED, 1);
+                // 走位落点是顾客旁边的空气格，视线要盯着顾客
+                SpaceUtil.setWalkAndLookTarget(maid, targetPos, SpaceUtil.logicPos(customer), MOVEMENT_SPEED, 1);
             }
         } else if (stage == STAGE_GO_TO_STATION) {
             // 外卖配送：前往酒狐速递站
@@ -412,6 +411,7 @@ public class DeliveryBridge {
             }
             double dist = SpaceUtil.distSqr(maid, stationPos);
             if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
+                SpaceUtil.setLookTarget(maid, stationPos);
                 // 到达速递站，放入外卖袋
                 BlockPos machinePos = manager.getCounterToMachine(level).get(counterPos);
                 boolean success = deliverToStation(level, maid, station, machinePos);
@@ -442,6 +442,7 @@ public class DeliveryBridge {
             BlockPos target = new BlockPos(dp.getInt("x"), dp.getInt("y"), dp.getInt("z"));
             double pdist = SpaceUtil.distSqr(maid, target);
             if (pdist <= PLAYER_DELIVERY_PLACE_DIST * PLAYER_DELIVERY_PLACE_DIST) {
+                SpaceUtil.setLookTarget(maid, target);
                 CombinedInvWrapper pinv = maid.getAvailableInv(false);
                 int slot = findPlayerPackageSlot(pinv);
                 if (slot < 0) {
@@ -537,7 +538,6 @@ public class DeliveryBridge {
 
         // 使用女仆主人身份交付
         Player deliverPlayer = getMaidOwner(level, maid);
-        boolean isRealPlayer = deliverPlayer != null;
         if (deliverPlayer == null) {
             deliverPlayer = FakePlayerFactory.get((ServerLevel) level, (GameProfile) new GameProfile(UUID.randomUUID(), "MaidWaiter"));
             deliverPlayer.moveTo(maid.getX(), maid.getY(), maid.getZ(), maid.getYRot(), maid.getXRot());
@@ -870,55 +870,6 @@ public class DeliveryBridge {
         }
     }
 
-    private static BlockPos findCounterWithPlate(ServerLevel level, EntityMaid maid, BusinessManager manager) {
-        // 用逻辑坐标（船上=plot）作为区块遍历中心，否则会去扫船体投影所在的区块
-        BlockPos maidPos = SpaceUtil.logicPos(maid);
-        BlockPos nearest = null;
-        double nearestDist = Double.MAX_VALUE;
-
-        // 先尝试使用TaskManager的中心化检索缓存
-        List<BlockPos> countersWithPlates = TaskManager.getInstance().getCachedCountersWithPlates(level);
-        if (countersWithPlates != null && !countersWithPlates.isEmpty()) {
-            for (BlockPos counterPos : countersWithPlates) {
-                double dist = SpaceUtil.distSqr(maid, counterPos);
-                if (dist > 256.0) continue; // 16格范围内
-                if (dist < nearestDist) {
-                    nearestDist = dist;
-                    nearest = counterPos;
-                }
-            }
-            if (nearest != null) return nearest;
-        }
-
-        // 缓存为空或没有找到，使用原来的检索逻辑
-        int chunkX = maidPos.getX() >> 4;
-        int chunkZ = maidPos.getZ() >> 4;
-        for (int cx = chunkX - 2; cx <= chunkX + 2; ++cx) {
-            for (int cz = chunkZ - 2; cz <= chunkZ + 2; ++cz) {
-                LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
-                if (chunk == null) continue;
-                for (BlockPos pos : chunk.getBlockEntitiesPos()) {
-                    BlockEntity be = chunk.getBlockEntity(pos);
-                    if (!(be instanceof TakeoutBoxBlockEntity)) continue;
-                    BlockPos counterPos = pos.immutable();
-                    double dist = SpaceUtil.distSqr(maid, counterPos);
-                    if (dist > 256.0) continue;
-                    // 只检查操作台正上方一个格子（打包好的餐盘就在这里）
-                    BlockPos abovePos = counterPos.above();
-                    BlockEntity plateBe = level.getBlockEntity(abovePos);
-                    if (!(plateBe instanceof FoodPlateBlockEntity)) continue;
-                    FoodPlateBlockEntity plateEntity = (FoodPlateBlockEntity) plateBe;
-                    if (plateEntity.getPlateStack().isEmpty()) continue;
-                    if (dist < nearestDist) {
-                        nearestDist = dist;
-                        nearest = counterPos;
-                    }
-                }
-            }
-        }
-        return nearest;
-    }
-
     private static ItemStack pickUpPlate(ServerLevel level, BlockPos counterPos, EntityMaid maid) {
         CombinedInvWrapper inv = maid.getAvailableInv(false);
         if (inv == null) return ItemStack.EMPTY;
@@ -948,8 +899,22 @@ public class DeliveryBridge {
         return CustomerCompat.findCustomerById(level, counterPos, customerId, 32.0);
     }
 
-    private static BlockPos findSafeDeliveryPos(ServerLevel level, BlockPos customerPos) {
-        if (isChairBlock(level, customerPos)) {
+    /**
+     * 顾客落座时餐盘放在旁边空格，站着则落在脚下。
+     *
+     * <p><b>判「坐着」以实体为准，不看方块 ID</b>：座椅可以被别的模组赋能（例如 OtcPlus 的
+     * 座位铭牌把楼梯/沙发/高脚凳登记成 OTC 座位），那些方块 ID 既不含 {@code chair}，
+     * 也不是 {@code ordertocook:chair}；但 OTC 生成顾客时一样会让他骑上 SeatEntity。
+     * 所以优先用 {@link CustomerCompat#isChairCustomer}（有坐骑）判断，方块 ID 只作兜底，
+     * 否则餐盘会被直接塞进椅子/沙发方块里。
+     */
+    private static BlockPos findSafeDeliveryPos(ServerLevel level, LivingEntity customer) {
+        if (customer == null) {
+            return null;
+        }
+        BlockPos customerPos = SpaceUtil.logicPos(customer);
+        boolean seated = CustomerCompat.isChairCustomer(customer) || isChairBlock(level, customerPos);
+        if (seated) {
             for (int dx = -1; dx <= 1; ++dx) {
                 for (int dz = -1; dz <= 1; ++dz) {
                     if (dx == 0 && dz == 0) continue;
@@ -966,83 +931,19 @@ public class DeliveryBridge {
     private static boolean isChairBlock(ServerLevel level, BlockPos pos) {
         try {
             BlockState state = level.getBlockState(pos);
-            String blockName = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
-            return blockName.equals("ordertocook:chair") || blockName.contains("chair");
+            String blockName = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock())
+                    .toString().toLowerCase(java.util.Locale.ROOT);
+            // 只作兜底：OTC 椅子 + 常见的第三方椅凳/沙发命名（OtcPlus 赋能后这些方块可能真在当椅子用）
+            return blockName.equals("ordertocook:chair") || blockName.contains("chair")
+                    || blockName.contains("stool") || blockName.contains("sofa")
+                    || blockName.contains("couch") || blockName.contains("bench")
+                    || blockName.contains("seat");
         } catch (Exception e) {
             return false;
         }
     }
 
     // ========== 外卖配送（酒狐速递站） ==========
-
-    /**
-     * 查找操作台上的外卖袋
-     */
-    private static BlockPos findCounterWithTakeoutBag(ServerLevel level, EntityMaid maid, BusinessManager manager) {
-        // 用逻辑坐标（船上=plot）作为区块遍历中心，否则会去扫船体投影所在的区块
-        BlockPos maidPos = SpaceUtil.logicPos(maid);
-        BlockPos nearest = null;
-        double nearestDist = Double.MAX_VALUE;
-
-        // 使用TaskManager的中心化缓存（每10tick更新一次），避免每个女仆重复扫描
-        List<BlockPos> cachedCounters = TaskManager.getInstance().getCachedCountersWithTakeoutBags(level);
-        if (cachedCounters != null && !cachedCounters.isEmpty()) {
-            for (BlockPos counterPos : cachedCounters) {
-                double dist = SpaceUtil.distSqr(maid, counterPos);
-                if (dist > 576.0) continue;
-                if (dist < nearestDist) {
-                    nearestDist = dist;
-                    nearest = counterPos;
-                }
-            }
-            if (nearest != null) return nearest;
-        }
-
-        // 缓存为空或没有找到，使用原来的扫描逻辑
-        int chunkX = maidPos.getX() >> 4;
-        int chunkZ = maidPos.getZ() >> 4;
-        int scannedCounters = 0;
-        for (int cx = chunkX - 2; cx <= chunkX + 2; ++cx) {
-            for (int cz = chunkZ - 2; cz <= chunkZ + 2; ++cz) {
-                LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
-                if (chunk == null) continue;
-                for (BlockPos pos : chunk.getBlockEntitiesPos()) {
-                    BlockEntity be = chunk.getBlockEntity(pos);
-                    if (!(be instanceof TakeoutBoxBlockEntity)) continue;
-                    scannedCounters++;
-                    BlockPos counterPos = pos.immutable();
-                    double dist = SpaceUtil.distSqr(maid, counterPos);
-                    if (dist > 576.0) continue;
-                    if (hasTakeoutBagInCounter(level, counterPos)) {
-                        if (dist < nearestDist) {
-                            nearestDist = dist;
-                            nearest = counterPos;
-                        }
-                    }
-                }
-            }
-        }
-        return nearest;
-    }
-
-    /**
-     * 检查操作台是否有外卖袋（跟餐盘逻辑一样，检测TakeoutBagBlockEntity）
-     */
-    private static boolean hasTakeoutBagInCounter(ServerLevel level, BlockPos counterPos) {
-        try {
-            // 只检查操作台正上方一个格子
-            BlockPos abovePos = counterPos.above();
-            BlockEntity be = level.getBlockEntity(abovePos);
-            if (be == null) return false;
-            String className = be.getClass().getSimpleName();
-            if (!className.contains("Takeout") && !className.contains("Bag")) return false;
-            
-            ItemStack bagStack = getTakeoutBagStack(be);
-            return !bagStack.isEmpty() && isTakeoutBag(bagStack);
-        } catch (Throwable t) {
-            return false;
-        }
-    }
 
     /**
      * 检查物品是否是外卖袋
@@ -1096,28 +997,6 @@ public class DeliveryBridge {
         level.removeBlock(abovePos, false);
         ItemHandlerHelper.insertItemStacked((IItemHandler) inv, bagStack, false);
         return bagStack;
-    }
-
-    /**
-     * 清空外卖袋BlockEntity
-     */
-    private static void clearTakeoutBag(BlockEntity be, BlockPos pos, ServerLevel level) {
-        try {
-            for (java.lang.reflect.Method m : be.getClass().getMethods()) {
-                if (m.getName().equals("setBagStack") || m.getName().equals("setTakeoutStack") || 
-                    m.getName().equals("setItemStack") || m.getName().equals("setPlateStack")) {
-                    m.invoke(be, ItemStack.EMPTY);
-                    return;
-                }
-            }
-            if (be instanceof net.minecraft.world.Container container) {
-                for (int i = 0; i < container.getContainerSize(); i++) {
-                    container.setItem(i, ItemStack.EMPTY);
-                }
-            }
-        } catch (Exception e) {
-            // 静默失败
-        }
     }
 
     /**

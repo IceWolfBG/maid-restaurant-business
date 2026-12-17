@@ -1,6 +1,5 @@
 package com.icewolf.maidrestaurant.business.core;
 
-import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.util.Diag;
 import java.lang.reflect.Method;
 import java.util.List;

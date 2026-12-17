@@ -36,10 +36,6 @@ public class ShopEarnings extends SavedData {
         return v == null ? 0 : v;
     }
 
-    public int peek(String key) {
-        return pending.getOrDefault(key, 0);
-    }
-
     private static ShopEarnings load(CompoundTag tag) {
         ShopEarnings data = new ShopEarnings();
         CompoundTag p = tag.getCompound("pending");

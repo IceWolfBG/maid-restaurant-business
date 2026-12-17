@@ -2,7 +2,6 @@ package com.icewolf.maidrestaurant.business.network;
 
 import com.icewolf.maidrestaurant.business.core.MenuBgConstants;
 import com.icewolf.maidrestaurant.business.core.MenuBgManager;
-import java.util.List;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;

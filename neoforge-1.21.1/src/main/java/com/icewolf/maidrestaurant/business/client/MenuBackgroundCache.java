@@ -93,10 +93,6 @@ public final class MenuBackgroundCache {
         }
     }
 
-    public static boolean hasTexture(String name) {
-        return LOC.containsKey(name);
-    }
-
     /** 平均亮度达到该值即视为浅色背景（浅底上 UI 文字需改用深色）。 */
     private static final float LIGHT_THRESHOLD = 128f;
     private static final Map<String, Float> LUMA = new HashMap<>();
@@ -195,7 +191,4 @@ public final class MenuBackgroundCache {
         return true;
     }
 
-    public static void clearPending(String name) {
-        PENDING.remove(name);
-    }
 }

@@ -1,7 +1,6 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
-import com.icewolf.maidrestaurant.business.MaidRestaurantBusiness;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.util.Diag;
@@ -159,7 +158,7 @@ public class RestockBridge {
             // 店名闸门：不同餐厅的侍者不补本店货架
             if (!RestaurantOwner.canServe(level, candidate, machinePos)) continue;
             if (TaskManager.getInstance().hasMaidTask(candidate.getUUID())) continue;
-            if (MaidUtils.isOccupied(candidate)) continue;
+            if (!MaidUtils.isFreeForBusiness(level, candidate)) continue;
             candidates.add(candidate);
         }
         candidates.sort((a, b) -> Double.compare(a.blockPosition().distSqr(sortCenter),
@@ -291,6 +290,7 @@ public class RestockBridge {
                         break;
                     }
                     if (MaidUtils.isNear(maid, container, 3.0)) {
+                        MaidUtils.setLookTarget(maid, container);
                         // 对齐女仆餐厅本体取食材（MaidGetFromStorageTask.accept）：到达容器后“一次性拿够”
                         // 所需皮革，takeItem 内部按槽位取至上限。原本每 10tick 只拿 1 个，补满 10 个会被
                         // 10tick 调度放大成 10×10tick≈5 秒，女仆会在容器前呆站约 5 秒。
@@ -347,6 +347,7 @@ public class RestockBridge {
                         break;
                     }
                     if (MaidUtils.isNear(maid, task.shelfPos, 3.0)) {
+                        MaidUtils.setLookTarget(maid, task.shelfPos);
                         task.state = STATE_PUT;
                         task.lastChange = now;
                         break;
