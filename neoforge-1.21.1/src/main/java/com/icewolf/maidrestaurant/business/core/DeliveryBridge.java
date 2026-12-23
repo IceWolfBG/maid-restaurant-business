@@ -41,6 +41,7 @@ public class DeliveryBridge {
     private static final String TAG_PLATE_PICKUP_RETRY = "BusinessDeliverPlateRetry";
     private static final String TAG_IS_TAKEOUT = "BusinessDeliverIsTakeout";
     private static final String TAG_STATION_POS = "BusinessDeliverStationPos";
+    private static final String TAG_CARGO = "BusinessDeliverOrderId";
     private static final String TAG_PLAYER_POS = "BusinessDeliverPlayerPos";
     private static final int STAGE_GO_TO_COUNTER = 0;
     private static final int STAGE_GO_TO_CUSTOMER = 1;
@@ -131,30 +132,20 @@ public class DeliveryBridge {
     private static void assignDeliveryTasks(ServerLevel level, BusinessManager manager, java.util.List<EntityMaid> idleWaiters) {
         if (idleWaiters.isEmpty()) return;
 
-        // 外卖袋（速递站方向）优先，其次堂食餐盘
-        java.util.List<BlockPos> bagCounters = TaskManager.getInstance().getCachedCountersWithTakeoutBags(level);
-        if (bagCounters != null) {
-            for (BlockPos counterPos : bagCounters) {
-                if (idleWaiters.isEmpty()) break;
-                if (TaskManager.getInstance().hasTaskAt(counterPos, TaskManager.TYPE_DELIVERY)) continue;
-                EntityMaid maid = pickDeliveryWaiter(level, counterPos, manager, idleWaiters, true);
-                if (maid == null) continue;
-                if (startDeliveryTo(level, maid, counterPos, manager, true)) {
-                    idleWaiters.remove(maid);
-                }
-            }
-        }
-        java.util.List<BlockPos> plateCounters = TaskManager.getInstance().getCachedCountersWithPlates(level);
-        if (plateCounters != null) {
-            for (BlockPos counterPos : plateCounters) {
-                if (idleWaiters.isEmpty()) break;
-                if (TaskManager.getInstance().hasTaskAt(counterPos, TaskManager.TYPE_DELIVERY)) continue;
-                EntityMaid maid = pickDeliveryWaiter(level, counterPos, manager, idleWaiters, false);
-                if (maid == null) continue;
-                if (startDeliveryTo(level, maid, counterPos, manager, false)) {
-                    idleWaiters.remove(maid);
-                }
-            }
+        TaskManager tasks = TaskManager.getInstance();
+        var bags = tasks.getCachedCountersWithTakeoutBags(level);
+        var plates = tasks.getCachedCountersWithPlates(level);
+        java.util.List<BlockPos> work = new java.util.ArrayList<>();
+        if (bags != null) work.addAll(bags);
+        if (plates != null) work.addAll(plates);
+        if (work.isEmpty()) return;
+        java.util.Set<BlockPos> takeout = bags == null ? java.util.Set.of() : new java.util.HashSet<>(bags);
+        for (BlockPos pos : Dispatch.ordered(level, manager.getCounterToMachine(level), work, true)) {
+            if (idleWaiters.isEmpty()) break;
+            if (tasks.hasTaskAt(pos, TaskManager.TYPE_DELIVERY)) continue;
+            boolean bag = takeout.contains(pos);
+            EntityMaid maid = pickDeliveryWaiter(level, pos, manager, idleWaiters, bag);
+            if (maid != null && startDeliveryTo(level, maid, pos, manager, bag)) idleWaiters.remove(maid);
         }
     }
 
@@ -240,6 +231,7 @@ public class DeliveryBridge {
         }
 
         CompoundTag data = maid.getPersistentData();
+        clearDeliveryTags(data);
         data.putLong(TAG_COUNTER_POS, counterPos.asLong());
         data.remove(TAG_CUSTOMER_ID);
         data.putInt(TAG_STAGE, STAGE_GO_TO_COUNTER);
@@ -298,6 +290,7 @@ public class DeliveryBridge {
                     if (plateTag != null && plateTag.contains("OrderId")) {
                         orderId = plateTag.getString("OrderId");
                     }
+                    data.putString(TAG_CARGO, orderId);
                     if (plateTag != null && plateTag.getBoolean(PlayerOrderManager.PLAYER_PACKAGE)) {
                         startGoToPlayerPos(data, maid, plateTag);
                         return;
@@ -325,6 +318,7 @@ public class DeliveryBridge {
                     ItemStack takeoutBag = pickUpTakeoutBag(level, counterPos, maid);
                     if (!takeoutBag.isEmpty()) {
                         CompoundTag bagTag0 = com.icewolf.maidrestaurant.business.util.ItemStackUtils.getTag(takeoutBag);
+                        data.putString(TAG_CARGO, bagTag0 == null ? "" : bagTag0.getString("OrderId"));
                         if (bagTag0 != null && bagTag0.getBoolean(PlayerOrderManager.PLAYER_PACKAGE)) {
                             data.putBoolean(TAG_IS_TAKEOUT, true);
                             startGoToPlayerPos(data, maid, bagTag0);
@@ -430,9 +424,9 @@ public class DeliveryBridge {
             if (!data.contains(TAG_PLAYER_POS)) {
                 // 数据异常：找到女仆身上的玩家包裹，按送达失败半退并掉落
                 CombinedInvWrapper pinv0 = maid.getAvailableInv(false);
-                int s0 = findPlayerPackageSlot(pinv0);
+                int s0 = findPlayerPackageSlot(pinv0, data.getString(TAG_CARGO));
                 if (s0 >= 0) {
-                    ItemStack pkg0 = pinv0.extractItem(s0, Integer.MAX_VALUE, false);
+                    ItemStack pkg0 = pinv0.extractItem(s0, 1, false);
                     PlayerOrderManager.handleDeliveryFailure(level, pkg0, maid);
                 }
                 finishDelivery(maid, false);
@@ -444,12 +438,12 @@ public class DeliveryBridge {
             if (pdist <= PLAYER_DELIVERY_PLACE_DIST * PLAYER_DELIVERY_PLACE_DIST) {
                 SpaceUtil.setLookTarget(maid, target);
                 CombinedInvWrapper pinv = maid.getAvailableInv(false);
-                int slot = findPlayerPackageSlot(pinv);
+                int slot = findPlayerPackageSlot(pinv, data.getString(TAG_CARGO));
                 if (slot < 0) {
                     finishDelivery(maid, false);
                     return;
                 }
-                ItemStack pkg = pinv.extractItem(slot, Integer.MAX_VALUE, false);
+                ItemStack pkg = pinv.extractItem(slot, 1, false);
                 boolean ok = PlayerOrderManager.placePackageAt(level, pkg, target);
                 if (ok) {
                     // 玩家订单不经过速递站，送达成功后在此补一次包装货架补皮革检查（与普通外卖放入速递站等价）
@@ -481,11 +475,12 @@ public class DeliveryBridge {
         SpaceUtil.setWalkTarget(maid, target, MOVEMENT_SPEED, 1);
     }
 
-    private static int findPlayerPackageSlot(CombinedInvWrapper inv) {
+    private static int findPlayerPackageSlot(CombinedInvWrapper inv, String orderId) {
+        if (inv == null) return -1;
         for (int i = 0; i < inv.getSlots(); i++) {
             ItemStack s = inv.getStackInSlot(i);
-            CompoundTag t = com.icewolf.maidrestaurant.business.util.ItemStackUtils.getTag(s);
-            if (t != null && t.getBoolean(PlayerOrderManager.PLAYER_PACKAGE)) {
+            if (s.isEmpty() || (!isTakeoutBag(s) && !s.is((Item) OtcCompat.FOOD_PLATE()))) continue;
+            if (OrderIdentity.cargo(orderId, com.icewolf.maidrestaurant.business.util.ItemStackUtils.getTag(s), true)) {
                 return i;
             }
         }
@@ -501,13 +496,15 @@ public class DeliveryBridge {
             finishDelivery(maid, false);
             return;
         }
+        String expected = maid.getPersistentData().getString(TAG_CARGO);
         int plateSlot = -1;
         ItemStack plateStack = ItemStack.EMPTY;
         for (int i = 0; i < inv.getSlots(); ++i) {
             ItemStack s = inv.getStackInSlot(i);
             if (s.isEmpty() || !s.is((Item) OtcCompat.FOOD_PLATE())) continue;
+            if (!OrderIdentity.cargo(expected, com.icewolf.maidrestaurant.business.util.ItemStackUtils.getTag(s), false)) continue;
             plateSlot = i;
-            plateStack = s;
+            plateStack = s.copy();
             break;
         }
         if (plateStack.isEmpty()) {
@@ -517,22 +514,20 @@ public class DeliveryBridge {
         }
 
         // 检查订单匹配
-        String plateOrderId = "";
+        String plateOrderId = expected;
         CompoundTag plateTag = com.icewolf.maidrestaurant.business.util.ItemStackUtils.getTag(plateStack);
-        if (plateTag != null && plateTag.contains("OrderId")) {
-            plateOrderId = plateTag.getString("OrderId");
+        if (!OrderIdentity.liveDineIn(plateTag, level.getGameTime(), System.currentTimeMillis())) {
+            finishDelivery(maid, false);
+            return;
         }
-        if (!plateOrderId.isEmpty()) {
-            boolean customerMatches = CustomerCompat.hasOrderTag(customer, plateOrderId);
-            if (!customerMatches) {
-                LivingEntity correctCustomer = findCustomerByOrderId(level, counterPos, plateOrderId);
-                if (correctCustomer != null) {
-                    customer = correctCustomer;
-                } else {
-                    Diag.flow("deliver.plate_no_customer", "送餐: 没有匹配顾客 orderId={}", plateOrderId);
-                    finishDelivery(maid, false);
-                    return;
-                }
+        if (!CustomerCompat.hasOrderTag(customer, plateOrderId)) {
+            LivingEntity correctCustomer = findCustomerByOrderId(level, counterPos, plateOrderId);
+            if (correctCustomer != null) {
+                customer = correctCustomer;
+            } else {
+                Diag.flow("deliver.plate_no_customer", "送餐: 没有匹配顾客 orderId={}", plateOrderId);
+                finishDelivery(maid, false);
+                return;
             }
         }
 
@@ -543,6 +538,24 @@ public class DeliveryBridge {
             deliverPlayer.moveTo(maid.getX(), maid.getY(), maid.getZ(), maid.getYRot(), maid.getXRot());
         }
 
+        // OTC writes physical payouts into the courier inventory. An OtcPlus receipt
+        // or an SDM wallet deposit creates no items, so it must not be credited again.
+        boolean offline = deliverPlayer instanceof FakePlayer && deliverPlayer.getUUID().equals(maid.getOwnerUUID())
+                && cn.breezeth.ordertocook.util.CoinUtils.countCoins(deliverPlayer.getInventory()) == 0;
+        try {
+            settlePlate(level, maid, customer, counterPos, manager, inv, plateSlot, plateStack, deliverPlayer);
+        } catch (RuntimeException e) {
+            // Another mod can throw after paying. Do not attempt the same delivery next tick.
+            Diag.warnEvery("deliver.settle_error", 600L, "送餐结算异常，未重复付款", e);
+            finishDelivery(maid, false);
+        } finally {
+            if (offline) PlayerRefunds.collectOfflineCoins(level.getServer(), deliverPlayer);
+        }
+    }
+
+    private static void settlePlate(ServerLevel level, EntityMaid maid, LivingEntity customer, BlockPos counterPos,
+                                    BusinessManager manager, CombinedInvWrapper inv, int plateSlot,
+                                    ItemStack plateStack, Player deliverPlayer) {
         InteractionResult result = TakeoutBagItem.trySubmitDineInFromEntityUse((ServerLevel) level, (Player) deliverPlayer, (ItemStack) plateStack.copy(), (Entity) customer);
         if (result.consumesAction()) {
             inv.extractItem(plateSlot, 1, false);
@@ -564,7 +577,7 @@ public class DeliveryBridge {
                     Method completeDelivery = findCompleteDeliveryMethod();
                     if (completeDelivery != null) {
                         completeDelivery.setAccessible(true);
-                        completeDelivery.invoke(null, level, deliverPlayer, plateStack, nbt, (Entity) customer);
+                        completeDelivery.invoke(null, level, deliverPlayer, plateStack.copy(), nbt, (Entity) customer);
                         inv.extractItem(plateSlot, 1, false);
                         manager.getCounterToMachine(level).remove(counterPos);
                         // 好感度收益加成
@@ -577,7 +590,7 @@ public class DeliveryBridge {
                     } else {
                         // 终极回退：手动发放收益
                         Diag.warn("deliver.no_complete_method", "送餐: 无法找到completeDelivery方法，手动发放收益");
-                        manuallyGiveReward(level, deliverPlayer, plateStack, nbt);
+                        manuallyGiveReward(level, deliverPlayer, plateStack.copy(), nbt);
                         inv.extractItem(plateSlot, 1, false);
                         manager.getCounterToMachine(level).remove(counterPos);
                         // 好感度收益加成
@@ -589,21 +602,8 @@ public class DeliveryBridge {
                     finishDelivery(maid, false);
                 }
             } catch (Throwable t) {
-                Diag.warnEvery("deliver.complete_fail", 600L, "送餐: 反射调用completeDelivery失败", t);
-                // 终极回退：手动发放收益
-                try {
-                    CompoundTag nbt = com.icewolf.maidrestaurant.business.util.ItemStackUtils.getTag(plateStack);
-                    if (nbt != null) {
-                        Diag.warn("deliver.reflect_fail", "送餐: 反射失败，手动发放收益");
-                        manuallyGiveReward(level, deliverPlayer, plateStack, nbt);
-                        inv.extractItem(plateSlot, 1, false);
-                        manager.getCounterToMachine(level).remove(counterPos);
-                        // 好感度收益加成
-                        applyFavorabilityBonus(level, maid, plateStack, deliverPlayer);
-                    }
-                } catch (Throwable t2) {
-                    Diag.warnEvery("deliver.manual_pay_fail", 600L, "送餐: 手动发放收益也失败", t2);
-                }
+                // OTC may have paid before an optional hook threw. Never issue a second payout.
+                Diag.warnEvery("deliver.complete_fail", 600L, "OTC delivery failed, payment status unknown", t);
                 finishDelivery(maid, false);
             }
         }
@@ -644,28 +644,44 @@ public class DeliveryBridge {
             TaskManager.getInstance().failTask(maid.getUUID(), "delivery failed");
         }
 
-        CompoundTag data = maid.getPersistentData();
-        if (!success) {
-            // 失败时清除女仆背包中的餐盘，避免卡住
-            CombinedInvWrapper maidInv = maid.getAvailableInv(false);
-            if (maidInv != null) {
-                int removedPlates = 0;
-                for (int i = 0; i < maidInv.getSlots(); ++i) {
-                    ItemStack stack = maidInv.getStackInSlot(i);
-                    if (stack.isEmpty() || !stack.is((Item) OtcCompat.FOOD_PLATE())) continue;
-                    maidInv.extractItem(i, stack.getCount(), false);
-                    removedPlates++;
-                    break;
-                }
-                if (removedPlates > 0) {
-                }
-            }
-        }
-        
-        // 防卡死：强制重置女仆状态（确保不会因为任务失败而卡住）
+        if (success) clearDeliveryTags(maid.getPersistentData());
         MaidUtils.resetMaidState(maid);
-        
-        // 验证状态是否已清除
+    }
+
+    private static void clearDeliveryTags(CompoundTag data) {
+        data.remove(TAG_COUNTER_POS);
+        data.remove(TAG_CUSTOMER_ID);
+        data.remove(TAG_STAGE);
+        data.remove(TAG_CARGO);
+        data.remove(TAG_PLATE_PICKUP_RETRY);
+        data.remove(TAG_IS_TAKEOUT);
+        data.remove(TAG_STATION_POS);
+        data.remove(TAG_PLAYER_POS);
+    }
+
+    // This also runs when the task watchdog resets the maid before finishDelivery.
+    static void cancelPending(ServerLevel level, EntityMaid maid, CompoundTag data) {
+        String id = data.getString(TAG_CARGO);
+        int stage = data.getInt(TAG_STAGE);
+        clearDeliveryTags(data);
+        if (id.isBlank()) return;
+        CombinedInvWrapper inv = maid.getAvailableInv(false);
+        if (inv == null) return;
+        boolean player = stage == STAGE_GO_TO_PLAYER_POS;
+        for (int i = 0; i < inv.getSlots(); i++) {
+            ItemStack stack = inv.getStackInSlot(i);
+            if (stack.isEmpty()) continue;
+            boolean plate = stack.is((Item) OtcCompat.FOOD_PLATE());
+            if (!plate && !isTakeoutBag(stack)) continue;
+            if (!OrderIdentity.cargo(id, com.icewolf.maidrestaurant.business.util.ItemStackUtils.getTag(stack), player)) continue;
+            ItemStack pending = inv.extractItem(i, 1, false);
+            if (pending.isEmpty()) return;
+            // A failed NPC plate is discarded as before. Bags and player parcels remain recoverable.
+            if (player || !plate) {
+                net.minecraft.world.Containers.dropItemStack(level, maid.getX(), maid.getY(), maid.getZ(), pending);
+            }
+            return;
+        }
     }
 
     /**
@@ -706,16 +722,8 @@ public class DeliveryBridge {
             if (paid) {
                 // 记录声望（失败不影响收款）
                 invokeAddPrestige(player, finalCoin);
-                // 与 OTC 正常结算一致的到账提示（actionbar）
-                if (tipCoin > 0) {
-                    player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
-                            "message.ordertocook.order_completed_with_tip", finalCoin, customer, tipCoin)
-                            .withStyle(net.minecraft.ChatFormatting.GOLD), false);
-                } else {
-                    player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
-                            "message.ordertocook.order_complete", finalCoin)
-                            .withStyle(net.minecraft.ChatFormatting.GOLD), false);
-                }
+                // 与 OTC 正常结算一致的到账提示
+                player.displayClientMessage(PlayerOrderManager.orderEarnedMessage(finalCoin, customer, tipCoin), false);
             } else {
                 Diag.warnEvery("deliver.pay_fallback_fail", 600L, "送餐: 兜底发薪失败，未能向 {} 发放 {} 金币（已避免虚假到账提示）", player.getName().getString(), finalCoin);
             }
@@ -816,7 +824,8 @@ public class DeliveryBridge {
         try {
             double bonusPerLevel = GameplayConfig.favorabilityBonus;
             // 确定给哪个玩家发额外金币：优先女仆主人，其次deliverPlayer（如果是真实玩家）
-            Player bonusPlayer = getMaidOwner(level, maid);
+            Player bonusPlayer = deliverPlayer != null && deliverPlayer.getUUID().equals(maid.getOwnerUUID())
+                    ? deliverPlayer : getMaidOwner(level, maid);
             if (bonusPlayer == null && deliverPlayer instanceof ServerPlayer) {
                 bonusPlayer = deliverPlayer;
             }
@@ -840,7 +849,7 @@ public class DeliveryBridge {
                             triggerChance = 0.15;
                         }
                         double roll = level.getRandom().nextDouble();
-                        if (roll > triggerChance) {
+                        if (roll >= MaidTraining.tip(level, maid, plateTag, triggerChance)) {
                             return;
                         }
                         // 向上取整，确保至少给1金币
@@ -958,7 +967,9 @@ public class DeliveryBridge {
         }
     }
 
-    private static ItemStack getTakeoutBagStack(BlockEntity be) {
+    static ItemStack getTakeoutBagStack(BlockEntity be) {
+        if (be == null) return ItemStack.EMPTY;
+        if (be instanceof FoodPlateBlockEntity plate) return plate.getPlateStack();
         try {
             for (java.lang.reflect.Method m : be.getClass().getMethods()) {
                 if (m.getName().equals("getBagStack") || m.getName().equals("getTakeoutStack") || 
@@ -1011,30 +1022,31 @@ public class DeliveryBridge {
                 return false;
             }
             int bagSlot = -1;
-            ItemStack bagStack = ItemStack.EMPTY;
-            for (int i = 0; i < inv.getSlots(); ++i) {
+            String id = maid.getPersistentData().getString(TAG_CARGO);
+            for (int i = 0; i < inv.getSlots(); i++) {
                 ItemStack s = inv.getStackInSlot(i);
-                if (s.isEmpty()) continue;
-                boolean isBag = isTakeoutBag(s);
-                if (!isBag) continue;
-                bagSlot = i;
-                bagStack = s;
-                break;
+                if (!s.isEmpty() && isTakeoutBag(s) && OrderIdentity.cargo(id, com.icewolf.maidrestaurant.business.util.ItemStackUtils.getTag(s), false)) {
+                    bagSlot = i;
+                    break;
+                }
             }
-            if (bagStack.isEmpty()) {
+            if (bagSlot < 0) {
                 Diag.flow("deliver.no_bag_in_inv", "deliverToStation: 女仆背包中没有外卖袋");
                 return false;
             }
             java.util.UUID ownerUuid = maid.getOwnerUUID();
-            boolean success = station.addDeliveryBag(bagStack.copy(), machinePos, ownerUuid);
-            if (success) {
-                inv.extractItem(bagSlot, 1, false);
+            if (ownerUuid == null) return false;
+            ItemStack moving = inv.extractItem(bagSlot, 1, false);
+            if (moving.isEmpty()) return false;
+            if (station.addDeliveryBag(moving, machinePos, ownerUuid)) {
                 // 手臂摇摆动画：女仆把外卖袋放入速递站
                 try {
                     maid.swing(net.minecraft.world.InteractionHand.OFF_HAND);
                 } catch (Throwable t) {}
                 return true;
             } else {
+                ItemStack back = ItemHandlerHelper.insertItemStacked(inv, moving, false);
+                if (!back.isEmpty()) net.minecraft.world.Containers.dropItemStack(level, maid.getX(), maid.getY(), maid.getZ(), back);
                 Diag.flow("deliver.bag_add_fail", "station.addDeliveryBag失败，速递站可能已满");
                 return false;
             }

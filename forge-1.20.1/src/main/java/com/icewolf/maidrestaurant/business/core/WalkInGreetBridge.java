@@ -7,14 +7,11 @@ import cn.breezeth.ordertocook.core.OrderGenerator;
 import cn.breezeth.ordertocook.core.OrderNpcManager;
 import cn.breezeth.ordertocook.core.WalkInNpcManager;
 import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
-import com.icewolf.maidrestaurant.business.block.OrderClipBlock;
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
 import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
@@ -25,7 +22,6 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.phys.AABB;
 import net.minecraftforge.items.IItemHandler;
@@ -48,16 +44,16 @@ import net.minecraftforge.items.ItemHandlerHelper;
  *
  * <p>健壮性：走到台边会二次判定，目标台被占就换另一台空台（够近直接放、较远改走过去），再没有才降级夹单；
  * 操作台消失会重新寻找；暂时台夹都满会在原地等待重试（{@link #WAIT_TIMEOUT_TICKS}）；
- * 总时长超过 {@link #TOTAL_TIMEOUT_TICKS} 保底放弃，此时订单仍留在女仆背包，绝不吞单。
+ * 总时长超过 {@link #TOTAL_TIMEOUT_TICKS} 保底放弃，优先夹单，无可用挂单夹时在女仆身边掉落本次订单。
  * 全部服务端权威，按激活打单机 + 维度隔离，局部扫描。</p>
  */
 public class WalkInGreetBridge {
 
     // 女仆 PersistentData 键
-    private static final String TAG_NPC = "BusinessGreetNpc";
+    static final String TAG_NPC = "BusinessGreetNpc";
     private static final String TAG_MACHINE = "BusinessGreetMachine";
-    private static final String TAG_CLIP = "BusinessGreetClip";
-    private static final String TAG_COUNTER = "BusinessGreetCounter";
+    static final String TAG_CLIP = "BusinessGreetClip";
+    static final String TAG_COUNTER = "BusinessGreetCounter";
     private static final String TAG_STAGE = "BusinessGreetStage";
     private static final String TAG_ORDER_ID = "BusinessGreetOrderId";
     private static final String TAG_WAIT_SINCE = "BusinessGreetWaitSince";
@@ -96,8 +92,6 @@ public class WalkInGreetBridge {
     public static void tickGreet(ServerLevel level, BusinessManager manager) {
         try {
             List<EntityMaid> allMaids = TaskManager.getInstance().getCachedMaids(level);
-            // 名额预留：按机器统计「在途接待数」，防止侍者在他人落单前重复判断空位而超发
-            Map<Long, Integer> inFlightByMachine = new HashMap<>();
 
             // 1. 先推进正在接待途中的侍者
             for (EntityMaid maid : allMaids) {
@@ -108,18 +102,14 @@ public class WalkInGreetBridge {
                 if (!data.contains(TAG_NPC)) {
                     continue;
                 }
-                if (data.contains(TAG_MACHINE)) {
-                    inFlightByMachine.merge(data.getLong(TAG_MACHINE), 1, Integer::sum);
-                }
                 if (!MaidUtils.isOccupied(maid)) {
                     MaidUtils.setOccupied(maid, true);
                 }
                 processGreetingMaid(level, maid, manager);
             }
 
-            // 2. 再为空闲侍者分配接待任务（本tick已派数 + 容量缓存，配合在途数做名额预留）
-            Map<Long, Integer> assignedByMachine = new HashMap<>();
-            Map<Long, Integer> capacityCache = new HashMap<>();
+            // 一名女仆只预留一个实际落点。派单成功后本轮后续侍者立即可见。
+            OrderSlots slots = OrderSlots.snapshot(level, null);
             for (EntityMaid maid : allMaids) {
                 if (!MaidUtils.isWaiterMaid(maid)) {
                     continue;
@@ -131,7 +121,7 @@ public class WalkInGreetBridge {
                 if (TaskManager.getInstance().hasMaidTask(maid.getUUID())) {
                     continue;
                 }
-                assignGreetTask(level, maid, manager, inFlightByMachine, assignedByMachine, capacityCache);
+                assignGreetTask(level, maid, manager, slots);
             }
         } catch (Throwable t) {
             Diag.warnEvery("tick.greet", 1200L, "到店接待 tick 出错", t);
@@ -153,23 +143,8 @@ public class WalkInGreetBridge {
         }
     }
 
-    /** 该机器当前可落单容量 = 空闲操作台数 + 空闲挂单夹数。 */
-    private static int countCapacity(ServerLevel level, BlockPos machine, List<BlockPos> countersAll, BusinessManager manager) {
-        int freeCounters = 0;
-        for (BlockPos c : countersAll) {
-            if (OrderBridge.isCounterFree(level, c, manager)) {
-                freeCounters++;
-            }
-        }
-        List<BlockPos> emptyClips = TaskManager.getInstance().getCachedEmptyClips(level, machine);
-        int freeClips = emptyClips == null ? 0 : emptyClips.size();
-        return freeCounters + freeClips;
-    }
-
     private static void assignGreetTask(ServerLevel level, EntityMaid maid, BusinessManager manager,
-                                        Map<Long, Integer> inFlightByMachine,
-                                        Map<Long, Integer> assignedByMachine,
-                                        Map<Long, Integer> capacityCache) {
+                                        OrderSlots slots) {
         // 幽灵忙碌检测：被标记忙碌但没有任何实际任务时立即清理，否则跳过本轮
         if (MaidUtils.isOccupied(maid)) {
             if (!MaidUtils.hasTaskTracker(maid.getUUID())) {
@@ -212,39 +187,36 @@ public class WalkInGreetBridge {
             if (countersAll.isEmpty()) {
                 continue; // 连操作台都没有，订单无处可落
             }
-            // 名额预留：可落单总数 = 空台 + 空夹，扣除在途接待与本tick已派；名额已满暂不接待
-            int capacity = capacityCache.computeIfAbsent(machine.asLong(),
-                    k -> countCapacity(level, machine, countersAll, manager));
-            int used = inFlightByMachine.getOrDefault(machine.asLong(), 0)
-                    + assignedByMachine.getOrDefault(machine.asLong(), 0);
-            if (used >= capacity) {
-                continue;
-            }
-            // 空台优先：有空台就直接把订单放上台（占台等菜）；没有空台才退而求其次夹进空挂单夹暂存
-            BlockPos freeCounter = OrderBridge.findNearestFreeCounter(level, machine, countersAll, manager);
-            List<BlockPos> emptyClips = TaskManager.getInstance().getCachedEmptyClips(level, machine);
-            // 走到的目标台：有空台就走那台（直接放）；否则走到最近的操作台（到台边再夹单）
-            BlockPos counter = freeCounter != null ? freeCounter.immutable() : nearestCounter(countersAll, machine);
-            if (counter == null) {
-                continue;
-            }
-            // 锁定一个空挂单夹作为兜底（可能没有，此时不写 TAG_CLIP）
-            BlockPos clip = (emptyClips == null || emptyClips.isEmpty()) ? null : nearestTo(emptyClips, counter).immutable();
+            BlockPos free = OrderBridge.findNearestFreeCounter(level, machine, countersAll, slots);
+            BlockPos counter = free != null ? free : nearestCounter(countersAll, machine);
+            if (counter == null) continue;
+            BlockPos clip = free == null ? slots.nearestClip(level, machine, counter) : null;
+            if (free == null && clip == null) continue;
             // 该机器待接待的 walk-in 顾客
             List<LivingEntity> npcs = findWalkInNpcs(level, machine);
             if (npcs.isEmpty()) {
                 continue;
             }
+            int mode = Dispatch.mode(level, machine);
+            LivingEntity selected = null;
+            double bestScore = Double.POSITIVE_INFINITY;
+            double distance = Double.POSITIVE_INFINITY;
             for (LivingEntity npc : npcs) {
                 // 半径同源：顾客、落单操作台、兜底挂单夹都必须在该女仆工作半径内，避免中途卡住
                 if (!MaidUtils.isWithinMaidRange(maid, npc.blockPosition(), counter, clip)) {
                     continue;
                 }
                 double d = maid.distanceToSqr(npc);
-                if (d < bestDist) {
-                    bestDist = d;
-                    best = new GreetCandidate(npc, machine.immutable(), counter, clip);
+                double score = Dispatch.guest(level, mode, npc);
+                if (score < bestScore || (score == bestScore && d < distance)) {
+                    bestScore = score;
+                    distance = d;
+                    selected = npc;
                 }
+            }
+            if (selected != null && distance < bestDist) {
+                bestDist = distance;
+                best = new GreetCandidate(selected, machine.immutable(), counter, clip);
             }
         }
 
@@ -287,8 +259,7 @@ public class WalkInGreetBridge {
             return;
         }
         TaskManager.getInstance().assignTask(maid.getUUID(), TaskManager.TYPE_GREET, level);
-        // 名额预留：成功派发，本tick该机器占用名额 +1
-        assignedByMachine.merge(best.machine.asLong(), 1, Integer::sum);
+        slots.include(data);
 
         BlockPos greetPos = greetStandPos(level, best.npc.blockPosition());
         MaidUtils.setWalkTarget(maid, greetPos, MOVEMENT_SPEED, 1);
@@ -303,9 +274,9 @@ public class WalkInGreetBridge {
         TaskManager.getInstance().heartbeat(maid.getUUID(), manager.getTickCounter());
 
         long now = level.getGameTime();
-        // 总时长保底超时：放弃任务，订单留在女仆背包
+        // 总时长保底超时：回收当前订单并解除认领
         if (data.contains(TAG_START) && now - data.getLong(TAG_START) > TOTAL_TIMEOUT_TICKS) {
-            Diag.flow("greet.timeout", "到店接待: 女仆 {} 接待总时长超限，放弃任务（订单保留在背包）", maid.getName().getString());
+            Diag.flow("greet.timeout", "到店接待: 女仆 {} 接待总时长超限，放弃任务", maid.getName().getString());
             finishGreet(level, maid, false);
             return;
         }
@@ -333,6 +304,14 @@ public class WalkInGreetBridge {
             double dist = maid.distanceToSqr(standPos.getX() + 0.5, standPos.getY(), standPos.getZ() + 0.5);
             if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST * 2.25) {
                 MaidUtils.setLookTarget(maid, npc.blockPosition());
+                OrderSlots slots = OrderSlots.snapshot(level, data);
+                boolean ready = data.contains(TAG_CLIP)
+                        ? slots.freeClip(level, BlockPos.of(data.getLong(TAG_CLIP)))
+                        : slots.available(counterPos) && OrderBridge.isCounterFree(level, counterPos, manager);
+                if (!ready) {
+                    finishGreet(level, maid, false);
+                    return;
+                }
                 boolean greeted = doGreet(level, maid, npc, machine, data);
                 if (!greeted) {
                     npc.removeTag(CLAIMED_TAG);
@@ -385,7 +364,7 @@ public class WalkInGreetBridge {
             // placeOrder 已把目标改到另一台空台并让女仆走过去，本轮不再处理
             return;
         } else {
-            // 暂时既没有空操作台、也没有空挂单夹，原地等待重试；超时则放弃（订单留在背包）
+            // 暂时既没有空操作台、也没有空挂单夹，原地等待重试；超时则放弃
             waitOrGiveUp(level, maid, data, "空操作台或空挂单夹");
         }
     }
@@ -398,7 +377,7 @@ public class WalkInGreetBridge {
             return false;
         }
         if (now - data.getLong(TAG_WAIT_SINCE) > WAIT_TIMEOUT_TICKS) {
-            Diag.flow("greet.wait_timeout", "到店接待: 女仆 {} 等待{}超时，放弃任务（订单保留在背包）", maid.getName().getString(), what);
+            Diag.flow("greet.wait_timeout", "到店接待: 女仆 {} 等待{}超时，放弃任务", maid.getName().getString(), what);
             finishGreet(level, maid, false);
             return true;
         }
@@ -508,25 +487,27 @@ public class WalkInGreetBridge {
         long expiryTick = nbt.contains(ModConstants.NBT_EXPIRY_TICK) ? nbt.getLong(ModConstants.NBT_EXPIRY_TICK) : -1L;
         long expirySys = nbt.contains(ModConstants.NBT_EXPIRY_TIME) ? nbt.getLong(ModConstants.NBT_EXPIRY_TIME) : -1L;
 
+        IItemHandler inv = MaidUtils.getInventory(maid);
+        if (orderId.isBlank() || inv == null || !ItemHandlerHelper.insertItemStacked(inv, order.copy(), true).isEmpty()) {
+            return false;
+        }
+
         // 给顾客打正式订单标记（player 传 null 已验证安全，仅 dev 调试显示用到 player）
-        OrderNpcManager.tagNpc(null, orderId, expiryTick, expirySys, npc);
+        MaidTraining.during(npc, () -> {
+            OrderNpcManager.tagNpc(null, orderId, expiryTick, expirySys, npc);
+            return true;
+        });
         // 切换队伍描边颜色，与玩家右键接待后的表现一致
         WalkInNpcManager.changeToNormalTeam(level, npc);
 
         level.playSound(null, npc.blockPosition(), SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 1.0f, 1.0f);
 
         // 订单放进女仆随身背包（卡住时玩家可从背包取出手动接手）
-        IItemHandler inv = MaidUtils.getInventory(maid);
-        if (inv == null) {
-            Diag.flow("greet.no_inventory", "到店接待: 女仆 {} 背包不可用，订单在顾客位置掉落", maid.getName().getString());
-            Block.popResource(level, npc.blockPosition(), order);
-            return false;
-        }
         ItemStack remainder = ItemHandlerHelper.insertItemStacked(inv, order.copy(), false);
         if (!remainder.isEmpty()) {
             // 理论上分配前已确认有空槽，兜底防止吞单
-            Diag.flow("greet.inv_full", "到店接待: 女仆 {} 背包放不下订单，多余订单在顾客位置掉落", maid.getName().getString());
-            Block.popResource(level, npc.blockPosition(), remainder);
+            Diag.flow("greet.inv_full", "到店接待: 女仆 {} 背包放不下订单，多余订单在女仆脚边掉落", maid.getName().getString());
+            net.minecraft.world.Containers.dropItemStack(level, maid.getX(), maid.getY(), maid.getZ(), remainder);
             return false;
         }
         data.putString(TAG_ORDER_ID, orderId);
@@ -545,33 +526,14 @@ public class WalkInGreetBridge {
         if (inv == null) {
             return PLACE_WAIT;
         }
-        String wantOrderId = data.contains(TAG_ORDER_ID) ? data.getString(TAG_ORDER_ID) : null;
-
-        // 1) 从女仆背包取出对应订单
-        ItemStack order = ItemStack.EMPTY;
-        for (int i = 0; i < inv.getSlots(); i++) {
-            ItemStack stack = inv.getStackInSlot(i);
-            if (stack.isEmpty() || !OrderClipBlock.isOrderItem(stack)) {
-                continue;
-            }
-            if (wantOrderId != null) {
-                CompoundTag t = stack.getTag();
-                String id = t != null ? t.getString(ModConstants.NBT_ORDER_ID) : "";
-                if (!wantOrderId.equals(id)) {
-                    continue;
-                }
-            }
-            order = inv.extractItem(i, 1, false);
-            if (!order.isEmpty()) {
-                break;
-            }
-        }
+        ItemStack order = OrderFetchBridge.extractOrderFromInventory(inv, data.getString(TAG_ORDER_ID));
         if (order.isEmpty()) {
             return PLACE_NO_ORDER;
         }
 
         // 2) 当前走到的操作台仍空闲：直接放上台
-        if (OrderBridge.isCounterFree(level, counterPos, manager)
+        OrderSlots slots = OrderSlots.snapshot(level, data);
+        if (slots.available(counterPos) && OrderBridge.isCounterFree(level, counterPos, manager)
                 && OrderBridge.putOrderIntoSlot0(level, counterPos, order)) {
             afterPutOnCounter(level, maid, counterPos);
             return PLACE_ON_COUNTER;
@@ -579,7 +541,7 @@ public class WalkInGreetBridge {
 
         // 3) 当前台被占，找该机器另一台空台
         BlockPos free = OrderBridge.findNearestFreeCounter(
-                level, machine, OrderBridge.scanCountersAround(level, machine), manager);
+                level, machine, OrderBridge.scanCountersAround(level, machine), slots);
         if (free != null) {
             double d = maid.distanceToSqr(free.getX() + 0.5, free.getY(), free.getZ() + 0.5);
             if (d <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
@@ -591,8 +553,9 @@ public class WalkInGreetBridge {
                 }
             } else {
                 // 空台较远：订单先回背包，走过去下一轮再放
-                returnOrderToBag(level, inv, order, counterPos);
+                returnOrderToBag(level, inv, order, maid.blockPosition());
                 data.putLong(TAG_COUNTER, free.asLong());
+                data.remove(TAG_CLIP);
                 data.remove(TAG_WAIT_SINCE);
                 MaidUtils.setWalkTarget(maid, free, MOVEMENT_SPEED, 1);
                 return PLACE_REPATH;
@@ -600,13 +563,13 @@ public class WalkInGreetBridge {
         }
 
         // 4) 没有空台：降级夹进空挂单夹
-        if (clipGivenStack(level, machine, data, order)) {
+        if (clipGivenStack(level, machine, data, order, slots)) {
             maid.swing(InteractionHand.OFF_HAND);
             return PLACE_CLIPPED;
         }
 
         // 5) 台夹都满：订单放回背包，等待下一轮重试
-        returnOrderToBag(level, inv, order, counterPos);
+        returnOrderToBag(level, inv, order, maid.blockPosition());
         return PLACE_WAIT;
     }
 
@@ -617,17 +580,17 @@ public class WalkInGreetBridge {
     }
 
     /** 把已取出的订单夹进锁定空挂单夹（优先）或该机器任意空挂单夹；成功播放夹单音效。 */
-    private static boolean clipGivenStack(ServerLevel level, BlockPos machine, CompoundTag data, ItemStack order) {
+    private static boolean clipGivenStack(ServerLevel level, BlockPos machine, CompoundTag data, ItemStack order, OrderSlots slots) {
         OrderClipBlockEntity target = null;
         if (data.contains(TAG_CLIP)) {
             BlockPos lockedClip = BlockPos.of(data.getLong(TAG_CLIP));
-            if (level.getBlockEntity(lockedClip) instanceof OrderClipBlockEntity locked && locked.isEmpty()) {
+            if (slots.available(lockedClip) && level.getBlockEntity(lockedClip) instanceof OrderClipBlockEntity locked && locked.isEmpty()) {
                 target = locked;
             }
         }
         if (target == null) {
             for (BlockPos cp : TaskManager.getInstance().getCachedEmptyClips(level, machine)) {
-                if (level.getBlockEntity(cp) instanceof OrderClipBlockEntity c && c.isEmpty()) {
+                if (slots.available(cp) && level.getBlockEntity(cp) instanceof OrderClipBlockEntity c && c.isEmpty()) {
                     target = c;
                     break;
                 }
@@ -644,17 +607,28 @@ public class WalkInGreetBridge {
     private static void returnOrderToBag(ServerLevel level, IItemHandler inv, ItemStack order, BlockPos dropPos) {
         ItemStack back = ItemHandlerHelper.insertItemStacked(inv, order, false);
         if (!back.isEmpty()) {
-            Block.popResource(level, dropPos, back);
+            net.minecraft.world.Containers.dropItemStack(level, dropPos.getX(), dropPos.getY(), dropPos.getZ(), back);
+        }
+    }
+
+    static void cancelPending(ServerLevel level, EntityMaid maid, CompoundTag data) {
+        releaseClaimed(level, data);
+        String id = data.getString(TAG_ORDER_ID);
+        if (id.isEmpty()) return;
+        ItemStack pending = OrderFetchBridge.extractOrderFromInventory(MaidUtils.getInventory(maid), id);
+        if (pending.isEmpty()) return;
+        BlockPos machine = BlockPos.of(data.getLong(TAG_MACHINE));
+        if (clipGivenStack(level, machine, data, pending, OrderSlots.snapshot(level, data))) {
+            OrderFetchBridge.invalidate(level, machine);
+        } else {
+            net.minecraft.world.Containers.dropItemStack(level, maid.getX(), maid.getY(), maid.getZ(), pending);
         }
     }
 
     private static void finishGreet(ServerLevel level, EntityMaid maid, boolean success) {
         CompoundTag data = maid.getPersistentData();
-        // 认领标记必须在这里统一摘掉：总时长超时 / 等待超时 / 顾客消失都从这条路径退出，
-        // 漏摘会让该顾客在整个生命周期里被 findWalkInNpcs 永久跳过（表现为“顾客坐着没人招呼”）。
-        // 必须先摘标记再清 TAG_NPC，否则就查不到顾客实体了。
-        releaseClaimed(level, data);
-        // 订单始终留在女仆背包（成功时已夹入挂单夹、从背包取出；失败时保留，玩家可取），这里不处理物品
+        if (success) releaseClaimed(level, data);
+        else cancelPending(level, maid, data);
         if (success) {
             TaskManager.getInstance().completeTask(maid.getUUID());
         } else {
@@ -673,7 +647,7 @@ public class WalkInGreetBridge {
 
     /** 摘掉顾客身上的「已被侍者认领」标记；顾客已不存在时什么也不做（幂等）。 */
     private static void releaseClaimed(ServerLevel level, CompoundTag data) {
-        if (level == null || !data.contains(TAG_NPC)) {
+        if (level == null || !data.hasUUID(TAG_NPC)) {
             return;
         }
         Entity npc = level.getEntity(data.getUUID(TAG_NPC));
@@ -757,18 +731,6 @@ public class WalkInGreetBridge {
         return best == null ? null : best.immutable();
     }
 
-    private static BlockPos nearestTo(List<BlockPos> list, BlockPos center) {
-        BlockPos best = list.get(0);
-        double bestDist = center.distSqr(best);
-        for (BlockPos p : list) {
-            double d = center.distSqr(p);
-            if (d < bestDist) {
-                bestDist = d;
-                best = p;
-            }
-        }
-        return best;
-    }
 
     /** 侍者站立点：顾客坐在椅子上时优先取相邻空气格，否则用顾客所在格。 */
     private static BlockPos greetStandPos(ServerLevel level, BlockPos npcPos) {
@@ -780,5 +742,4 @@ public class WalkInGreetBridge {
             }
         }
         return npcPos;
-    }
-}
+    }}

@@ -607,20 +607,16 @@ public class OrderBridge {
         return found;
     }
 
-    static BlockPos findNearestFreeCounter(ServerLevel level, BlockPos machinePos, List<BlockPos> counters, BusinessManager manager) {
+    static BlockPos findNearestFreeCounter(ServerLevel level, BlockPos machinePos,
+                                           List<BlockPos> counters, OrderSlots slots) {
         BlockPos nearest = null;
         double nearestDist = Double.MAX_VALUE;
-        for (BlockPos counterPos : counters) {
-            double dist;
-            IItemHandler inv;
-            BlockEntity be = level.getBlockEntity(counterPos);
-            if (!(be instanceof TakeoutBoxBlockEntity)
-                    || (inv = OrderBridge.getItemHandler(be)) == null
-                    || !inv.getStackInSlot(0).isEmpty()
-                    || !level.getBlockState(counterPos.above()).isAir()
-                    || !((dist = counterPos.distSqr((Vec3i) machinePos)) < nearestDist)) continue;
-            nearestDist = dist;
-            nearest = counterPos.immutable();
+        for (BlockPos pos : counters) {
+            double dist = pos.distSqr(machinePos);
+            if (dist < nearestDist && slots.available(pos) && isCounterFree(level, pos)) {
+                nearest = pos.immutable();
+                nearestDist = dist;
+            }
         }
         return nearest;
     }
@@ -634,6 +630,10 @@ public class OrderBridge {
      * {@code manager} 参数保留是为了不改动 10 处调用点。
      */
     public static boolean isCounterFree(ServerLevel level, BlockPos counter, BusinessManager manager) {
+        return isCounterFree(level, counter);
+    }
+
+    private static boolean isCounterFree(ServerLevel level, BlockPos counter) {
         if (counter == null || !(level.getBlockEntity(counter) instanceof TakeoutBoxBlockEntity)) {
             return false;
         }

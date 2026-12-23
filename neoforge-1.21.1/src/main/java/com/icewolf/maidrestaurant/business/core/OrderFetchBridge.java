@@ -22,7 +22,6 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemHandlerHelper;
@@ -58,19 +57,19 @@ import net.neoforged.neoforge.items.ItemHandlerHelper;
 public class OrderFetchBridge {
 
     // 女仆 PersistentData 键
-    private static final String F_MACHINE = "BusinessFetchMachine";
-    private static final String F_COUNTER = "BusinessFetchCounter";
+    static final String F_MACHINE = "BusinessFetchMachine";
+    static final String F_COUNTER = "BusinessFetchCounter";
     private static final String F_SOURCE = "BusinessFetchSource";
     private static final String F_STAGE = "BusinessFetchStage";
     private static final String F_SLOT = "BusinessFetchSlot";
-    private static final String F_CLIP = "BusinessFetchClip";
+    static final String F_CLIP = "BusinessFetchClip";
     private static final String F_ORDER_ID = "BusinessFetchOrderId";
     private static final String F_DELIVERY = "BusinessFetchDelivery";
     private static final String F_START = "BusinessFetchStart";
     private static final String F_WAIT_SINCE = "BusinessFetchWaitSince";
     private static final String F_LOCK = "BusinessFetchLock";
     /** 打单机单的落点是挂单夹（台满时先夹住，等台空出来再由夹单转台）。 */
-    private static final String F_TO_CLIP = "BusinessFetchToClip";
+    static final String F_TO_CLIP = "BusinessFetchToClip";
 
     private static final byte SRC_MACHINE = 0;
     private static final byte SRC_CLIP = 1;
@@ -93,7 +92,6 @@ public class OrderFetchBridge {
     /** 候选订单（打单机槽 或 挂单夹）。 */
     private static final class Candidate {
         final boolean fromClip;
-        final int machineSlot;
         final long clipPos;
         final String orderId;
         final boolean delivery;
@@ -104,10 +102,9 @@ public class OrderFetchBridge {
         /** 订单到期 tick（ExpiryTick），缺失视为 Long.MAX_VALUE，用于夹单按剩余时间升序。 */
         final long expiry;
 
-        Candidate(boolean fromClip, int machineSlot, long clipPos, String orderId,
+        Candidate(boolean fromClip, long clipPos, String orderId,
                   boolean delivery, int prestige, CompoundTag nbt, boolean ready, long expiry) {
             this.fromClip = fromClip;
-            this.machineSlot = machineSlot;
             this.clipPos = clipPos;
             this.orderId = orderId;
             this.delivery = delivery;
@@ -204,11 +201,17 @@ public class OrderFetchBridge {
         }
 
         List<Candidate> candidates = getOrComputeReady(level, machine);
+        int mode = Dispatch.mode(level, machine);
+        if (mode != 0 && candidates.size() > 1) {
+            candidates = new ArrayList<>(candidates);
+            Dispatch.rank(candidates, order -> Dispatch.score(level, mode, order.nbt, order.ready ? 1 : 0));
+        }
         if (candidates.isEmpty()) {
             return;
         }
         List<BlockPos> counters = OrderBridge.scanCountersAround(level, machine);
 
+        OrderSlots slots = OrderSlots.snapshot(level, null);
         for (Candidate cand : candidates) {
             String lockKey = cand.lockKey(dim);
             Long lockedTick = lockedAt.get(lockKey);
@@ -227,7 +230,7 @@ public class OrderFetchBridge {
             if (!cand.fromClip && !EmptyChairCompat.hasEmptyChair(level, machine)) {
                 continue;
             }
-            BlockPos counter = OrderBridge.findNearestFreeCounter(level, machine, counters, manager);
+            BlockPos counter = OrderBridge.findNearestFreeCounter(level, machine, counters, slots);
             // 台满时若有空挂单夹，打单机单先夹进夹里暂存：订单不能继续躺在机器里，
             // OTC 每批刷新会 clear 掉未处理的订单，等台空出来时单子可能已经被覆盖了。
             // 夹单（fromClip）本身就是从夹里出来的，只接受直接入台。
@@ -236,7 +239,7 @@ public class OrderFetchBridge {
                 if (cand.fromClip) {
                     return;
                 }
-                clipTarget = findEmptyClip(level, machine);
+                clipTarget = slots.nearestClip(level, machine, machine);
                 if (clipTarget == null) {
                     return; // 台、夹都满，这台机器本轮结束
                 }
@@ -263,7 +266,6 @@ public class OrderFetchBridge {
             data.putBoolean(F_TO_CLIP, clipTarget != null);
             data.putByte(F_SOURCE, cand.fromClip ? SRC_CLIP : SRC_MACHINE);
             data.putInt(F_STAGE, cand.fromClip ? STAGE_TO_COUNTER : STAGE_TO_SOURCE);
-            data.putInt(F_SLOT, cand.machineSlot);
             data.putString(F_ORDER_ID, cand.orderId == null ? "" : cand.orderId);
             data.putBoolean(F_DELIVERY, cand.delivery);
             data.putLong(F_START, level.getGameTime());
@@ -275,6 +277,7 @@ public class OrderFetchBridge {
             String taskId = TaskManager.getInstance()
                     .createTask(TaskManager.TYPE_FETCH_ORDER, sourcePos, machine);
             if (taskId == null) {
+                lockedAt.remove(lockKey);
                 // 失败退避/无任务：完整回滚取单状态，不启动行走，避免失败紧循环
                 data.remove(F_MACHINE);
                 data.remove(F_COUNTER);
@@ -346,8 +349,9 @@ public class OrderFetchBridge {
                     }
                     boolean ready = OrderBridge.hasReadyFood(available, nbt);
                     String orderId = nbt.getString("OrderId");
+                    if (orderId.isBlank()) continue;
                     long expiry = nbt.contains("ExpiryTick") ? nbt.getLong("ExpiryTick") : Long.MAX_VALUE;
-                    list.add(new Candidate(false, slot, 0L, orderId, delivery,
+                    list.add(new Candidate(false, 0L, orderId, delivery,
                             nbt.getInt("Prestige"), nbt.copy(), ready, expiry));
                 }
             }
@@ -380,7 +384,7 @@ public class OrderFetchBridge {
             boolean ready = OrderBridge.hasReadyFood(available, nbt);
             String orderId = nbt.getString("OrderId");
             long expiry = nbt.contains("ExpiryTick") ? nbt.getLong("ExpiryTick") : Long.MAX_VALUE;
-            list.add(new Candidate(true, -1, clipPos.asLong(), orderId, delivery,
+            list.add(new Candidate(true, clipPos.asLong(), orderId, delivery,
                     nbt.getInt("Prestige"), nbt.copy(), ready, expiry));
         }
 
@@ -440,7 +444,17 @@ public class OrderFetchBridge {
                 return;
             }
             SpaceUtil.setLookTarget(maid, machine);
-            if (!takeOrderFromMachine(level, maid, machine, orderId, data)) {
+            // The player may have filled the destination during the walk. Never pull a
+            // ticket (and spawn its customer) without somewhere to put it.
+            OrderSlots slots = OrderSlots.snapshot(level, data);
+            boolean reserved = data.getBoolean(F_TO_CLIP)
+                    ? slots.freeClip(level, BlockPos.of(data.getLong(F_CLIP)))
+                    : slots.available(counter) && OrderBridge.isCounterFree(level, counter, manager);
+            if (!reserved) {
+                giveUp(level, maid, data, "预留位置已失效，暂不取单");
+                return;
+            }
+            if (!takeOrderFromMachine(level, maid, machine, orderId)) {
                 giveUp(level, maid, data, "打单机内订单已不存在");
                 return;
             }
@@ -460,15 +474,27 @@ public class OrderFetchBridge {
 
         // 阶段 1：走到操作台，把订单放入槽 0
         // 台失效 / 槽 0 被占：优先换一台空台（与侍者直接放台同一判定口径）
-        if (!OrderBridge.isCounterFree(level, counter, manager)) {
+        OrderSlots slots = OrderSlots.snapshot(level, data);
+        if (!slots.available(counter) || !OrderBridge.isCounterFree(level, counter, manager)) {
             BlockPos alt = OrderBridge.findNearestFreeCounter(
-                    level, machine, OrderBridge.scanCountersAround(level, machine), manager);
+                    level, machine, OrderBridge.scanCountersAround(level, machine), slots);
             if (alt != null) {
                 counter = alt.immutable();
                 data.putLong(F_COUNTER, counter.asLong());
                 data.remove(F_WAIT_SINCE);
                 MaidUtils.moveToSide(maid, counter, MOVEMENT_SPEED);
                 return;
+            }
+            if (!fromClip) {
+                BlockPos clip = slots.nearestClip(level, machine, machine);
+                if (clip != null && MaidUtils.isWithinMaidRange(maid, clip)) {
+                    data.putBoolean(F_TO_CLIP, true);
+                    data.putLong(F_CLIP, clip.asLong());
+                    data.putInt(F_STAGE, STAGE_TO_CLIP);
+                    data.remove(F_WAIT_SINCE);
+                    MaidUtils.moveToSide(maid, clip, MOVEMENT_SPEED);
+                    return;
+                }
             }
             if (waitOrGiveUp(level, maid, data, "空闲操作台")) {
                 return;
@@ -534,7 +560,7 @@ public class OrderFetchBridge {
                 moved = true;
             } else if (!clipBe.storeOne(moving)) {
                 // 放台失败且回滚原夹也失败，掉在夹的位置防止吞单
-                Block.popResource(level, clipPos, moving);
+                net.minecraft.world.Containers.dropItemStack(level, maid.getX(), maid.getY(), maid.getZ(), moving);
             }
         } else {
             IItemHandler inv = MaidUtils.getInventory(maid);
@@ -546,10 +572,10 @@ public class OrderFetchBridge {
             if (OrderBridge.putOrderIntoSlot0(level, counter, moving)) {
                 moved = true;
             } else {
-                // 回滚到女仆背包，放不下则掉在台上
+                // 回滚到女仆背包，放不下则掉在女仆脚边
                 ItemStack rem = ItemHandlerHelper.insertItemStacked(inv, moving, false);
                 if (!rem.isEmpty()) {
-                    Block.popResource(level, counter, rem);
+                    net.minecraft.world.Containers.dropItemStack(level, maid.getX(), maid.getY(), maid.getZ(), rem);
                 }
             }
         }
@@ -581,7 +607,7 @@ public class OrderFetchBridge {
 
     /** 阶段0：从打单机抽出订单放进女仆背包。 */
     private static boolean takeOrderFromMachine(ServerLevel level, EntityMaid maid,
-                                                BlockPos machine, String orderId, CompoundTag data) {
+                                                BlockPos machine, String orderId) {
         if (!(level.getBlockEntity(machine) instanceof OrderMachineBlockEntity mbe)) {
             return false;
         }
@@ -594,36 +620,16 @@ public class OrderFetchBridge {
         if (machineInv == null) {
             return false;
         }
-        Item orderItem = OtcCompat.ORDER();
-        ItemStack extracted = ItemStack.EMPTY;
-        int fallbackSlot = data.getInt(F_SLOT);
-        for (int slot = 0; slot < machineInv.getSlots(); slot++) {
-            ItemStack stack = machineInv.getStackInSlot(slot);
-            if (stack.isEmpty() || (orderItem != null && !stack.is(orderItem))) {
-                continue;
-            }
-            CompoundTag t = ItemStackUtils.getTag(stack);
-            String id = t != null ? t.getString("OrderId") : "";
-            if (orderId != null && !orderId.isEmpty() && !orderId.equals(id)) {
-                continue;
-            }
-            extracted = machineInv.extractItem(slot, 1, false);
-            if (!extracted.isEmpty()) {
-                break;
-            }
+        IItemHandler maidInv = MaidUtils.getInventory(maid);
+        if (maidInv == null) return false;
+        // The machine may have refreshed, or the maid may have picked up another item en route.
+        int ticket = findTicketSlot(machineInv, orderId);
+        if (ticket < 0) return false;
+        ItemStack offered = machineInv.extractItem(ticket, 1, true);
+        if (offered.isEmpty() || !ItemHandlerHelper.insertItemStacked(maidInv, offered, true).isEmpty()) {
+            return false;
         }
-        if (extracted.isEmpty() && fallbackSlot >= 0 && fallbackSlot < machineInv.getSlots()) {
-            ItemStack stack = machineInv.getStackInSlot(fallbackSlot);
-            if (!stack.isEmpty() && (orderItem == null || stack.is(orderItem))) {
-                CompoundTag t = ItemStackUtils.getTag(stack);
-                String id = t != null ? t.getString("OrderId") : "";
-                // 兜底按槽位抽取必须核对订单号：OTC 每批 clear 后按槽重填，同一槽位可能
-                // 已经是新一批订单，盲抽等于绕过 acceptDelay 直接接刚刷新的单。
-                if (orderId == null || orderId.isEmpty() || orderId.equals(id)) {
-                    extracted = machineInv.extractItem(fallbackSlot, 1, false);
-                }
-            }
-        }
+        ItemStack extracted = machineInv.extractItem(ticket, 1, false);
         if (extracted.isEmpty()) {
             return false;
         }
@@ -637,14 +643,9 @@ public class OrderFetchBridge {
         OrderBridge.spawnCustomerForOrder(level, machine, ItemStackUtils.getTag(extracted));
         mbe.onOrderAccepted();
         invalidate(level, machine);
-        IItemHandler maidInv = MaidUtils.getInventory(maid);
-        if (maidInv == null) {
-            Block.popResource(level, machine, extracted);
-            return true;
-        }
         ItemStack rem = ItemHandlerHelper.insertItemStacked(maidInv, extracted, false);
         if (!rem.isEmpty()) {
-            Block.popResource(level, machine, rem);
+            net.minecraft.world.Containers.dropItemStack(level, maid.getX(), maid.getY(), maid.getZ(), rem);
         }
         return true;
     }
@@ -663,9 +664,8 @@ public class OrderFetchBridge {
                 && nbt.contains(ModConstants.NBT_DELIVERY_POS)
                 && !nbt.contains(ModConstants.NBT_DELIVERY_DIST)) {
             CompoundTag dp = nbt.getCompound(ModConstants.NBT_DELIVERY_POS);
-            int dx = dp.getInt(ModConstants.NBT_X) - machine.getX();
-            int dz = dp.getInt(ModConstants.NBT_Z) - machine.getZ();
-            nbt.putInt(ModConstants.NBT_DELIVERY_DIST, (int) Math.round(Math.sqrt(dx * dx + dz * dz)));
+            nbt.putInt(ModConstants.NBT_DELIVERY_DIST, DeliveryDistance.machine(level, machine,
+                    dp.getInt(ModConstants.NBT_X), dp.getInt(ModConstants.NBT_Z)));
         }
         if (!nbt.contains(ModConstants.NBT_ORDER_TYPE) || nbt.getInt(ModConstants.NBT_ORDER_TYPE) != 1) {
             nbt.putInt(ModConstants.NBT_ORDER_TYPE, 0);
@@ -673,40 +673,26 @@ public class OrderFetchBridge {
         ItemStackUtils.setTag(order, nbt);
     }
 
-    private static ItemStack findOrderInInventory(IItemHandler inv, String orderId) {
-        if (inv == null) {
-            return ItemStack.EMPTY;
-        }
+    private static int findTicketSlot(IItemHandler inv, String orderId) {
+        if (inv == null || orderId == null || orderId.isBlank()) return -1;
+        Item ticket = OtcCompat.ORDER();
+        if (ticket == null) return -1;
         for (int i = 0; i < inv.getSlots(); i++) {
             ItemStack stack = inv.getStackInSlot(i);
-            if (stack.isEmpty() || !OrderClipBlock.isOrderItem(stack)) {
-                continue;
-            }
-            CompoundTag t = ItemStackUtils.getTag(stack);
-            String id = t != null ? t.getString("OrderId") : "";
-            if (orderId == null || orderId.isEmpty() || orderId.equals(id)) {
-                return stack;
-            }
+            if (!stack.isEmpty() && stack.is(ticket)
+                    && OrderIdentity.matches(orderId, ItemStackUtils.getTag(stack))) return i;
         }
-        return ItemStack.EMPTY;
+        return -1;
     }
 
-    private static ItemStack extractOrderFromInventory(IItemHandler inv, String orderId) {
-        if (inv == null) {
-            return ItemStack.EMPTY;
-        }
-        for (int i = 0; i < inv.getSlots(); i++) {
-            ItemStack stack = inv.getStackInSlot(i);
-            if (stack.isEmpty() || !OrderClipBlock.isOrderItem(stack)) {
-                continue;
-            }
-            CompoundTag t = ItemStackUtils.getTag(stack);
-            String id = t != null ? t.getString("OrderId") : "";
-            if (orderId == null || orderId.isEmpty() || orderId.equals(id)) {
-                return inv.extractItem(i, 1, false);
-            }
-        }
-        return ItemStack.EMPTY;
+    private static ItemStack findOrderInInventory(IItemHandler inv, String orderId) {
+        int slot = findTicketSlot(inv, orderId);
+        return slot < 0 ? ItemStack.EMPTY : inv.getStackInSlot(slot);
+    }
+
+    static ItemStack extractOrderFromInventory(IItemHandler inv, String orderId) {
+        int slot = findTicketSlot(inv, orderId);
+        return slot < 0 ? ItemStack.EMPTY : inv.extractItem(slot, 1, false);
     }
 
     /** 找一台机器可用的空闲厨师（绑定时仅绑定者、员工上限、MACHINE 单需背包有空槽、
@@ -776,13 +762,14 @@ public class OrderFetchBridge {
      * 阶段 1b：订单已在背包，走到挂单夹把它夹进去（台满时的暂存落点）。
      *
      * <p>夹被拆 / 已被别单占用时改找该机器另一口空夹；都找不到就在原地等待
-     * （{@link #WAIT_TIMEOUT_TICKS}）后放弃，订单按 {@link #giveUp} 的规则掉在女仆脚下，绝不吞单。</p>
+     * （{@link #WAIT_TIMEOUT_TICKS}）后放弃，优先转挂空夹，最后才掉在女仆脚下。</p>
      */
     private static void placeIntoClip(ServerLevel level, EntityMaid maid, CompoundTag data) {
         BlockPos machine = BlockPos.of(data.getLong(F_MACHINE));
         BlockPos clipPos = BlockPos.of(data.getLong(F_CLIP));
-        if (!(level.getBlockEntity(clipPos) instanceof OrderClipBlockEntity clipBe) || !clipBe.isEmpty()) {
-            BlockPos alt = findEmptyClip(level, machine);
+        OrderSlots slots = OrderSlots.snapshot(level, data);
+        if (!slots.available(clipPos) || !(level.getBlockEntity(clipPos) instanceof OrderClipBlockEntity clipBe) || !clipBe.isEmpty()) {
+            BlockPos alt = slots.nearestClip(level, machine, machine);
             if (alt != null) {
                 data.putLong(F_CLIP, alt.asLong());
                 data.remove(F_WAIT_SINCE);
@@ -810,20 +797,10 @@ public class OrderFetchBridge {
             Diag.flow("fetch.to_clip:" + orderId,
                     "取单入台: 操作台已满，订单 {} 先夹进挂单夹 {}", orderId, clipPos);
         } else {
-            Block.popResource(level, clipPos, moving);
+            net.minecraft.world.Containers.dropItemStack(level, maid.getX(), maid.getY(), maid.getZ(), moving);
         }
         maid.swing(InteractionHand.OFF_HAND);
         finish(level, maid, true);
-    }
-
-    /** 该机器归属范围内第一口空挂单夹；没有返回 null。 */
-    private static BlockPos findEmptyClip(ServerLevel level, BlockPos machine) {
-        for (BlockPos pos : TaskManager.getInstance().getCachedEmptyClips(level, machine)) {
-            if (level.getBlockEntity(pos) instanceof OrderClipBlockEntity be && be.isEmpty()) {
-                return pos.immutable();
-            }
-        }
-        return null;
     }
 
     /** 原地等待并重试；返回 true 表示已超时结束。 */
@@ -842,21 +819,28 @@ public class OrderFetchBridge {
         return false;
     }
 
-    /** 放弃任务：解锁、清状态；打单机来源且订单已取出（阶段1）时让订单在女仆当前位置掉落，不退回打单机。 */
-    private static void giveUp(ServerLevel level, EntityMaid maid, CompoundTag data, String reason) {
-        boolean fromClip = data.getByte(F_SOURCE) == SRC_CLIP;
-        int stage = data.getInt(F_STAGE);
-        String orderId = data.getString(F_ORDER_ID);
-        if (!fromClip && stage >= STAGE_TO_COUNTER) {
-            IItemHandler inv = MaidUtils.getInventory(maid);
-            ItemStack order = extractOrderFromInventory(inv, orderId);
-            if (!order.isEmpty()) {
-                Block.popResource(level, maid.blockPosition(), order);
-                Diag.flow("fetch.drop_order", "取单入台: 厨师 {} 任务失败，订单 {} 掉落在当前位置（{}）", maid.getName().getString(), orderId, reason);
+    /** Preserve the accepted ticket in an unreserved clip, or drop it by the cook. */
+    static void cancelPending(ServerLevel level, EntityMaid maid, CompoundTag data) {
+        if (data.contains(F_LOCK)) lockedAt.remove(data.getString(F_LOCK));
+        String id = data.getString(F_ORDER_ID);
+        if (id.isEmpty() || data.getByte(F_SOURCE) != SRC_MACHINE || data.getInt(F_STAGE) < STAGE_TO_COUNTER) return;
+        ItemStack pending = extractOrderFromInventory(MaidUtils.getInventory(maid), id);
+        if (!pending.isEmpty()) {
+            BlockPos machine = BlockPos.of(data.getLong(F_MACHINE));
+            OrderSlots slots = OrderSlots.snapshot(level, data);
+            BlockPos clip = data.getBoolean(F_TO_CLIP) && data.contains(F_CLIP) ? BlockPos.of(data.getLong(F_CLIP)) : null;
+            if (!slots.freeClip(level, clip)) clip = slots.nearestClip(level, machine, machine);
+            if (clip != null && level.getBlockEntity(clip) instanceof OrderClipBlockEntity target && target.storeOne(pending)) {
+                invalidate(level, machine);
+                return;
             }
-        } else {
-            Diag.flow("fetch.abandon", "取单入台: 厨师 {} 放弃取单任务（{}）", maid.getName().getString(), reason);
+            net.minecraft.world.Containers.dropItemStack(level, maid.getX(), maid.getY(), maid.getZ(), pending);
         }
+    }
+
+    private static void giveUp(ServerLevel level, EntityMaid maid, CompoundTag data, String reason) {
+        cancelPending(level, maid, data);
+        Diag.flow("fetch.abandon", "取单入台: 厨师 {} 放弃取单任务（{}）", maid.getName().getString(), reason);
         finish(level, maid, false);
     }
 
@@ -883,5 +867,4 @@ public class OrderFetchBridge {
         data.remove(F_TO_CLIP);
         data.remove(F_LOCK);
         MaidUtils.resetMaidState(maid);
-    }
-}
+    }}

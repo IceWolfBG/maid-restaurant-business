@@ -198,7 +198,7 @@ public class MaidUtils {
         catch (Throwable t) {
             // Brain Memory 失败时回退到原版寻路
             try {
-                return maid.getNavigation().moveTo((double)target.getX() + 0.5, target.getY(), (double)target.getZ() + 0.5, speed);
+                return maid.getNavigation().moveTo((double)target.getX() + 0.5, target.getY(), (double)target.getZ() + 0.5, MaidTraining.speed(maid, (float) speed));
             } catch (Throwable t2) {
                 return false;
             }
@@ -220,7 +220,7 @@ public class MaidUtils {
             Diag.warnEvery("maid.move_side", 1200L, "MaidUtils: moveToSide failed to {}", target, t);
             // 回退到原版寻路
             try {
-                return maid.getNavigation().moveTo((double)target.getX() + 0.5, target.getY(), (double)target.getZ() + 0.5, speed);
+                return maid.getNavigation().moveTo((double)target.getX() + 0.5, target.getY(), (double)target.getZ() + 0.5, MaidTraining.speed(maid, (float) speed));
             } catch (Throwable t2) {
                 return false;
             }
@@ -332,6 +332,13 @@ public class MaidUtils {
         if (maid == null) return;
         try {
             CompoundTag data = maid.getPersistentData();
+            // A stuck-task reset bypasses the bridges' ordinary finish paths.
+            if (maid.level() instanceof ServerLevel server) {
+                if (data.contains("BusinessGreetNpc")) WalkInGreetBridge.cancelPending(server, maid, data);
+                if (data.contains("BusinessFetchMachine")) OrderFetchBridge.cancelPending(server, maid, data);
+                if (data.contains("BusinessBellMachine")) PlayerOrderBellBridge.cancelPending(server, maid, data);
+                if (data.contains("BusinessDeliverCounter")) DeliveryBridge.cancelPending(server, maid, data);
+            }
             data.remove("BusinessDeliverCounter");
             data.remove("BusinessDeliverCustomerId");
             data.remove("BusinessDeliverStage");
@@ -355,6 +362,7 @@ public class MaidUtils {
             data.remove("BusinessFetchStage");
             data.remove("BusinessFetchSlot");
             data.remove("BusinessFetchClip");
+            data.remove("BusinessFetchToClip");
             data.remove("BusinessFetchOrderId");
             data.remove("BusinessFetchDelivery");
             data.remove("BusinessFetchStart");
@@ -367,6 +375,7 @@ public class MaidUtils {
             data.remove("BusinessBellWaitSince");
             data.remove("BusinessBellOrderId");
             data.remove("BusinessBellTarget");
+            data.remove("BusinessBellClip");
             data.remove("BusinessBellTargetIsCounter");
         } catch (Throwable t) {
             Diag.warn("maid.reset.clearflag", "resetMaidState: 清除女仆任务标记失败 {}", t.toString());
@@ -664,7 +673,7 @@ public class MaidUtils {
                                             float speed, int closeDistance) {
         if (maid == null || walkPos == null) return;
         try {
-            maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(walkPos, speed, closeDistance));
+            maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET, new WalkTarget(walkPos, MaidTraining.speed(maid, speed), closeDistance));
             if (lookPos != null) {
                 maid.getBrain().setMemory(MemoryModuleType.LOOK_TARGET, new BlockPosTracker(lookPos.above()));
             }
@@ -869,18 +878,43 @@ public class MaidUtils {
      * 查找打单机附近16格内绑定了该打单机的排班表方块实体
      * 只返回绑定了当前打单机的排班表，避免一个排班表影响多个打单机
      */
+    private static final class BoardIndex {
+        long tick = Long.MIN_VALUE;
+        final java.util.Map<BlockPos, BlockPos> boards = new java.util.HashMap<>();
+    }
+    private static final java.util.Map<ServerLevel, BoardIndex> BOARD_INDEX = new java.util.WeakHashMap<>();
+
     public static com.icewolf.maidrestaurant.business.block.entity.ScheduleBoardBlockEntity getNearbyScheduleBoard(ServerLevel level, BlockPos machinePos) {
         if (level == null || machinePos == null) return null;
-        for (BlockPos pos : BlockPos.betweenClosed(machinePos.offset(-16, -8, -16), machinePos.offset(16, 8, 16))) {
-            net.minecraft.world.level.block.entity.BlockEntity be = level.getBlockEntity(pos);
-            if (be instanceof com.icewolf.maidrestaurant.business.block.entity.ScheduleBoardBlockEntity) {
-                com.icewolf.maidrestaurant.business.block.entity.ScheduleBoardBlockEntity board = (com.icewolf.maidrestaurant.business.block.entity.ScheduleBoardBlockEntity) be;
-                // 只返回绑定了当前打单机的排班表
-                if (board.hasBoundMachine() && machinePos.equals(board.getBoundMachinePos())) {
-                    return board;
+        BoardIndex index = BOARD_INDEX.computeIfAbsent(level, ignored -> new BoardIndex());
+        long tick = TaskManager.getInstance().getCurrentTick();
+        if (tick != index.tick) {
+            index.boards.clear();
+            index.tick = tick;
+        }
+        if (!index.boards.containsKey(machinePos)) {
+            BlockPos best = null;
+            int cx = machinePos.getX() >> 4, cz = machinePos.getZ() >> 4;
+            for (int z = cz - 1; z <= cz + 1; z++) for (int x = cx - 1; x <= cx + 1; x++) {
+                var chunk = level.getChunkSource().getChunkNow(x, z);
+                if (chunk == null) continue;
+                for (var be : chunk.getBlockEntities().values()) {
+                    if (!(be instanceof com.icewolf.maidrestaurant.business.block.entity.ScheduleBoardBlockEntity board)
+                            || board.isRemoved() || !machinePos.equals(board.getBoundMachinePos())) continue;
+                    BlockPos p = board.getBlockPos();
+                    if (Math.abs(p.getX() - machinePos.getX()) > 16 || Math.abs(p.getZ() - machinePos.getZ()) > 16
+                            || Math.abs(p.getY() - machinePos.getY()) > 8) continue;
+                    // Match the old betweenClosed ordering (X fastest).
+                    if (best == null || p.getZ() < best.getZ() || (p.getZ() == best.getZ()
+                            && (p.getY() < best.getY() || (p.getY() == best.getY() && p.getX() < best.getX())))) best = p;
                 }
             }
+            index.boards.put(machinePos.immutable(), best);
         }
+        BlockPos p = index.boards.get(machinePos);
+        if (p != null && level.hasChunkAt(p)
+                && level.getBlockEntity(p) instanceof com.icewolf.maidrestaurant.business.block.entity.ScheduleBoardBlockEntity board
+                && machinePos.equals(board.getBoundMachinePos())) return board;
         return null;
     }
 

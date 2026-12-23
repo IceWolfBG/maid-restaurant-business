@@ -1,6 +1,7 @@
 package com.icewolf.maidrestaurant.business.core;
 
 import cn.breezeth.ordertocook.util.CoinUtils;
+import net.minecraft.world.entity.player.Player;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -14,7 +15,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.saveddata.SavedData;
 
 /**
- * 玩家退款待领台账：退款时买家不在线，则按买家 UUID 累计，买家下次登录时自动发放。
+ * 离线待领台账：订单退款和速递收益按玩家 UUID 累计，下次登录时发放。
  * 绑定在主世界存储，随世界持久化。
  */
 public class PlayerRefunds extends SavedData {
@@ -26,6 +27,31 @@ public class PlayerRefunds extends SavedData {
         ServerLevel overworld = server.overworld();
         return overworld.getDataStorage()
                 .computeIfAbsent(new SavedData.Factory<>(PlayerRefunds::new, PlayerRefunds::load, null), NAME);
+    }
+
+    /** Only called for the owner's temporary courier, with zero currency before this delivery. */
+    static void collectOfflineCoins(MinecraftServer server, Player courier) {
+        var inventory = courier.getInventory();
+        int received = CoinUtils.countCoins(inventory);
+        if (received <= 0) return;
+        UUID id = courier.getUUID();
+        PlayerRefunds ledger = get(server);
+        // Inventory overloads only see physical coins or custom items. Never debit a wallet.
+        if (ledger.canQueue(id, received) && CoinUtils.tryConsume(inventory, received)) {
+            ledger.queueDelivery(id, received);
+        }
+    }
+
+    private boolean canQueue(UUID owner, int profit) {
+        int current = pending.getOrDefault(owner, 0);
+        return owner != null && profit > 0 && current >= 0 && profit <= Integer.MAX_VALUE - current;
+    }
+
+    public boolean queueDelivery(UUID owner, int profit) {
+        if (!canQueue(owner, profit)) return false;
+        pending.merge(owner, profit, Integer::sum);
+        setDirty();
+        return true;
     }
 
     /** 退款：买家在线直接发放并提示；不在线则累计待领。 */
@@ -44,17 +70,16 @@ public class PlayerRefunds extends SavedData {
         }
     }
 
-    /** 玩家登录：发放其待领退款。 */
+    /** Grant offline refunds and courier proceeds to the real player on login. */
     public void grantOnLogin(ServerPlayer player) {
-        Integer v = pending.remove(player.getUUID());
-        if (v != null && v > 0) {
-            CoinUtils.giveCoins(player, v);
-            player.displayClientMessage(
-                    Component.translatable("message.business.order.refunded", v)
-                            .withStyle(ChatFormatting.GOLD),
-                    false);
-            setDirty();
-        }
+        UUID id = player.getUUID();
+        Integer amount = pending.get(id);
+        if (amount == null || amount <= 0) return;
+        CoinUtils.giveCoins(player, amount);
+        pending.remove(id);
+        setDirty();
+        player.displayClientMessage(Component.translatable("message.business.order.offline_balance", amount)
+                .withStyle(ChatFormatting.GOLD), false);
     }
 
     // ===== 持久化 =====

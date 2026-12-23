@@ -1,62 +1,563 @@
 {
-  "credit": "Maid Restaurant Business - thin Order Clip rail (empty)",
-  "render_type": "minecraft:cutout",
+  "parent": "minecraft:block/block",
   "textures": {
-    "clip": "maid_restaurant_business:block/order_clip_clip",
-    "cap": "maid_restaurant_business:block/order_clip_cap",
-    "particle": "maid_restaurant_business:block/order_clip_clip"
+    "atlas": "maid_restaurant_business:block/ticket_rail",
+    "particle": "maid_restaurant_business:block/ticket_rail"
+  },
+  "display": {
+    "gui": {
+      "rotation": [
+        8,
+        167,
+        0
+      ],
+      "translation": [
+        -1,
+        -3.76,
+        0
+      ],
+      "scale": [
+        1.02,
+        1.02,
+        1.02
+      ]
+    },
+    "fixed": {
+      "rotation": [
+        0,
+        180,
+        0
+      ],
+      "translation": [
+        0,
+        -3.76,
+        7
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ]
+    }
   },
   "elements": [
     {
-      "name": "back",
-      "from": [2, 10.5, 15],
-      "to": [14, 13, 16],
+      "name": "wall bracket",
+      "from": [
+        1,
+        10,
+        15.375
+      ],
+      "to": [
+        15,
+        13.5,
+        16
+      ],
       "faces": {
-        "north": { "uv": [0, 0, 16, 16], "texture": "#clip" },
-        "south": { "uv": [0, 0, 16, 16], "texture": "#clip" },
-        "east": { "uv": [0, 0, 2, 16], "texture": "#clip" },
-        "west": { "uv": [0, 0, 2, 16], "texture": "#clip" },
-        "up": { "uv": [0, 0, 16, 2], "texture": "#clip" },
-        "down": { "uv": [0, 14, 16, 16], "texture": "#clip" }
+        "north": {
+          "uv": [
+            8.5,
+            10.5,
+            9.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "east": {
+          "uv": [
+            8.5,
+            10.5,
+            9.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "south": {
+          "uv": [
+            8.5,
+            10.5,
+            9.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "west": {
+          "uv": [
+            8.5,
+            10.5,
+            9.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "up": {
+          "uv": [
+            8.5,
+            10.5,
+            9.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "down": {
+          "uv": [
+            10.5,
+            10.5,
+            11.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        }
       }
     },
     {
-      "name": "front",
-      "from": [2, 11, 14],
-      "to": [14, 13, 15.2],
+      "name": "end cap",
+      "from": [
+        14,
+        10,
+        14.5
+      ],
+      "to": [
+        15,
+        13.5,
+        15.375
+      ],
       "faces": {
-        "north": { "uv": [0, 0, 16, 16], "texture": "#clip" },
-        "south": { "uv": [0, 0, 16, 16], "texture": "#clip" },
-        "east": { "uv": [0, 0, 3, 16], "texture": "#clip" },
-        "west": { "uv": [0, 0, 3, 16], "texture": "#clip" },
-        "up": { "uv": [0, 0, 16, 3], "texture": "#clip" },
-        "down": { "uv": [0, 13, 16, 16], "texture": "#clip" }
+        "north": {
+          "uv": [
+            8.5,
+            10.5,
+            9.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "east": {
+          "uv": [
+            10.5,
+            10.5,
+            11.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "west": {
+          "uv": [
+            10.5,
+            10.5,
+            11.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "up": {
+          "uv": [
+            8.5,
+            10.5,
+            9.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "down": {
+          "uv": [
+            12.5,
+            10.5,
+            13.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        }
       }
     },
     {
-      "name": "cap_left",
-      "from": [1.5, 10.5, 14],
-      "to": [2, 13, 16],
+      "name": "end cap",
+      "from": [
+        1,
+        10,
+        14.5
+      ],
+      "to": [
+        2,
+        13.5,
+        15.375
+      ],
       "faces": {
-        "north": { "uv": [0, 0, 2, 16], "texture": "#cap" },
-        "south": { "uv": [0, 0, 2, 16], "texture": "#cap" },
-        "east": { "uv": [0, 0, 16, 16], "texture": "#cap" },
-        "west": { "uv": [0, 0, 16, 16], "texture": "#cap" },
-        "up": { "uv": [0, 0, 4, 16], "texture": "#cap" },
-        "down": { "uv": [0, 0, 4, 16], "texture": "#cap" }
+        "north": {
+          "uv": [
+            8.5,
+            10.5,
+            9.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "east": {
+          "uv": [
+            10.5,
+            10.5,
+            11.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "west": {
+          "uv": [
+            10.5,
+            10.5,
+            11.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "up": {
+          "uv": [
+            8.5,
+            10.5,
+            9.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "down": {
+          "uv": [
+            12.5,
+            10.5,
+            13.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        }
       }
     },
     {
-      "name": "cap_right",
-      "from": [14, 10.5, 14],
-      "to": [14.5, 13, 16],
+      "name": "aluminium housing",
+      "from": [
+        2,
+        11.75,
+        14.5
+      ],
+      "to": [
+        14,
+        13.5,
+        15.375
+      ],
       "faces": {
-        "north": { "uv": [0, 0, 2, 16], "texture": "#cap" },
-        "south": { "uv": [0, 0, 2, 16], "texture": "#cap" },
-        "east": { "uv": [0, 0, 16, 16], "texture": "#cap" },
-        "west": { "uv": [0, 0, 16, 16], "texture": "#cap" },
-        "up": { "uv": [0, 0, 4, 16], "texture": "#cap" },
-        "down": { "uv": [0, 0, 4, 16], "texture": "#cap" }
+        "north": {
+          "uv": [
+            7,
+            3.5,
+            13,
+            4.375
+          ],
+          "texture": "#atlas"
+        },
+        "up": {
+          "uv": [
+            4.5,
+            10.5,
+            5.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "down": {
+          "uv": [
+            6.5,
+            10.5,
+            7.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        }
+      }
+    },
+    {
+      "name": "recessed slot",
+      "from": [
+        2,
+        10.5,
+        15.125
+      ],
+      "to": [
+        14,
+        11.75,
+        15.375
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            14.5,
+            10.5,
+            15.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        }
+      }
+    },
+    {
+      "name": "lower lip",
+      "from": [
+        2,
+        10,
+        14.75
+      ],
+      "to": [
+        14,
+        10.5,
+        15.375
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            6.5,
+            10.5,
+            7.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "up": {
+          "uv": [
+            10.5,
+            10.5,
+            11.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "down": {
+          "uv": [
+            10.5,
+            10.5,
+            11.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        }
+      }
+    },
+    {
+      "name": "spring anchor",
+      "from": [
+        6.25,
+        11.375,
+        14.5
+      ],
+      "to": [
+        9.75,
+        11.75,
+        15.125
+      ],
+      "faces": {
+        "east": {
+          "uv": [
+            12.5,
+            10.5,
+            13.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "west": {
+          "uv": [
+            12.5,
+            10.5,
+            13.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "down": {
+          "uv": [
+            12.5,
+            10.5,
+            13.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        }
+      }
+    },
+    {
+      "name": "back jaw",
+      "from": [
+        6.25,
+        10.5,
+        14.625
+      ],
+      "to": [
+        9.75,
+        11.375,
+        15.125
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            12.5,
+            10.5,
+            13.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "east": {
+          "uv": [
+            12.5,
+            10.5,
+            13.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "west": {
+          "uv": [
+            12.5,
+            10.5,
+            13.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "down": {
+          "uv": [
+            12.5,
+            10.5,
+            13.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        }
+      }
+    },
+    {
+      "name": "spring mount",
+      "from": [
+        6,
+        10.75,
+        14.25
+      ],
+      "to": [
+        10,
+        13,
+        14.5
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            12.5,
+            10.5,
+            13.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "east": {
+          "uv": [
+            12.5,
+            10.5,
+            13.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "south": {
+          "uv": [
+            12.5,
+            10.5,
+            13.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "west": {
+          "uv": [
+            12.5,
+            10.5,
+            13.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "up": {
+          "uv": [
+            10.5,
+            10.5,
+            11.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "down": {
+          "uv": [
+            12.5,
+            10.5,
+            13.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        }
+      }
+    },
+    {
+      "name": "lever",
+      "from": [
+        6.25,
+        11,
+        14
+      ],
+      "to": [
+        9.75,
+        13,
+        14.25
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            7,
+            1,
+            8.75,
+            2
+          ],
+          "texture": "#atlas"
+        },
+        "east": {
+          "uv": [
+            8.5,
+            10.5,
+            9.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "west": {
+          "uv": [
+            8.5,
+            10.5,
+            9.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "up": {
+          "uv": [
+            2.5,
+            10.5,
+            3.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        },
+        "down": {
+          "uv": [
+            8.5,
+            10.5,
+            9.5,
+            11.5
+          ],
+          "texture": "#atlas"
+        }
       }
     }
   ]

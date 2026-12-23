@@ -277,7 +277,7 @@ public final class SpaceUtil {
         }
         try {
             maid.getBrain().setMemory(MemoryModuleType.WALK_TARGET,
-                    new WalkTarget(trackerOf(maid, walkLogical), speed, closeDistance));
+                    new WalkTarget(trackerOf(maid, walkLogical), MaidTraining.speed(maid, speed), closeDistance));
             if (lookLogical != null) {
                 maid.getBrain().setMemory(MemoryModuleType.LOOK_TARGET, trackerOf(maid, lookLogical.above()));
             }

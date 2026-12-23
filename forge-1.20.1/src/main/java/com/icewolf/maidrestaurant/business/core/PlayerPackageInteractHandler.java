@@ -68,7 +68,7 @@ public class PlayerPackageInteractHandler {
         CompoundTag tag = stack.getTag();
         boolean isPkg = tag != null && tag.getBoolean(PlayerOrderManager.PLAYER_PACKAGE);
         if (!isPkg) return false;
-        if (!player.isShiftKeyDown()) return false;
+        if (!player.isShiftKeyDown() || stack.is(OtcCompat.ORDER())) return false;
         if (!player.level().isClientSide) {
             // 堂食餐盘：给食物+脏盘+结算；外卖袋：原样拆包
             if (PlayerOrderManager.isDineInPlateItem(stack)) {

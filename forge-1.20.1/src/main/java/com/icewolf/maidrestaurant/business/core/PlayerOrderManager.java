@@ -424,7 +424,8 @@ public final class PlayerOrderManager {
                     buyer.getName().getString(),
                     machine.asLong(),
                     level.dimension().location().toString(),
-                    onbt.getLong(ModConstants.NBT_EXPIRY_TICK));
+                    onbt.getLong(ModConstants.NBT_EXPIRY_TICK),
+                    onbt.getInt(ModConstants.NBT_MACHINE_ID));
         }
         giveOrderToBuyer(level, buyer, order);
 
@@ -447,10 +448,52 @@ public final class PlayerOrderManager {
         return OrderGenerator.recalcPrestigeFromNbt(tmp, machineLevel);
     }
 
+    // Only the server escrow determines the shop and the amount, never the buyer's package.
+    static void creditOrder(MinecraftServer server, String orderId, PlayerOrderEscrow.Entry entry,
+                            int amount, int tip) {
+        ServerLevel shop = levelByDim(server, entry.machineDim);
+        if (shop == null) {
+            // Preserve the original dimension key even while the dimension is unavailable.
+            ShopEarnings.get(server.overworld()).add(ShopEarnings.key(entry.machineDim, entry.machinePos), amount);
+            return;
+        }
+        BlockPos machine = BlockPos.of(entry.machinePos);
+        // 收银机入账成功：钱已进收银机账本，这里只补发店主到账提示，不能再走 creditShop 发币
+        if (CashRegisterBridge.pay(shop, machine, entry.machineId, PlayerOrderEscrow.number(orderId), amount, tip))
+            notifyOrderEarned(shop, machine, amount, tip, entry.buyerName);
+        else
+            creditShop(shop, machine, amount, tip, entry.buyerName);
+    }
+
+    /** 与「下单了」本体一致的订单完成提示（金色），有以小费时带上顾客名。 */
+    public static MutableComponent orderEarnedMessage(int amount, String customerName, int tipAmount) {
+        if (tipAmount > 0) {
+            String customer = customerName == null || customerName.isBlank()
+                    ? Component.translatable("keyword.ordertocook.customer").getString()
+                    : customerName;
+            return Component.translatable("message.ordertocook.order_completed_with_tip", amount, customer, tipAmount)
+                    .withStyle(ChatFormatting.GOLD);
+        }
+        return Component.translatable("message.ordertocook.order_complete", amount)
+                .withStyle(ChatFormatting.GOLD);
+    }
+
+    /** 给在线店主发到账提示（直接发币与收银机入账共用同一文案）。 */
+    static void notifyOrderEarned(ServerLevel level, BlockPos machine, int amount, int tipAmount, String customerName) {
+        if (amount <= 0) return;
+        OrderMachineBlockEntity mbe =
+                level.getBlockEntity(machine) instanceof OrderMachineBlockEntity m ? m : null;
+        String ownerName = readOwnerName(mbe);
+        if (ownerName == null || ownerName.isBlank()) return;
+        ServerPlayer owner = level.getServer().getPlayerList().getPlayerByName(ownerName);
+        if (owner == null) return;
+        owner.displayClientMessage(orderEarnedMessage(amount, customerName, tipAmount), false);
+    }
+
     /**
      * 给店铺到账：店主在线直接发放，否则按「维度#打单机坐标」计入 ShopEarnings 待领。
      */
-    public static void creditShop(ServerLevel level, BlockPos machine, int amount, int tipAmount) {
+    public static void creditShop(ServerLevel level, BlockPos machine, int amount, int tipAmount, String customerName) {
         if (amount <= 0) return;
         OrderMachineBlockEntity mbe =
                 level.getBlockEntity(machine) instanceof OrderMachineBlockEntity m ? m : null;
@@ -459,10 +502,7 @@ public final class PlayerOrderManager {
             ServerPlayer owner = level.getServer().getPlayerList().getPlayerByName(ownerName);
             if (owner != null) {
                 CoinUtils.giveCoins(owner, amount);
-                MutableComponent earned = tipAmount > 0
-                        ? Component.translatable("message.business.order.shop_earned_tip", amount, tipAmount)
-                        : Component.translatable("message.business.order.shop_earned", amount);
-                owner.displayClientMessage(earned.withStyle(ChatFormatting.GOLD), false);
+                owner.displayClientMessage(orderEarnedMessage(amount, customerName, tipAmount), false);
                 return;
             }
         }
@@ -615,7 +655,7 @@ public final class PlayerOrderManager {
         if (level.getServer() == null || plate == null) return;
         CompoundTag t = plate.getTag();
         if (t == null) return;
-        String oid = t.getString(ModConstants.NBT_ORDER_ID);
+        String oid = PlayerOrderEscrow.key(t, level);
         if (oid.isEmpty()) return;
         PlayerOrderEscrow.get(level.getServer()).markPacked(oid);
     }
@@ -668,7 +708,7 @@ public final class PlayerOrderManager {
         if (nbt.getBoolean(UNPACKED)) return;
 
         MinecraftServer server = level.getServer();
-        String orderId = nbt.getString(ModConstants.NBT_ORDER_ID);
+        String orderId = PlayerOrderEscrow.key(nbt, level);
         boolean escrowed = server != null && !orderId.isEmpty();
         // 托管门控：已超时 / 已退款 / 已结算的包裹不可拆
         if (escrowed && !PlayerOrderEscrow.get(server).canUnpack(orderId, server.overworld().getGameTime())) {
@@ -704,9 +744,7 @@ public final class PlayerOrderManager {
         if (escrowed) {
             PlayerOrderEscrow.Entry e = PlayerOrderEscrow.get(server).settle(orderId);
             if (e != null) {
-                ServerLevel shopLevel = levelByDim(server, e.machineDim);
-                if (shopLevel == null) shopLevel = server.overworld();
-                creditShop(shopLevel, BlockPos.of(e.machinePos), e.amount, e.tipAmount);
+                creditOrder(server, orderId, e, e.amount, e.tipAmount);
             }
         }
     }
@@ -722,9 +760,10 @@ public final class PlayerOrderManager {
         if (nbt == null) return false;
         if (!nbt.hasUUID(BUYER_UUID) || !player.getUUID().equals(nbt.getUUID(BUYER_UUID))) return false;
         // 已结算过：直接放行取食，不重复打钱
+        if (nbt.getBoolean(UNPACKED)) return false;
         if (nbt.getBoolean(DINEIN_SETTLED)) return true;
         MinecraftServer server = level.getServer();
-        String orderId = nbt.getString(ModConstants.NBT_ORDER_ID);
+        String orderId = PlayerOrderEscrow.key(nbt, level);
         if (server == null || orderId.isEmpty()) {
             // 无托管（如手动放置的餐盘）也允许开盖，但不打钱
             nbt.putBoolean(DINEIN_SETTLED, true);
@@ -744,9 +783,7 @@ public final class PlayerOrderManager {
         }
         PlayerOrderEscrow.Entry e = escrow.settle(orderId);
         if (e != null) {
-            ServerLevel shopLevel = levelByDim(server, e.machineDim);
-            if (shopLevel == null) shopLevel = server.overworld();
-            creditShop(shopLevel, BlockPos.of(e.machinePos), e.amount, e.tipAmount);
+            creditOrder(server, orderId, e, e.amount, e.tipAmount);
         }
         nbt.putBoolean(DINEIN_SETTLED, true);
         plate.setTag(nbt); // 显式回写，不依赖 getPlateStack 返回活对象的实现细节
@@ -890,6 +927,7 @@ public final class PlayerOrderManager {
      * 用于手动开店 Q 键丢顾客、取餐点被占掉落两种情况。
      */
     public static void unpackDineInPlate(Level level, Player player, ItemStack plate) {
+        if (!settleDineIn(level, player, plate)) return;
         CompoundTag nbt = plate.getTag();
         if (nbt == null) return;
         if (nbt.getBoolean(UNPACKED)) return;
@@ -907,18 +945,6 @@ public final class PlayerOrderManager {
 
         nbt.putBoolean(UNPACKED, true);
         plate.shrink(1);
-
-        MinecraftServer server = level.getServer();
-        String orderId = nbt.getString(ModConstants.NBT_ORDER_ID);
-        if (server != null && !orderId.isEmpty() && !nbt.getBoolean(DINEIN_SETTLED)) {
-            PlayerOrderEscrow.Entry e = PlayerOrderEscrow.get(server).settle(orderId);
-            if (e != null) {
-                ServerLevel shopLevel = levelByDim(server, e.machineDim);
-                if (shopLevel == null) shopLevel = server.overworld();
-                creditShop(shopLevel, BlockPos.of(e.machinePos), e.amount, e.tipAmount);
-            }
-            nbt.putBoolean(DINEIN_SETTLED, true);
-        }
     }
 
     /** 该堆叠是否为堂食餐盘物品（按注册名判定，跨 loader 安全）。 */
@@ -940,7 +966,7 @@ public final class PlayerOrderManager {
         if (tag == null || !tag.getBoolean(PLAYER_PACKAGE) || tag.getBoolean(UNPACKED)) return false;
         MinecraftServer server = level.getServer();
         if (server == null) return true; // 托管状态无法确认时保守地不算失败
-        String orderId = tag.getString(ModConstants.NBT_ORDER_ID);
+        String orderId = PlayerOrderEscrow.key(tag, level);
         return orderId.isEmpty() || PlayerOrderEscrow.get(server).canUnpack(orderId, server.overworld().getGameTime());
     }
 
@@ -975,7 +1001,7 @@ public final class PlayerOrderManager {
         if (pkg == null || pkg.isEmpty()) return;
         CompoundTag t = pkg.getTag();
         MinecraftServer server = level.getServer();
-        String orderId = t != null ? t.getString(ModConstants.NBT_ORDER_ID) : "";
+        String orderId = t != null ? PlayerOrderEscrow.key(t, level) : "";
         if (invalidate && server != null && !orderId.isEmpty()) {
             PlayerOrderEscrow.get(server).reportDeliveryFailure(server, orderId);
         }
@@ -1038,6 +1064,8 @@ public final class PlayerOrderManager {
             if (owner == null || !owner.equals(player.getName().getString())) return;
             String key = ShopEarnings.key(sl.dimension().location().toString(), pos.asLong());
             int amount = ShopEarnings.get(sl).take(key);
+            if (amount == 0 && sl != sl.getServer().overworld())
+                amount = ShopEarnings.get(sl.getServer().overworld()).take(key);
             if (amount > 0) {
                 CoinUtils.giveCoins(player, amount);
                 player.displayClientMessage(

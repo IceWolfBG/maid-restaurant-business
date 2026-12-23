@@ -12,7 +12,7 @@
     {
       "type": "patchouli:text",
       "title": "Payout",
-      "text": "With the owner online, money goes to their inventory the moment the buyer opens or unpacks.$(br2)Otherwise it accrues on the machine; right-click it to collect.$(br2)Non-owners only open the machine screen."
+      "text": "On confirmation, a linked OtcPlus register splits payment including tips between the shop fund, owner and staff, even offline.$(br2)Without a register the owner gets paid directly or collects offline earnings at the order machine."
     },
     {
       "type": "patchouli:text",
@@ -22,7 +22,7 @@
     {
       "type": "patchouli:text",
       "title": "Commission",
-      "text": "Commission applies to takeout only: 40% base, 20% at level 5.$(br2)Orders placed through the Restaurant Menu skip the station and pay the shop in full."
+      "text": "The station fee starts at 40% and falls to 20% at max level. Menu orders have no station fee. On a partial refund only the shop share enters the register. The buyer gets the refund directly."
     }
   ]
 }

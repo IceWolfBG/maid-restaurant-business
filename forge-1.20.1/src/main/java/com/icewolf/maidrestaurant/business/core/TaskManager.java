@@ -146,6 +146,7 @@ public class TaskManager {
         public final String taskType;
         public final BlockPos targetPos;
         public final BlockPos machinePos;
+        int steps = -1; // Cache the shop training level for this task only.
         public final long createTime; // 任务创建时间
         public TaskStatus status;
         public UUID assignedMaid;
@@ -450,6 +451,11 @@ public class TaskManager {
             long sinceHeartbeat = currentTick - task.lastHeartbeat;
             Diag.flow("task.fail", "任务失败: id={} 类型={} 状态={} 女仆={} 目标={} 原因={} 已运行={}tick 最后心跳={}tick前", taskId, task.taskType, task.status, maidUUID, task.targetPos, reason, duration, sinceHeartbeat);
         }
+    }
+
+    TaskInfo currentTask(UUID maid) {
+        TaskInfo task = tasks.get(tasksByMaid.get(maid));
+        return task != null && (task.status == TaskStatus.ASSIGNED || task.status == TaskStatus.IN_PROGRESS) ? task : null;
     }
 
     /**

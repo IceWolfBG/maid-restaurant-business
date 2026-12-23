@@ -1167,6 +1167,7 @@ public final class CookingDispatcher {
             }
             List<BlockPos> counters = new ArrayList<BlockPos>(stations.counters);
             counters.sort((a, b) -> Double.compare(a.distSqr(machine), b.distSqr(machine)));
+            Dispatch.kitchen(level, machine, counters, fridge.stock);
             // 成品直取要排除的容器：冰箱（已按共享池计过缺口）+ 所有操作台（成品是别张单的，
             // 直取等于抢单；本台自己的成品也已经算进 local）。随循环累积，越往后越严格。
             Set<Long> coveredSupplies = new HashSet<Long>();

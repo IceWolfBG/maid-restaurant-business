@@ -43,6 +43,7 @@ public class ScheduleBoardUpdatePacket implements CustomPacketPayload {
     public static final int TYPE_WORK_SCHEDULE = 8;
     public static final int TYPE_BELL_ENABLED = 9;
     public static final int TYPE_AUTO_ACCEPT = 10;
+    public static final int TYPE_DISPATCH = 11;
 
     private final BlockPos pos;
     private final int type;
@@ -68,6 +69,8 @@ public class ScheduleBoardUpdatePacket implements CustomPacketPayload {
     public int getType() { return type; }
     public void handle(ServerPlayer player) {
         if (player == null || this.pos == null) return;
+        if (!(player.containerMenu instanceof com.icewolf.maidrestaurant.business.menu.ScheduleBoardMenu menu)
+                || !this.pos.equals(menu.getBlockPos()) || !menu.stillValid(player)) return;
         BlockEntity be = player.level().getBlockEntity(this.pos);
         if (!(be instanceof ScheduleBoardBlockEntity)) return;
         ScheduleBoardBlockEntity board = (ScheduleBoardBlockEntity)be;
@@ -83,6 +86,7 @@ public class ScheduleBoardUpdatePacket implements CustomPacketPayload {
             case TYPE_WORK_SCHEDULE: board.setWorkSchedule(this.intValue); break;
             case TYPE_BELL_ENABLED: board.setBellEnabled(this.boolValue); break;
             case TYPE_AUTO_ACCEPT: board.setAutoAccept(this.boolValue); break;
+            case TYPE_DISPATCH: board.setDispatchMode(this.intValue); break;
         }
     }
 

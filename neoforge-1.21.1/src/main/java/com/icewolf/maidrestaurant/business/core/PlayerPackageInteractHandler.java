@@ -67,7 +67,7 @@ public class PlayerPackageInteractHandler {
         if (stack.isEmpty()) return false;
         CompoundTag tag = ItemStackUtils.getTag(stack);
         if (tag == null || !tag.getBoolean(PlayerOrderManager.PLAYER_PACKAGE)) return false;
-        if (!player.isShiftKeyDown()) return false;
+        if (!player.isShiftKeyDown() || stack.is(OtcCompat.ORDER())) return false;
         if (!player.level().isClientSide) {
             if (PlayerOrderManager.isDineInPlateItem(stack)) {
                 PlayerOrderManager.unpackDineInPlate(player.level(), player, stack);

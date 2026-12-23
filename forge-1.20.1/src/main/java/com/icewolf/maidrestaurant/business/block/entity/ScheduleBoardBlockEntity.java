@@ -1,5 +1,7 @@
 package com.icewolf.maidrestaurant.business.block.entity;
 
+import com.icewolf.maidrestaurant.business.core.Dispatch;
+
 import com.icewolf.maidrestaurant.business.core.ActivationCache;
 import com.icewolf.maidrestaurant.business.core.ProgressionManager;
 import com.icewolf.maidrestaurant.business.menu.ScheduleBoardMenu;
@@ -92,6 +94,21 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
     
     // 自动接单配置（默认关闭，需要玩家手动开启）
     private boolean autoAccept = false;
+    // -1 means a board predating the setting. Preserve the owner's selection if OtcPlus is removed.
+    private int dispatchMode = -1;
+
+    public int getDispatchMode() {
+        return dispatchMode < 0 ? (Dispatch.hasReviews() ? 4 : 0) : Dispatch.effective(dispatchMode);
+    }
+
+    public void setDispatchMode(int mode) {
+        if (Dispatch.effective(mode) != mode) return;
+        dispatchMode = mode;
+        if (level instanceof net.minecraft.server.level.ServerLevel server && boundMachinePos != null) {
+            com.icewolf.maidrestaurant.business.core.OrderFetchBridge.invalidate(server, boundMachinePos);
+        }
+        syncToClient();
+    }
     
     // tick相关
     private long lastCheckTick = 0;
@@ -556,6 +573,7 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
         if (this.minPlatesToWash < 1) this.minPlatesToWash = 3;
         this.workSchedule = tag.contains(TAG_WORK_SCHEDULE) ? tag.getInt(TAG_WORK_SCHEDULE) : SCHEDULE_ALL;
         this.bellEnabled = tag.contains(TAG_BELL_ENABLED) ? tag.getBoolean(TAG_BELL_ENABLED) : true;
+        dispatchMode = tag.contains("DispatchMode") ? tag.getInt("DispatchMode") : -1;
         this.autoAccept = tag.contains(TAG_AUTO_ACCEPT) ? tag.getBoolean(TAG_AUTO_ACCEPT) : false;
 
         // 食谱：读 NBT 后强制换一个新版本号（版本号本身不落盘），
@@ -600,6 +618,7 @@ public class ScheduleBoardBlockEntity extends BlockEntity {
         tag.putInt(TAG_WORK_SCHEDULE, this.workSchedule);
         tag.putBoolean(TAG_BELL_ENABLED, this.bellEnabled);
         tag.putBoolean(TAG_AUTO_ACCEPT, this.autoAccept);
+        if (dispatchMode >= 0) tag.putInt("DispatchMode", dispatchMode);
 
         ListTag bookList = new ListTag();
         for (ItemStack book : this.recipeBooks) {

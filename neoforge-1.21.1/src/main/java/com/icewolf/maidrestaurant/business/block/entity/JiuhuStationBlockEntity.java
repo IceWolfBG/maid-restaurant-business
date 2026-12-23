@@ -2,7 +2,11 @@ package com.icewolf.maidrestaurant.business.block.entity;
 
 import com.icewolf.maidrestaurant.business.config.TakeoutConfig;
 import com.icewolf.maidrestaurant.business.menu.JiuhuStationMenu;
+import com.icewolf.maidrestaurant.business.core.DeliveryDistance;
 import com.icewolf.maidrestaurant.business.registry.ModBlockEntities;
+import com.icewolf.maidrestaurant.business.core.PlayerRefunds;
+import com.icewolf.maidrestaurant.business.core.CashRegisterBridge;
+import com.icewolf.maidrestaurant.business.core.PlayerOrderManager;
 import com.icewolf.maidrestaurant.business.util.Diag;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
@@ -23,7 +27,6 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
-import net.neoforged.neoforge.common.util.FakePlayerFactory;
 
 public class JiuhuStationBlockEntity extends BlockEntity implements Container {
     public static final int SLOT_COUNT = 5;
@@ -44,7 +47,7 @@ public class JiuhuStationBlockEntity extends BlockEntity implements Container {
     private final int[] baseProfits = new int[SLOT_COUNT]; // 基础收益
     // 每个槽位独立的归属信息：避免多个外卖袋先后放入时互相覆盖，
     // 导致所有配送都把收益算给最后一个放入袋子的女仆主人
-    private final BlockPos[] machinePositions = new BlockPos[SLOT_COUNT]; // 各槽关联打单机（仅用于补皮革货架）
+    private final BlockPos[] machinePositions = new BlockPos[SLOT_COUNT]; // 各槽关联打单机（货架补货和旧订单结算）
     private final java.util.UUID[] ownerUuids = new java.util.UUID[SLOT_COUNT]; // 各槽女仆主人UUID（结算收益用）
 
     // 速递站自身等级：手持 OTC 升级装置右键速递站升级，持久化，决定配送速度与手续费。
@@ -129,6 +132,7 @@ public class JiuhuStationBlockEntity extends BlockEntity implements Container {
      * @param ownerUuid 女仆主人的UUID（用于收益）
      */
     public boolean addDeliveryBag(ItemStack stack, @Nullable BlockPos machinePos, @Nullable java.util.UUID ownerUuid) {
+        if (ownerUuid == null || stack.isEmpty() || stack.getCount() != 1) return false;
         // 找空格子
         for (int i = 0; i < SLOT_COUNT; i++) {
             if (items[i].isEmpty()) {
@@ -236,7 +240,6 @@ public class JiuhuStationBlockEntity extends BlockEntity implements Container {
 
             int deliveryDist = 50; // 默认距离50格
             int profit = 10; // 默认收益
-            BlockPos customerPos = null;
 
             if (tag != null) {
                 // 读取顾客坐标（字段名是delivery_pos，CompoundTag包含x和z）
@@ -245,12 +248,7 @@ public class JiuhuStationBlockEntity extends BlockEntity implements Container {
                     if (posTag.contains("x") && posTag.contains("z")) {
                         int cx = posTag.getInt("x");
                         int cz = posTag.getInt("z");
-                        // y坐标用配送站的y坐标（外卖袋NBT中没有y）
-                        customerPos = new BlockPos(cx, this.worldPosition.getY(), cz);
-                        // 计算配送站到顾客的x、z距离
-                        int dx = Math.abs(cx - this.worldPosition.getX());
-                        int dz = Math.abs(cz - this.worldPosition.getZ());
-                        deliveryDist = dx + dz; // 曼哈顿距离
+                        deliveryDist = DeliveryDistance.station(level, worldPosition, cx, cz);
                     }
                 }
 
@@ -294,7 +292,7 @@ public class JiuhuStationBlockEntity extends BlockEntity implements Container {
      */
     public int getRemainingSeconds(int slot) {
         if (slot < 0 || slot >= SLOT_COUNT) return 0;
-        return deliveryTimes[slot] / 20;
+        return (deliveryTimes[slot] + 19) / 20;
     }
 
     /**
@@ -316,40 +314,25 @@ public class JiuhuStationBlockEntity extends BlockEntity implements Container {
         int profit = baseProfits[slot];
         java.util.UUID owner = ownerUuids[slot];
 
-        // 用"放入该外卖袋的女仆主人"UUID结算（每槽独立，互不覆盖）。
-        // 主人在线直接发；主人离线时用同一UUID的FakePlayer补发，OTC金币按UUID记账，主人上线后到账。
-        if (level != null && !level.isClientSide && owner != null && level.getServer() != null) {
-            net.minecraft.server.level.ServerPlayer online = level.getServer().getPlayerList().getPlayer(owner);
-            Player payee = online;
-            if (payee == null && level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
-                try {
-                    payee = FakePlayerFactory.get(
-                            serverLevel, new com.mojang.authlib.GameProfile(owner, "MaidOwner"));
-                } catch (Throwable t) {
-                    Diag.warnEvery("jiuhu.fake_player", 600L, "酒狐速递站: 创建离线主人FakePlayer失败", t);
+        if (!(level instanceof net.minecraft.server.level.ServerLevel serverLevel)) return;
+        var server = serverLevel.getServer();
+        if (owner != null && profit > 0) {
+            // 收银机入账成功时钱已进账本，仍给在线店主播报原提示；未进收银机才走原来的发币/离线待领
+            boolean toRegister = CashRegisterBridge.delivery(serverLevel, machinePositions[slot], stack, profit);
+            var online = server.getPlayerList().getPlayer(owner);
+            if (!toRegister && online == null) {
+                if (!PlayerRefunds.get(server).queueDelivery(owner, profit)) {
+                    // Preserve the bag rather than wrapping a full offline balance.
+                    deliveryTimes[slot] = 200;
+                    setChanged();
+                    return;
                 }
-            }
-            if (payee != null) {
-                try {
-                    // 调用OTC的CoinUtils给收益（参数是Player不是ServerPlayer，FakePlayer也可）
-                    Class<?> coinUtilsClass = Class.forName("cn.breezeth.ordertocook.util.CoinUtils");
-                    java.lang.reflect.Method giveCoinsMethod = coinUtilsClass.getMethod("giveCoins", Player.class, int.class);
-                    giveCoinsMethod.invoke(null, payee, profit);
-                    // 仅在线主人发可见提示（复用OTC原版翻译键 message.ordertocook.order_complete）
-                    if (online != null) {
-                        online.displayClientMessage(Component.translatable("message.ordertocook.order_complete", profit).withStyle(net.minecraft.ChatFormatting.GOLD), false);
-                    }
-                } catch (Exception e) {
-                    Diag.warnEvery("jiuhu.pay_fail", 600L, "酒狐速递站: CoinUtils给收益失败", e);
-                    // 如果CoinUtils不可用，直接给玩家经验值
-                    payee.giveExperiencePoints(profit);
-                }
-            } else {
-                Diag.warn("jiuhu.owner_missing", "酒狐速递站: 找不到主人 {} 且无法补发，收益未发放", owner);
+            } else if (online != null) {
+                if (!toRegister) cn.breezeth.ordertocook.util.CoinUtils.giveCoins(online, profit);
+                online.displayClientMessage(PlayerOrderManager.orderEarnedMessage(profit, null, 0), false);
             }
         }
 
-        // 清空格子及其归属
         items[slot] = ItemStack.EMPTY;
         deliveryTimes[slot] = 0;
         totalDeliveryTimes[slot] = 0;

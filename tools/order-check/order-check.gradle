@@ -1,0 +1,42 @@
+allprojects {
+    afterEvaluate { p ->
+        def classes = p.layout.buildDirectory.dir("order-check")
+        def compileCheck = tasks.register("compileOrderCheck", JavaCompile) {
+            dependsOn tasks.named("classes")
+            classpath = p.sourceSets.main.output + p.sourceSets.main.compileClasspath
+            source = p.files("../tools/order-check/OrderCheck.java")
+            if (p.projectDir.name.startsWith("neo")) source(p.file("../tools/order-check/PhysicalRestaurantCompatApi.java"))
+            destinationDirectory = classes
+            options.compilerArgs.add("-proc:none")
+            options.encoding = "UTF-8"
+        }
+        if (p.hasProperty("ledgerClasses")) {
+            def ledgerPath = p.files(p.property("ledgerClasses"))
+            def compileRegister = tasks.register("compileRegisterCheck", JavaCompile) {
+                dependsOn tasks.named("classes")
+                classpath = ledgerPath + p.sourceSets.main.output + p.sourceSets.main.compileClasspath
+                source = p.files("../tools/order-check/RegisterCheck.java")
+                destinationDirectory = p.layout.buildDirectory.dir("register-check")
+                options.compilerArgs.add("-proc:none")
+                options.encoding = "UTF-8"
+            }
+            tasks.register("registerCheck", JavaExec) {
+                dependsOn compileRegister
+                classpath = p.files(p.layout.buildDirectory.dir("register-check")) + ledgerPath + p.sourceSets.main.output + p.sourceSets.main.compileClasspath
+                mainClass = "com.icewolf.otcplus.cash.RegisterCheck"
+                enableAssertions = true
+            }
+        }
+        tasks.register("orderCheck", JavaExec) {
+            dependsOn compileCheck
+            classpath = p.files(classes) + p.sourceSets.main.output + p.sourceSets.main.compileClasspath
+            mainClass = "com.icewolf.maidrestaurant.business.core.OrderCheck"
+            args(p.projectDir.name)
+            if (p.hasProperty("reviewJar")) {
+                classpath += p.files(p.property("reviewJar"))
+                args("reviews")
+            }
+            enableAssertions = true
+        }
+    }
+}

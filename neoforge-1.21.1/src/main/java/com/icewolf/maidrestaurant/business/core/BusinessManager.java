@@ -88,14 +88,18 @@ public class BusinessManager {
             this.lastCookingTick = t;
             forEachLevel(server, "烹饪", level -> CookingBridge.tickCooking(level, this));
         }
-        if (AutomationConfig.autoPack && t - this.lastPackagingTick >= DELAY_PACKAGING) {
+        boolean packDue = AutomationConfig.autoPack && t - this.lastPackagingTick >= DELAY_PACKAGING;
+        java.util.List<Runnable> afterDelivery = packDue ? new java.util.ArrayList<>() : java.util.List.of();
+        if (packDue) {
             this.lastPackagingTick = t;
-            forEachLevel(server, "打包", level -> PackagingBridge.tickPackaging(level, this));
+            forEachLevel(server, "打包", level -> PackagingBridge.tickPackaging(level, this, afterDelivery));
         }
         if (AutomationConfig.waiterDeliver && t - this.lastDeliveryTick >= DELAY_DELIVERY) {
             this.lastDeliveryTick = t;
             forEachLevel(server, "配送", level -> DeliveryBridge.tickDelivery(level, this));
         }
+        // In mood/smart mode, a finished meal gets a free waiter before a new plating job.
+        for (Runnable start : afterDelivery) start.run();
         // 自动接单（重铸沉浸版）：到店接待 + 厨师取单入台
         if (AutomationConfig.autoAccept && t - this.lastGreetTick >= DELAY_GREET) {
             this.lastGreetTick = t;

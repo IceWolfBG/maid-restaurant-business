@@ -76,7 +76,7 @@ public final class PlayerOrderBellBridge {
     private static final double MOVEMENT_SPEED = 0.4D;
 
     // 女仆 PersistentData 键（与 WalkInGreetBridge / OrderFetchBridge 完全隔离）
-    private static final String TAG_MACHINE = "BusinessBellMachine";
+    static final String TAG_MACHINE = "BusinessBellMachine";
 
     /**
      * 正在执行点单铃流程的侍者：uuid → 所在维度。
@@ -92,17 +92,17 @@ public final class PlayerOrderBellBridge {
     private static final long RESCAN_INTERVAL = 100L;
 
     private static final String TAG_BELL = "BusinessBellBellPos";
-    private static final String TAG_STAGE = "BusinessBellStage";
+    static final String TAG_STAGE = "BusinessBellStage";
     private static final String TAG_START = "BusinessBellStart";
     private static final String TAG_WAIT_SINCE = "BusinessBellWaitSince";
     private static final String TAG_ORDER_ID = "BusinessBellOrderId";
-    private static final String TAG_TARGET = "BusinessBellTarget";
+    static final String TAG_TARGET = "BusinessBellTarget";
     /** 没有空操作台时锁定的空挂单夹；有空台时为 null。 */
-    private static final String TAG_CLIP = "BusinessBellClip";
+    static final String TAG_CLIP = "BusinessBellClip";
 
     private static final int STAGE_TO_BELL = 0;
     private static final int STAGE_WAIT = 1;
-    private static final int STAGE_PLACE = 2;
+    static final int STAGE_PLACE = 2;
 
     // 落单阶段的返回值：与 WalkInGreetBridge 同口径，不能把「改走另一台」当成失败。
     private static final int PLACE_DONE = 0;
@@ -222,7 +222,8 @@ public final class PlayerOrderBellBridge {
         CompoundTag orderTag = held.getTag();
         String dim = orderTag != null ? orderTag.getString(ModConstants.NBT_MACHINE_DIM) : "";
         long packed = orderTag != null ? orderTag.getLong(ModConstants.NBT_MACHINE_POS) : Long.MIN_VALUE;
-        if (packed != machine.asLong() || !dim.equals(serverLevel.dimension().location().toString())) {
+        if (orderTag == null || orderTag.getString(ModConstants.NBT_ORDER_ID).isBlank()
+                || packed != machine.asLong() || !dim.equals(serverLevel.dimension().location().toString())) {
             // 用户口径：错机器订单直接拒绝，不消耗
             actionBar(player, "message.business.bell.wrong_machine", ChatFormatting.RED);
             return;
@@ -246,7 +247,7 @@ public final class PlayerOrderBellBridge {
         one.setCount(1);
         ItemStack remainder = ItemHandlerHelper.insertItemStacked(inv, one, false);
         if (!remainder.isEmpty()) {
-            Block.popResource(serverLevel, maid.blockPosition(), remainder);
+            // Only a copy was offered. The player still has the original.
             actionBar(player, "message.business.bell.bag_full", ChatFormatting.RED);
             finish(serverLevel, maid, false);
             return;
@@ -262,7 +263,7 @@ public final class PlayerOrderBellBridge {
         } else {
             data.remove(TAG_CLIP);
         }
-        data.putString(TAG_ORDER_ID, orderTag != null ? orderTag.getString(ModConstants.NBT_ORDER_ID) : "");
+        data.putString(TAG_ORDER_ID, orderTag.getString(ModConstants.NBT_ORDER_ID));
         data.remove(TAG_WAIT_SINCE);
         // 玩家可能站在这里等了几十秒才交单：交单后重新给落单阶段计满 90 秒，
         // 否则「全程 1800tick」会在她走向操作台的路上到期，订单被当成 abandoned 掉回铃边。
@@ -419,7 +420,7 @@ public final class PlayerOrderBellBridge {
                     data.remove(TAG_WAIT_SINCE);
                     return;
                 }
-                waitOrDrop(level, maid, bell, data, now, "操作台");
+                waitOrDrop(level, maid, data, now, "操作台");
                 return;
             }
             // 每 tick 续约 WALK_TARGET：本体 MaidAwaitTask / MaidNodeEvaluator 会清限制外目标，
@@ -436,7 +437,7 @@ public final class PlayerOrderBellBridge {
                 // placeOrder 已把目标改到另一台空台并写回 WALK_TARGET 的下一轮目标，本轮不再处理
                 return;
             } else {
-                waitOrDrop(level, maid, bell, data, now, "空操作台或空挂单夹");
+                waitOrDrop(level, maid, data, now, "空操作台或空挂单夹");
             }
         }
     }
@@ -452,23 +453,7 @@ public final class PlayerOrderBellBridge {
             return PLACE_WAIT;
         }
         String wantId = data.contains(TAG_ORDER_ID) ? data.getString(TAG_ORDER_ID) : null;
-        ItemStack order = ItemStack.EMPTY;
-        for (int i = 0; i < inv.getSlots(); i++) {
-            ItemStack stack = inv.getStackInSlot(i);
-            if (stack.isEmpty() || !isPlayerOrder(stack)) {
-                continue;
-            }
-            if (wantId != null && !wantId.isEmpty()) {
-                CompoundTag tag = stack.getTag();
-                if (!wantId.equals(tag != null ? tag.getString(ModConstants.NBT_ORDER_ID) : "")) {
-                    continue;
-                }
-            }
-            order = inv.extractItem(i, 1, false);
-            if (!order.isEmpty()) {
-                break;
-            }
-        }
+        ItemStack order = extractPlayerOrder(inv, wantId);
         if (order.isEmpty()) {
             // 订单已被玩家取走，视为交接完成
             return PLACE_NO_ORDER;
@@ -482,7 +467,8 @@ public final class PlayerOrderBellBridge {
                     data.contains(TAG_CLIP) ? BlockPos.of(data.getLong(TAG_CLIP)) : "无");
         }
         // 1) 走到的操作台仍空闲：直接放槽 0（与接 NPC 到店顾客的单一致）
-        if (OrderBridge.isCounterFree(level, counter, manager)
+        OrderSlots slots = OrderSlots.snapshot(level, data);
+        if (slots.available(counter) && OrderBridge.isCounterFree(level, counter, manager)
                 && OrderBridge.putOrderIntoSlot0(level, counter, order)) {
             data.remove(TAG_CLIP);
             afterPlace(level, maid, machine, counter);
@@ -490,7 +476,7 @@ public final class PlayerOrderBellBridge {
         }
         // 2) 当前台被占：找另一台空台；够近直接放，较远则改走过去下轮再放
         BlockPos free = OrderBridge.findNearestFreeCounter(
-                level, machine, OrderBridge.scanCountersAround(level, machine), manager);
+                level, machine, OrderBridge.scanCountersAround(level, machine), slots);
         if (free != null) {
             double d = maid.distanceToSqr(free.getX() + 0.5D, free.getY(), free.getZ() + 0.5D);
             if (d <= ARRIVE_DIST * ARRIVE_DIST
@@ -508,7 +494,7 @@ public final class PlayerOrderBellBridge {
             return PLACE_REPATH;
         }
         // 3) 没有空台：才降级夹进空挂单夹（锁定的优先，缓存可能过期时用 ClipIndex 实时补）
-        if (storeInClip(level, machine, data, order)) {
+        if (storeInClip(level, machine, data, order, slots)) {
             afterPlace(level, maid, machine, BlockPos.of(data.getLong(TAG_CLIP)));
             return PLACE_DONE;
         }
@@ -523,10 +509,10 @@ public final class PlayerOrderBellBridge {
     }
 
     /** 优先锁定的空挂单夹，其次打单机附近任意实时空夹；成功返回 true。 */
-    private static boolean storeInClip(ServerLevel level, BlockPos machine, CompoundTag data, ItemStack order) {
+    private static boolean storeInClip(ServerLevel level, BlockPos machine, CompoundTag data, ItemStack order, OrderSlots slots) {
         if (data.contains(TAG_CLIP)) {
             BlockPos locked = BlockPos.of(data.getLong(TAG_CLIP));
-            if (level.getBlockEntity(locked) instanceof OrderClipBlockEntity clip
+            if (slots.available(locked) && level.getBlockEntity(locked) instanceof OrderClipBlockEntity clip
                     && clip.isEmpty() && clip.storeOne(order)) {
                 return true;
             }
@@ -540,7 +526,7 @@ public final class PlayerOrderBellBridge {
             }
         }
         for (BlockPos clipPos : candidates) {
-            if (level.getBlockEntity(clipPos) instanceof OrderClipBlockEntity clip
+            if (slots.available(clipPos) && level.getBlockEntity(clipPos) instanceof OrderClipBlockEntity clip
                     && clip.isEmpty() && clip.storeOne(order)) {
                 data.putLong(TAG_CLIP, clipPos.asLong());
                 return true;
@@ -553,12 +539,12 @@ public final class PlayerOrderBellBridge {
     private static void returnOrderToBag(ServerLevel level, IItemHandler inv, ItemStack order, BlockPos dropPos) {
         ItemStack back = ItemHandlerHelper.insertItemStacked(inv, order, false);
         if (!back.isEmpty()) {
-            Block.popResource(level, dropPos, back);
+            net.minecraft.world.Containers.dropItemStack(level, dropPos.getX(), dropPos.getY(), dropPos.getZ(), back);
         }
     }
 
     /** 台夹暂时都满：原地等待重试，超时才把订单掉回铃边（与等单 5 秒语义分开）。 */
-    private static void waitOrDrop(ServerLevel level, EntityMaid maid, BlockPos bell,
+    private static void waitOrDrop(ServerLevel level, EntityMaid maid,
                                    CompoundTag data, long now, String what) {
         maid.getNavigation().stop();
         if (!data.contains(TAG_WAIT_SINCE)) {
@@ -572,7 +558,7 @@ public final class PlayerOrderBellBridge {
             Diag.flow("bell.wait_timeout", "[点单铃] 侍者 {} 等待{}超时，订单掉回铃边",
                     maid.getName().getString(), what);
         }
-        dropOrdersAtBell(level, maid, bell);
+        cancelPending(level, maid, data);
         finish(level, maid, false);
     }
 
@@ -746,7 +732,8 @@ public final class PlayerOrderBellBridge {
         if (counters.isEmpty()) {
             return null;
         }
-        BlockPos free = OrderBridge.findNearestFreeCounter(level, machine, counters, manager);
+        OrderSlots slots = OrderSlots.snapshot(level, null);
+        BlockPos free = OrderBridge.findNearestFreeCounter(level, machine, counters, slots);
         if (free != null) {
             return new Landing(free.immutable(), null);
         }
@@ -765,7 +752,7 @@ public final class PlayerOrderBellBridge {
         }
         List<BlockPos> emptyClips = new ArrayList<BlockPos>();
         for (BlockPos p : candidates) {
-            if (level.getBlockEntity(p) instanceof OrderClipBlockEntity clip && clip.isEmpty()) {
+            if (slots.freeClip(level, p)) {
                 emptyClips.add(p);
             }
         }
@@ -785,21 +772,28 @@ public final class PlayerOrderBellBridge {
         return false;
     }
 
-    /** 把背包里剩余的本流程订单全部掉在点单铃旁边，绝不吞单。 */
-    private static void dropOrdersAtBell(ServerLevel level, EntityMaid maid, BlockPos bell) {
-        IItemHandler inv = MaidUtils.getInventory(maid);
-        if (inv == null) {
-            return;
-        }
+    private static ItemStack extractPlayerOrder(IItemHandler inv, String id) {
+        if (inv == null || id == null || id.isBlank()) return ItemStack.EMPTY;
         for (int i = 0; i < inv.getSlots(); i++) {
             ItemStack stack = inv.getStackInSlot(i);
-            if (stack.isEmpty() || !isPlayerOrder(stack)) {
-                continue;
+            if (isPlayerOrder(stack) && OrderIdentity.matches(id, stack.getTag())) {
+                return inv.extractItem(i, 1, false);
             }
-            ItemStack dropped = inv.extractItem(i, stack.getCount(), false);
-            if (!dropped.isEmpty()) {
-                Block.popResource(level, bell.above(), dropped);
-            }
+        }
+        return ItemStack.EMPTY;
+    }
+
+    static void cancelPending(ServerLevel level, EntityMaid maid, CompoundTag data) {
+        ACTIVE.remove(maid.getUUID());
+        if (data.getInt(TAG_STAGE) != STAGE_PLACE) return;
+        ItemStack order = extractPlayerOrder(MaidUtils.getInventory(maid), data.getString(TAG_ORDER_ID));
+        if (order.isEmpty()) return;
+        BlockPos bell = BlockPos.of(data.getLong(TAG_BELL));
+        if (data.contains(TAG_BELL) && level.hasChunkAt(bell) && isOrderBell(level, bell)) {
+            BlockPos pos = bell;
+            net.minecraft.world.Containers.dropItemStack(level, pos.getX(), pos.getY() + 1, pos.getZ(), order);
+        } else {
+            net.minecraft.world.Containers.dropItemStack(level, maid.getX(), maid.getY(), maid.getZ(), order);
         }
     }
 
@@ -814,14 +808,13 @@ public final class PlayerOrderBellBridge {
 
     private static void abandon(ServerLevel level, EntityMaid maid) {
         CompoundTag data = maid.getPersistentData();
-        BlockPos bell = data.contains(TAG_BELL) ? BlockPos.of(data.getLong(TAG_BELL)) : maid.blockPosition();
         if (PerformanceConfig.debugPerformance) {
             Diag.flow("bell.abandon", "[点单铃] abandon 侍者={} 阶段={} 落点={} 订单={}",
                     maid.getName().getString(), data.getInt(TAG_STAGE),
                     data.contains(TAG_TARGET) ? BlockPos.of(data.getLong(TAG_TARGET)) : "无",
                     data.getString(TAG_ORDER_ID));
         }
-        dropOrdersAtBell(level, maid, bell);
+        cancelPending(level, maid, data);
         TaskManager.getInstance().failTask(maid.getUUID(), "bell order abandoned");
         clearState(maid);
         MaidUtils.resetMaidState(maid);
@@ -934,5 +927,4 @@ public final class PlayerOrderBellBridge {
 
     private static void actionBar(Player player, String key, ChatFormatting color, Object... args) {
         player.displayClientMessage(Component.translatable(key, args).withStyle(color), true);
-    }
-}
+    }}

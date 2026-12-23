@@ -13,7 +13,7 @@
     {
       "type": "patchouli:text",
       "title": "How it ships",
-      "text": "A waiter carries the bag into the station, which sets a travel time from the distance.$(br2)When it elapses the bag goes out and the order closes; earnings minus commission go to the owner."
+      "text": "Travel time depends on distance. Once delivered, the station deducts its fee. The linked OtcPlus register receives the net payment. Without a register the courier maid’s owner gets it."
     },
     {
       "type": "patchouli:text",

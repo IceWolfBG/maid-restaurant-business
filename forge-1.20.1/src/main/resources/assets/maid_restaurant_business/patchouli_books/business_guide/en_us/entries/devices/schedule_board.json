@@ -17,6 +17,16 @@
     },
     {
       "type": "patchouli:text",
+      "title": "Scheduling",
+      "text": "Click the button below the hours to change how this shop assigns new work. Default follows your config. First come uses arrival or order creation time. Highest value favors larger base payments.$(br2)Maids finish their current task first."
+    },
+    {
+      "type": "patchouli:text",
+      "title": "OtcPlus",
+      "text": "With compatible OtcPlus, Smart scheduling is the default. It weighs satisfaction, time left and prep progress. Orders get a boost in the last minute.$(br2)Least satisfied helps unhappy guests first, then handles unrated orders by deadline."
+    },
+    {
+      "type": "patchouli:text",
       "title": "Wash threshold",
       "text": "Dirty plates are washed once they reach the set count, 1 to 10.$(br2)A low value washes often; a high value washes more at once but plates stay on the shelf."
     },

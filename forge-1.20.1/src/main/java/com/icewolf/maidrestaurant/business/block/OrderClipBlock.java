@@ -136,11 +136,13 @@ public class OrderClipBlock extends BaseEntityBlock {
         }
 
         if (canStore) {
-            ItemStack stored = held.split(1);
+            ItemStack stored = held.copy();
+            stored.setCount(1);
+            if (!clip.storeOne(stored)) return InteractionResult.PASS;
+            held.shrink(1);
             if (held.isEmpty()) {
                 player.setItemInHand(hand, ItemStack.EMPTY);
             }
-            clip.storeOne(stored);
             // 一张订单对应一位顾客，无论创造/生存都从手持消耗一张
             playClipSound(level, pos, true);
             player.inventoryMenu.broadcastChanges();
@@ -188,7 +190,9 @@ public class OrderClipBlock extends BaseEntityBlock {
             return false;
         }
         CompoundTag tag = stack.getTag();
-        return tag != null && (tag.contains("FoodList") || tag.contains("OrderId"));
+        // Packed meals also carry FoodList and OrderId, but cannot be queued as tickets.
+        return tag != null && !tag.getString("OrderId").isBlank()
+                && stack.is(com.icewolf.maidrestaurant.business.core.OtcCompat.ORDER());
     }
 
     private static void playClipSound(Level level, BlockPos pos, boolean add) {

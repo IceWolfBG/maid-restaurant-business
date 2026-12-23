@@ -148,7 +148,8 @@ public class OrderClipBlock extends BaseEntityBlock {
         if (!(level.getBlockEntity(pos) instanceof OrderClipBlockEntity clip)) {
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
-        if (clip.storeOne(held.split(1))) {
+        if (clip.storeOne(held.copyWithCount(1))) {
+            held.shrink(1);
             playClipSound(level, pos, true);
             return ItemInteractionResult.SUCCESS;
         }
@@ -194,6 +195,8 @@ public class OrderClipBlock extends BaseEntityBlock {
             return false;
         }
         CompoundTag tag = ItemStackUtils.getTag(stack);
-        return tag != null && (tag.contains("FoodList") || tag.contains("OrderId"));
+        // Packed meals also carry FoodList and OrderId, but cannot be queued as tickets.
+        return tag != null && !tag.getString("OrderId").isBlank()
+                && stack.is(com.icewolf.maidrestaurant.business.core.OtcCompat.ORDER());
     }
 }

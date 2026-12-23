@@ -37,33 +37,40 @@ public class PackagingBridge {
     /** 服务器启动时清空装盘流程任务（见 {@link RuntimeState}）。 */
     public static void clearRuntimeState() {
         packTasks.clear();
+        lastCounterMapUpdate.clear();
     }
 
     // counterToMachine映射缓存更新间隔（tick）
     private static final long COUNTER_MAP_UPDATE_INTERVAL = 100L; // 5秒更新一次
-    private static long lastCounterMapUpdate = 0;
+    private static final Map<ServerLevel,Long> lastCounterMapUpdate = new java.util.WeakHashMap<>();
 
-    public static void tickPackaging(ServerLevel level, BusinessManager manager) {
+    public static void tickPackaging(ServerLevel level, BusinessManager manager, java.util.List<Runnable> afterDelivery) {
         PackagingBridge.tickPackTasks(level, manager);
 
         // 定期更新counterToMachine映射（以激活的打单机为中心，24格范围）
-        long currentTick = level.getGameTime();
-        if (currentTick - lastCounterMapUpdate >= COUNTER_MAP_UPDATE_INTERVAL) {
-            lastCounterMapUpdate = currentTick;
+        long currentTick = TaskManager.getInstance().getCurrentTick();
+        if (currentTick - lastCounterMapUpdate.getOrDefault(level, -COUNTER_MAP_UPDATE_INTERVAL) >= COUNTER_MAP_UPDATE_INTERVAL) {
+            lastCounterMapUpdate.put(level, currentTick);
             updateCounterToMachineMap(level, manager);
         }
 
-        for (Map.Entry<BlockPos, BlockPos> entry : manager.getCounterToMachine(level).entrySet()) {
-            BlockPos counterPos = entry.getKey();
-            BlockPos machinePos = entry.getValue();
+        var owners = manager.getCounterToMachine(level);
+        java.util.List<BlockPos> candidates = new java.util.ArrayList<>();
+        for (BlockPos pos : owners.keySet()) {
+            if (!level.hasChunkAt(pos) || packTasks.containsKey(taskKey(level, pos))) continue;
+            if (level.getBlockEntity(pos) instanceof TakeoutBoxBlockEntity box
+                    && !box.getItems().isEmpty() && !box.getItems().get(OtcStorages.ORDER_SLOT).isEmpty()) candidates.add(pos);
+        }
+        for (BlockPos counterPos : Dispatch.ordered(level, owners, candidates, false)) {
+            BlockPos machinePos = owners.get(counterPos);
+            if (machinePos == null) continue;
             boolean deliveryUnlocked = ProgressionManager.isDeliveryUnlocked(level, machinePos);
             boolean activated = OrderBridge.isActivated(level, machinePos);
             if (!deliveryUnlocked || !activated) continue;
-            try {
-                PackagingBridge.checkAndStart(level, counterPos, manager);
-            }
-            catch (Throwable t) {
-                Diag.warnEvery("tick.pack.check", 1200L, "Error checking pack at {}", counterPos, t);
+            if (Dispatch.mode(level, machinePos) >= ServicePriority.MOOD) {
+                afterDelivery.add(() -> startSafely(level, counterPos, manager));
+            } else {
+                startSafely(level, counterPos, manager);
             }
         }
     }
@@ -160,6 +167,14 @@ public class PackagingBridge {
                     it.remove();
                 }
             }
+        }
+    }
+
+    private static void startSafely(ServerLevel level, BlockPos counterPos, BusinessManager manager) {
+        try {
+            checkAndStart(level, counterPos, manager);
+        } catch (Throwable t) {
+            Diag.warnEvery("tick.pack.check", 1200L, "Error checking pack at {}", counterPos, t);
         }
     }
 
@@ -264,7 +279,9 @@ public class PackagingBridge {
             return false;
         }
         // 使用兼容层执行打包/装盘（同时支持 Forge 和 Fabric 版本）
-        boolean actual = PackagingCompat.execute(level, counterPos, isDelivery, null, false);
+        boolean save = isDelivery && MaidTraining.saveLeather(level, nbt);
+        boolean actual = MaidTraining.during(save ? be : null,
+                () -> PackagingCompat.execute(level, counterPos, isDelivery, null, false));
         if (!actual) {
             Diag.flow("pack.execute_fail", "打包失败: PackagingCompat.execute返回false, pos={}", counterPos);
             return false;
@@ -290,11 +307,9 @@ public class PackagingBridge {
         // 托管状态推进必须无条件执行：餐盘装好了却没标「已打包」，开盖时 canUnpack 会当成
         // 未打包订单直接拒绝（表现为「订单已超时或已处理」）。OTC 已复制整份订单 NBT 时，
         // 下面的补写会幂等跳过，但 markPacked 不能跟着一起跳过。
-        String oid = plateNbt != null
-                ? plateNbt.getString(cn.breezeth.ordertocook.core.ModConstants.NBT_ORDER_ID) : "";
-        if (oid.isEmpty() && playerPkg != null) {
-            oid = playerPkg.getString(cn.breezeth.ordertocook.core.ModConstants.NBT_ORDER_ID);
-        }
+        CompoundTag source = playerPkg != null ? playerPkg : plateNbt;
+        String oid = source != null && source.getBoolean(PlayerOrderManager.PLAYER_PACKAGE)
+                ? PlayerOrderEscrow.key(source, level) : "";
         if (!oid.isEmpty()) {
             try {
                 PlayerOrderEscrow.get(level.getServer()).markPacked(oid);
@@ -378,6 +393,9 @@ public class PackagingBridge {
         ItemStack bag = bagBe.getBagStack();
         if (bag.isEmpty() || !(bag.getItem() instanceof TakeoutBagItem)) return;
         CompoundTag bagNbt = com.icewolf.maidrestaurant.business.util.ItemStackUtils.getTag(bag);
+        // Mark before the snapshot fast path: OTC may have copied the whole tag already.
+        String oid = PlayerOrderEscrow.key(playerPkg, level);
+        if (!oid.isEmpty()) PlayerOrderEscrow.get(level.getServer()).markPacked(oid);
         // 订单自带 PlayerPackage=true，OTC 会把整份订单 NBT 抄到外卖袋上；只有快照真的在袋子上才算写过。
         boolean missingSnapshot = !DeliverySnapshot.hasSnapshot(bagNbt)
                 && playerPkg.contains(DeliverySnapshot.MRB_STACKS);
@@ -390,13 +408,6 @@ public class PackagingBridge {
         }
         com.icewolf.maidrestaurant.business.util.ItemStackUtils.setTag(bag, merged);
         bagBe.setBagStack(bag);
-        // 通知托管：订单已进入已打包状态
-        try {
-            String oid = playerPkg.getString(ModConstants.NBT_ORDER_ID);
-            if (!oid.isEmpty()) {
-                PlayerOrderEscrow.get(level.getServer()).markPacked(oid);
-            }
-        } catch (Throwable ignored) {}
     }
 
     /**

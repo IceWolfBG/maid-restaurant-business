@@ -2,100 +2,73 @@ package com.icewolf.maidrestaurant.business.client.screen;
 
 import com.icewolf.maidrestaurant.business.config.TakeoutConfig;
 import com.icewolf.maidrestaurant.business.menu.JiuhuStationMenu;
-import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.player.Inventory;
-import net.minecraft.world.item.ItemStack;
+import static com.icewolf.maidrestaurant.business.client.screen.BusinessArt.*;
 
 public class JiuhuStationScreen extends AbstractContainerScreen<JiuhuStationMenu> {
-    private static final ResourceLocation BACKGROUND =
-            ResourceLocation.fromNamespaceAndPath("maid_restaurant_business", "textures/gui/jiuhu_station_gui.png");
-    private static final int SLOT_X0 = 20;   // bag rests one px right/down inside the fixed cubby
-    private static final int SLOT_PITCH = 30;
-    private static final int BAR_X_OFF = 0;   // 16px groove starts at slot left
-    private static final int BAR_W = 16;
-    private static final int BAR_Y = 40;
-    private static final int BAR_H = 3;
-    private static final int TXT_Y = 47;
+    private static final ResourceLocation BG = gui("jiuhu_station_gui");
 
     public JiuhuStationScreen(JiuhuStationMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
-        this.imageWidth = 176;
-        this.imageHeight = 100;
-        this.inventoryLabelY = -1000;
+        imageWidth = 272;
+        imageHeight = 218;
     }
 
-    @Override
-    protected void init() {
+    private static String label(String key, Object... args) {
+        return Component.translatable("screen.business.jiuhu."+key,args).getString();
+    }
+    @Override protected void init() {
         super.init();
-        this.titleLabelX = (this.imageWidth - this.font.width(this.title)) / 2;
-        this.titleLabelY = 4;
+        addRenderableWidget(new net.minecraft.client.gui.components.Button(leftPos+242,topPos+10,17,18,
+                Component.literal("×"), b -> onClose(), message -> message.get()) {
+            @Override public void renderWidget(GuiGraphics g,int mx,int my,float dt) {
+                key(g,getX(),getY(),17,18,false,isHoveredOrFocused());
+                text(g,font,"×",getX(),getY()+4,17,INK,true);
+            }
+        });
     }
+    @Override public void render(GuiGraphics g,int mx,int my,float dt) {
 
-    @Override
-    public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
-        this.renderBackground(g, mouseX, mouseY, partialTick);
-        super.render(g, mouseX, mouseY, partialTick);
-
-        for (int i = 0; i < 5; i++) {
-            ItemStack stack = this.menu.getSlot(i).getItem();
-            if (stack.isEmpty()) continue;
-            int x = this.leftPos + SLOT_X0 + i * SLOT_PITCH;
-
-            int rem = this.menu.getRemainingSeconds(i);
-            int tot = this.menu.getTotalSeconds(i);
-            int profit = this.menu.getActualProfit(i);
-
-            float prog = 0f;
-            if (tot > 0) {
-                prog = 1f - (float) rem / (float) tot;
-                if (prog < 0f) prog = 0f;
-                if (prog > 1f) prog = 1f;
-            } else if (rem <= 0) {
-                prog = 1f;
+        super.render(g,mx,my,dt);
+        renderTooltip(g,mx,my);
+    }
+    @Override protected void renderBg(GuiGraphics g,float dt,int mx,int my) {
+        int x=leftPos, y=topPos, count=0, level=menu.getUpgradeLevel();
+        g.blit(BG,x,y,0,0,272,218,272,218);
+        text(g,font,Component.translatable("block.maid_restaurant_business.jiuhu_station").getString(),x+37,y+15,94,LIGHT,false);
+        text(g,font,"Lv. "+level,x+132,y+15,34,0xffd584,true);
+        text(g,font,label("parcel"),x+15,y+39,39,INK,true);
+        text(g,font,label("progress"),x+55,y+39,86,INK,true);
+        text(g,font,label("left"),x+150,y+39,45,INK,true);
+        text(g,font,label("net"),x+198,y+39,57,INK,true);
+        for(int i=0;i<5;i++){
+            int top=y+52+i*25;
+            text(g,font,""+(i+1),x+15,top+8,12,0x935433,true);
+            if(menu.getSlot(i).getItem().isEmpty()){
+                text(g,font,label("idle"),x+150,top+8,45,0x997550,true);
+                text(g,font,"-",x+198,top+8,57,0x997550,true);
+                continue;
             }
-            int fw = (int) (prog * BAR_W);
-            if (fw > 0) {
-                int bx = x + BAR_X_OFF;
-                g.fill(bx, this.topPos + BAR_Y, bx + fw, this.topPos + BAR_Y + BAR_H, 0xFFDC9C3C);
-                g.fill(bx, this.topPos + BAR_Y, bx + fw, this.topPos + BAR_Y + 1, 0xFFF0C868);
+            count++;
+            int rem=Math.max(0,menu.getRemainingSeconds(i)),total=Math.max(1,menu.getTotalSeconds(i));
+            int width=Math.max(0,Math.min(84,Math.round(84f*(1f-(float)rem/total))));
+            if(width>0){
+                g.fill(x+57,top+10,x+57+width,top+14,0xff40927b);
+                g.fill(x+57,top+10,x+57+width,top+11,0xff98dd9c);
+                g.fill(x+56+width,top+10,x+57+width,top+14,0xffffd278);
             }
-
-            // Potential earnings (the progress bar conveys timing; no countdown text)
-            String txt = "+" + profit;
-            int tx = x + (16 - this.font.width(txt)) / 2;
-            g.drawString(this.font, txt, tx, this.topPos + TXT_Y, 0x9A6818, false);
+            text(g,font,rem/60+":"+(rem%60<10?"0":"")+rem%60,x+151,top+8,43,TEAL,true);
+            text(g,font,"+"+menu.getActualProfit(i),x+198,top+8,57,RED,true);
         }
-
-        // Bottom band: actual delivery speed / fee after the station's own upgrade level
-        int lvl = this.menu.getUpgradeLevel();
-        int speed = TakeoutConfig.baseDeliverySpeed + lvl * TakeoutConfig.speedPerLevel;
-        double actualFee = Math.max(TakeoutConfig.minFee, TakeoutConfig.baseFee - lvl * TakeoutConfig.feePerLevel);
-        g.drawString(this.font, net.minecraft.network.chat.Component.translatable("screen.business.jiuhu.speed", speed),
-                this.leftPos + 25, this.topPos + 72, 0xF0E0B8, false);
-        String fee = Math.round(actualFee * 100.0) + "%";
-        g.drawString(this.font, fee, this.leftPos + 139, this.topPos + 72, 0xF0E0B8, false);
-
-        // No "配送中 x/5" line: the number of bags on the shelf already shows what is delivering.
-
-        this.renderTooltip(g, mouseX, mouseY);
+        text(g,font,label("busy",count),x+169,y+15,70,LIGHT,true);
+        int speed=TakeoutConfig.baseDeliverySpeed+level*TakeoutConfig.speedPerLevel;
+        long fee=Math.round(100*Math.max(TakeoutConfig.minFee,TakeoutConfig.baseFee-level*TakeoutConfig.feePerLevel));
+        text(g,font,label("speed",speed),x+19,y+187,111,LIGHT,true);
+        text(g,font,label("fee",fee+"%"),x+141,y+187,110,LIGHT,true);
     }
-
-    @Override
-    protected void renderBg(GuiGraphics g, float partialTick, int mouseX, int mouseY) {
-        RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
-        RenderSystem.setShaderTexture(0, BACKGROUND);
-        // Explicit texture dimensions (the sheet is exactly imageWidth x imageHeight, not a
-        // 256x256 atlas); otherwise the square slots get stretched into tall vertical recesses.
-        g.blit(BACKGROUND, this.leftPos, this.topPos, 0.0f, 0.0f,
-                this.imageWidth, this.imageHeight, this.imageWidth, this.imageHeight);
-    }
-
-    @Override
-    protected void renderLabels(GuiGraphics g, int mouseX, int mouseY) {
-        // No on-screen title and no player inventory label; the block and visible bags identify it.
-    }
+    @Override protected void renderLabels(GuiGraphics g,int mx,int my) {}
 }
