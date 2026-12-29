@@ -7,7 +7,7 @@ modId="maid_restaurant_business"
 version="${mod_version}"
 displayName="Maid Restaurant: Business"
 authors="IceWolf"
-logoFile="maid_restaurant_business.png"
+logoFile="logo.png"
 description='''
 Maid Restaurant Business
 
