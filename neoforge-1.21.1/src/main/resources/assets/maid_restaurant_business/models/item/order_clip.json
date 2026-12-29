@@ -1,3 +1,6 @@
 {
-  "parent": "maid_restaurant_business:block/order_clip"
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "maid_restaurant_business:item/order_clip"
+  }
 }

@@ -295,6 +295,23 @@ public class MaidUtils {
     }
 
     /**
+     * 只停止移动：擦掉 WALK_TARGET 并停导航，不动占用标记 / TaskManager / PersistentData。
+     *
+     * <p>用于「到目标周围即停、原地动作」的场景（打包/配送/洗碗）：残留指向方块的
+     * WALK_TARGET 会把女仆一路推到方块顶上（方块顶部是离目标中心最近的可站格）。
+     * 不能调 resetMaidState——那会清掉正在跑的任务标记。</p>
+     */
+    public static void stopNavigation(EntityMaid maid) {
+        if (maid == null) return;
+        try {
+            maid.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
+        } catch (Throwable t) {}
+        try {
+            maid.getNavigation().stop();
+        } catch (Throwable t) {}
+    }
+
+    /**
      * 把女仆从「女仆餐厅 / 营业中」的任何中间态彻底拉回空闲。
      *
      * <p>0.5.x 版实现：旧版的 RequestManager / BehaviorUtils / BlockUsageManager /

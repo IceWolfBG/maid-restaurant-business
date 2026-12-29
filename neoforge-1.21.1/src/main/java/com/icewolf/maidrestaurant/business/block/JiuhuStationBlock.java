@@ -139,24 +139,23 @@ public class JiuhuStationBlock extends BaseEntityBlock {
     }
 
     @Override
-    public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean moved) {
-        if (!state.is(newState.getBlock())) {
-            // 结构移动（sable 装配/拆解、活塞等）：方块实体连同容器内容会被整体搬走，
-            // 这里掉落只会复制出一份，所以移动时一律不掉。
-            if (!level.isClientSide && !moved) {
-                BlockEntity be = level.getBlockEntity(pos);
-                if (be instanceof JiuhuStationBlockEntity station) {
-                    // 掉落所有外卖袋
-                    for (int i = 0; i < station.getContainerSize(); i++) {
-                        ItemStack stack = station.getItem(i);
-                        if (!stack.isEmpty()) {
-                            popResource(level, pos, stack);
-                        }
-                    }
+    public BlockState playerWillDestroy(Level level, BlockPos pos, BlockState state, Player player) {
+        // 仅玩家挖掘在这里掉落：外卖袋（生存/创造都掉）+ 本体（创造模式不掉）。
+        // 搬运模组、活塞/结构移动、爆炸等非玩家移除既不在这里掉、也不在 onRemove 掉，
+        // 避免在原地复制出速递站或外卖袋；搬运时内容随方块实体 NBT 一起走。
+        if (!level.isClientSide && level.getBlockEntity(pos) instanceof JiuhuStationBlockEntity station) {
+            for (int i = 0; i < station.getContainerSize(); i++) {
+                ItemStack stack = station.getItem(i);
+                if (!stack.isEmpty()) {
+                    popResource(level, pos, stack.copy());
+                    station.setItem(i, ItemStack.EMPTY);
                 }
+            }
+            if (!player.isCreative()) {
                 popResource(level, pos, new ItemStack(ModItems.JIUHU_STATION.get()));
             }
+            station.setChanged();
         }
-        super.onRemove(state, level, pos, newState, moved);
+        return super.playerWillDestroy(level, pos, state, player);
     }
 }

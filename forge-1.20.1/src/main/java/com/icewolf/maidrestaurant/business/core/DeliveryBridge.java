@@ -50,6 +50,14 @@ public class DeliveryBridge {
     private static final int STAGE_GO_TO_PLAYER_POS = 3;
     private static final float MOVEMENT_SPEED = 0.4f;
     private static final double CLOSE_ENOUGH_DIST = 2.0;
+    /**
+     * 操作台 / 速递站这类固定方块「到周围就算到」的半径：到点先停导航再交互。
+     * 它们是 1 格高的实心块，如果寻路目标指到方块中心（top 距中心仅 0.5），
+     * 女仆会踩到方块顶上；提前在周围停下就不会爬上去。
+     */
+    private static final double REACH_DIST = 2.5;
+    /** 走向操作台 / 速递站时的寻路到达半径：2 格处停，不用挤到方块中心。 */
+    private static final int WORK_WALK_STOP = 2;
     // 玩家外卖袋放下距离：比交接点更宽松（站到送餐点方块顶面上会先吃掉 1 格垂直距离）
     private static final double PLAYER_DELIVERY_PLACE_DIST = 3.0;
     private static final int MAX_PLATE_PICKUP_RETRY = 3;
@@ -262,7 +270,7 @@ public class DeliveryBridge {
             return false;
         }
 
-        MaidUtils.setWalkTarget(maid, counterPos, (float) MOVEMENT_SPEED, 1);
+        MaidUtils.setWalkTarget(maid, counterPos, (float) MOVEMENT_SPEED, WORK_WALK_STOP);
         return true;
     }
 
@@ -283,7 +291,9 @@ public class DeliveryBridge {
 
         if (stage == STAGE_GO_TO_COUNTER) {
             double dist = maid.distanceToSqr(counterPos.getX() + 0.5, counterPos.getY(), counterPos.getZ() + 0.5);
-            if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
+            if (dist <= REACH_DIST * REACH_DIST) {
+                // 到操作台周围先停：不让残留/续约的 WALK_TARGET 把女仆拉上台顶
+                MaidUtils.stopNavigation(maid);
                 MaidUtils.setLookTarget(maid, counterPos);
                 // 先尝试拿取餐盘（堂食）
                 ItemStack plate = pickUpPlate(level, counterPos, maid);
@@ -339,7 +349,7 @@ public class DeliveryBridge {
                             data.putLong(TAG_STATION_POS, station.getBlockPos().asLong());
                             data.putInt(TAG_STAGE, STAGE_GO_TO_STATION);
                             BlockPos stationPos = station.getBlockPos();
-                            MaidUtils.setWalkTarget(maid, stationPos, (float)MOVEMENT_SPEED, 1);
+                            MaidUtils.setWalkTarget(maid, stationPos, (float)MOVEMENT_SPEED, WORK_WALK_STOP);
                         } else {
                             Diag.flow("deliver.no_station", "外卖配送: 附近没有酒狐速递站，放弃外卖配送");
                             finishDelivery(maid, false);
@@ -354,14 +364,15 @@ public class DeliveryBridge {
                             finishDelivery(maid, false);
                             return;
                         }
-                        MaidUtils.setWalkTarget(maid, counterPos, (float)MOVEMENT_SPEED, 1);
+                        // 到位后拿不到：原地等下一轮重试，不再把目标设回操作台（否则会被寻路一步步拉上台顶）
+                        MaidUtils.stopNavigation(maid);
                     }
                 }
             } else {
                 if (data.contains(TAG_PLATE_PICKUP_RETRY)) {
                     data.remove(TAG_PLATE_PICKUP_RETRY);
                 }
-                MaidUtils.setWalkTarget(maid, counterPos, (float)MOVEMENT_SPEED, 1);
+                MaidUtils.setWalkTarget(maid, counterPos, (float)MOVEMENT_SPEED, WORK_WALK_STOP);
             }
         } else if (stage == STAGE_GO_TO_CUSTOMER) {
             String customerId = data.getString(TAG_CUSTOMER_ID);
@@ -410,7 +421,8 @@ public class DeliveryBridge {
                 return;
             }
             double dist = maid.distanceToSqr(stationPos.getX() + 0.5, stationPos.getY(), stationPos.getZ() + 0.5);
-            if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
+            if (dist <= REACH_DIST * REACH_DIST) {
+                MaidUtils.stopNavigation(maid);
                 MaidUtils.setLookTarget(maid, stationPos);
                 // 到达速递站，放入外卖袋
                 BlockPos machinePos = manager.getCounterToMachine(level).get(counterPos);
@@ -423,7 +435,7 @@ public class DeliveryBridge {
                     finishDelivery(maid, false);
                 }
             } else {
-                MaidUtils.setWalkTarget(maid, stationPos, (float)MOVEMENT_SPEED, 1);
+                MaidUtils.setWalkTarget(maid, stationPos, (float)MOVEMENT_SPEED, WORK_WALK_STOP);
             }
         } else if (stage == STAGE_GO_TO_PLAYER_POS) {
             // 玩家订单：前往买家选定的送餐点

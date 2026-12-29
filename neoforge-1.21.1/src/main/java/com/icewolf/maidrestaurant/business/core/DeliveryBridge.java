@@ -50,6 +50,14 @@ public class DeliveryBridge {
     private static final int MAX_PLATE_PICKUP_RETRY = 3;
     private static final float MOVEMENT_SPEED = 0.4f;
     private static final double CLOSE_ENOUGH_DIST = 2.0;
+    /**
+     * 操作台 / 速递站这类固定方块「到周围就算到」的半径：到点先停导航再交互。
+     * 它们是 1 格高的实心块，如果寻路目标指到方块中心（top 距中心仅 0.5），
+     * 女仆会踩到方块顶上；提前在周围停下就不会爬上去。
+     */
+    private static final double REACH_DIST = 2.5;
+    /** 走向操作台 / 速递站时的寻路到达半径：2 格处停，不用挤到方块中心。 */
+    private static final int WORK_WALK_STOP = 2;
     // 玩家外卖袋放下距离：比交接点更宽松（站到送餐点方块顶面上会先吃掉 1 格垂直距离）
     private static final double PLAYER_DELIVERY_PLACE_DIST = 3.0;
 
@@ -258,7 +266,7 @@ public class DeliveryBridge {
             return false;
         }
 
-        SpaceUtil.setWalkTarget(maid, counterPos, MOVEMENT_SPEED, 1);
+        SpaceUtil.setWalkTarget(maid, counterPos, MOVEMENT_SPEED, WORK_WALK_STOP);
         return true;
     }
 
@@ -279,7 +287,9 @@ public class DeliveryBridge {
 
         if (stage == STAGE_GO_TO_COUNTER) {
             double dist = SpaceUtil.distSqr(maid, counterPos);
-            if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
+            if (dist <= REACH_DIST * REACH_DIST) {
+                // 到操作台周围先停：不让残留/续约的 WALK_TARGET 把女仆拉上台顶
+                MaidUtils.stopNavigation(maid);
                 SpaceUtil.setLookTarget(maid, counterPos);
                 ItemStack plate = pickUpPlate(level, counterPos, maid);
                 if (!plate.isEmpty()) {
@@ -332,7 +342,7 @@ public class DeliveryBridge {
                             data.putLong(TAG_STATION_POS, station.getBlockPos().asLong());
                             data.putInt(TAG_STAGE, STAGE_GO_TO_STATION);
                             BlockPos stationPos = station.getBlockPos();
-                            SpaceUtil.setWalkTarget(maid, stationPos, MOVEMENT_SPEED, 1);
+                            SpaceUtil.setWalkTarget(maid, stationPos, MOVEMENT_SPEED, WORK_WALK_STOP);
                         } else {
                             Diag.flow("deliver.no_station", "外卖配送: 附近没有酒狐速递站，放弃外卖配送");
                             finishDelivery(maid, false);
@@ -348,13 +358,14 @@ public class DeliveryBridge {
                             finishDelivery(maid, false);
                             return;
                         }
-                        SpaceUtil.setWalkTarget(maid, counterPos, MOVEMENT_SPEED, 1);
+                        // 到位后拿不到：原地等下一轮重试，不再把目标设回操作台（否则会被寻路一步步拉上台顶）
+                        MaidUtils.stopNavigation(maid);
                     }
                 }
             } else {
                 // 未到达操作台，重置重试计数
                 data.remove(TAG_PLATE_PICKUP_RETRY);
-                SpaceUtil.setWalkTarget(maid, counterPos, MOVEMENT_SPEED, 1);
+                SpaceUtil.setWalkTarget(maid, counterPos, MOVEMENT_SPEED, WORK_WALK_STOP);
             }
         } else if (stage == STAGE_GO_TO_CUSTOMER) {
             String customerId = data.getString(TAG_CUSTOMER_ID);
@@ -404,7 +415,8 @@ public class DeliveryBridge {
                 return;
             }
             double dist = SpaceUtil.distSqr(maid, stationPos);
-            if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
+            if (dist <= REACH_DIST * REACH_DIST) {
+                MaidUtils.stopNavigation(maid);
                 SpaceUtil.setLookTarget(maid, stationPos);
                 // 到达速递站，放入外卖袋
                 BlockPos machinePos = manager.getCounterToMachine(level).get(counterPos);
@@ -417,7 +429,7 @@ public class DeliveryBridge {
                     finishDelivery(maid, false);
                 }
             } else {
-                SpaceUtil.setWalkTarget(maid, stationPos, MOVEMENT_SPEED, 1);
+                SpaceUtil.setWalkTarget(maid, stationPos, MOVEMENT_SPEED, WORK_WALK_STOP);
             }
         } else if (stage == STAGE_GO_TO_PLAYER_POS) {
             // 玩家订单：前往买家选定的送餐点

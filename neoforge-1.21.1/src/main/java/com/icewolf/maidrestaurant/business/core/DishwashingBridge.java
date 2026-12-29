@@ -25,14 +25,11 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.IntegerProperty;
@@ -333,24 +330,6 @@ public class DishwashingBridge {
         }
     }
 
-    /**
-     * 只停止移动：擦掉 WALK_TARGET 并停导航，不动占用标记 / TaskManager / PersistentData。
-     *
-     * <p>洗碗任务 state4 要在机器旁等洗碗机出盘子（最多 200tick）。若保留指向洗碗机的
-     * WALK_TARGET（closeDistance=0），车万 WalkToTarget 每 tick 续约导航，会把女仆一路
-     * 推到洗碗机方块顶上（该方块占满一格，顶部是最近可达站立点）。</p>
-     *
-     * <p>不能调 resetMaidState：那会清掉正在跑的洗碗流程标记。</p>
-     */
-    private static void stopNavigation(EntityMaid maid) {
-        try {
-            maid.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
-        } catch (Throwable t) {}
-        try {
-            maid.getNavigation().stop();
-        } catch (Throwable t) {}
-    }
-
     private static void tickDishTasks(ServerLevel level) {
         String prefix = level.dimension().location() + "@";
         Iterator<Map.Entry<String, DishTask>> it = dishTasks.entrySet().iterator();
@@ -439,7 +418,7 @@ public class DishwashingBridge {
                         // 到达即停：state4 要在机器旁等 10 秒，残留的
                         // WALK_TARGET(closeDistance=0) 会把女仆一路拉上洗碗机顶部。
                         SpaceUtil.setLookTarget(maid, task.dishwasherPos);
-                        stopNavigation(maid);
+                        MaidUtils.stopNavigation(maid);
                         task.state = 3;
                         task.lastChange = now;
                         DishwashingBridge.persistDishTask(maid, task);
@@ -459,7 +438,7 @@ public class DishwashingBridge {
                 case 3: {
                     if (DishwashingBridge.insertDirtyPlatesToDishwasher(level, maid, task.dishwasherPos)) {
                         // 双保险：进 10 秒等待前再擦一次，中途若有逻辑重写目标也不会爬上机器。
-                        stopNavigation(maid);
+                        MaidUtils.stopNavigation(maid);
                         task.state = 4;
                         task.lastChange = now;
                         DishwashingBridge.persistDishTask(maid, task);

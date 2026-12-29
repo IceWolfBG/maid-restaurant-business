@@ -29,6 +29,10 @@ import net.neoforged.neoforge.items.IItemHandler;
 public class PackagingBridge {
     // 键 = 维度@操作台坐标：任务表是全局的，tick 时只处理本维度的键
     private static final Map<String, PackTask> packTasks = new HashMap<String, PackTask>();
+    /** 打包到位半径：到操作台周围就算到，到点先停导航，不爬上台顶。 */
+    private static final double PACK_REACH_DIST = 2.5;
+    /** 走向操作台时的寻路到达半径：2 格处停，不挤到方块中心。 */
+    private static final int PACK_WALK_STOP = 2;
 
     private static String taskKey(ServerLevel level, BlockPos pos) {
         return level.dimension().location() + "@" + pos.asLong();
@@ -138,8 +142,10 @@ public class PackagingBridge {
                     // 仅当女仆真正走到操作台附近才开始打包；不再有"3s 后强制打包"兜底，
                     // 避免女仆还没走到就被强制打包。若长时间走不到，由 TaskManager
                     // 打包任务超时（默认600tick=30s）判定失败、重新分配，不会卡死。
-                    boolean near = MaidUtils.isNear(maid, counterPos, 3.0);
+                    boolean near = MaidUtils.isNear(maid, counterPos, PACK_REACH_DIST);
                     if (near) {
+                        // 到周围即停：残留的 WALK_TARGET 会把女仆一路拉到操作台顶上
+                        MaidUtils.stopNavigation(maid);
                         // 近距直达也要盯住操作台（走到这里才设 look 的话，一开始就在附近的女仆会盯旧目标）
                         SpaceUtil.setLookTarget(maid, counterPos);
                         task.state = 1;
@@ -148,7 +154,8 @@ public class PackagingBridge {
                     if (now - task.lastChange > 20L) {
                         task.lastChange = now;
                     }
-                    MaidUtils.moveToSide(maid, counterPos, 0.4);
+                    // 寻路在离操作台 2 格处就停，不再挤到方块中心/顶面
+                    SpaceUtil.setWalkTarget(maid, counterPos, 0.4f, PACK_WALK_STOP);
                     break;
                 }
                 case 1: {
