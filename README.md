@@ -101,9 +101,9 @@ A Touhou Little Maid × Maid Restaurant × Order to Cook integration addon that 
 - 复用并扩展车万女仆的聊天气泡：烹饪开始 / 完成、取食材、备菜完成、配送、打包、洗盘、缺食材（最多列 3 种）、缺厨具、速递站已满等，文案为可爱女仆语气，带全局冷却避免刷屏。
 - 关键动作（备菜放入、洗盘放回盘子架等）附带副手手臂摇摆动画。
 
-### 经营手册（帕秋莉）
+### 经营指南（帕秋莉手册）
 
-- 首次进入世界直接发放一本《经营手册》。帕秋莉是**软依赖**：没装帕秋莉时只在动作栏提示一句，不影响模组加载与其余功能。
+- 首次进入世界直接发放一本《经营指南》。帕秋莉是**软依赖**：没装帕秋莉时只在动作栏提示一句，不影响模组加载与其余功能。
 - 遗失后可用「**书 + 排班表**」重做一本，合成表也印在手册「模组概述」的「再拿一本」页里。
 - 手册按「五步开张 → 设备 → 自动化 → 经营 → 排查」组织；开张检查清单放在「排查」分类，可逐项对照。
 
@@ -121,7 +121,7 @@ A Touhou Little Maid × Maid Restaurant × Order to Cook integration addon that 
 - [车万女仆 Touhou Little Maid](https://www.curseforge.com/minecraft/mc-mods/touhou-little-maid) 1.5.3+
 - 女仆餐厅 Maid Restaurant **0.5.6+**（已适配 0.5.6 的能力 / 存储注册表与提取接口；0.5.5 及以下会被依赖校验拦住）
 - 船上开店（sable / 机械动力：航空学）：另需 OTC 的 Sable 兼容组件 `ordertocook-compat` 或 `otcsablecompat`
-- [下单了 Order to Cook](https://www.modrinth.com/mod/order-to-cook) 1.0.0+
+- [下单了 Order to Cook](https://www.modrinth.com/mod/order-to-cook) **1.3.6+**
 - 可选：森罗物语：厨房 / 农夫乐事（提供更多厨具与料理）、Configured（游戏内改配置）
 
 ## 快速开始
@@ -134,7 +134,7 @@ A Touhou Little Maid × Maid Restaurant × Order to Cook integration addon that 
 6. 做外卖则额外放下「酒狐速递站」，侍者会把外卖袋送进速递站自动配送结算。
 7. 随着打单机升级，更多自动化能力逐步解锁；也可在配置里关闭等级限制直接全开。
 
-> 第一次开店建议先翻一遍游戏内的**《经营手册》**（首次进入世界赠送，遗失可用「书 + 排班表」重做），按「五步开张」摆完、再用开张检查清单逐项核对。
+> 第一次开店建议先翻一遍游戏内的**《经营指南》**（首次进入世界赠送，遗失可用「书 + 排班表」重做），按「五步开张」摆完、再用开张检查清单逐项核对。
 
 > **从旧版本升级**：
 > - 女仆餐厅 0.5.3 起，执照店名改由本体的 `RestaurantRegistry` 管理。手持执照 **Shift + 右键打单机**重新同步一次即可迁移旧执照。
@@ -151,10 +151,12 @@ A Touhou Little Maid × Maid Restaurant × Order to Cook integration addon that 
 | `performance.toml` | 现成菜品搜索半径、收盘 / 洗碗 / 补货扫描半径、`debugPerformance` 调试日志开关 |
 | `safety.toml` | 各环节任务超时、已分配 / 待处理任务超时、最大重试、检测间隔、卡住判定倍率 |
 | `takeout.toml` | 酒狐速递站：基础 / 每级配送速度、最小最大配送时间、基础 / 每级手续费、手续费下限 |
+| `menu.toml` | 饭店菜单背景图上传权限 `menuBgUploadMode`：`EVERYONE`（默认，所有玩家）/ `OP_ONLY`（仅 OP 与单人房主）/ `DISABLED`（关闭玩家上传） |
 
 - `automation.toml` 是**全局总开关**，排班表上的同名开关是**单店开关**，两处都为开才生效。
 - `gameplay.toml` 的 `minPlatesToWash` 是**所有店通用的阈值上限**：实际阈值 = min(全局值, 排班表设定)，默认 10 等于完全交给排班表；把它调小可以让全店更早开始洗（同时也让包装货架补货更积极，两者共用这一个值）。
 - `performance.toml` 的 `debugPerformance`（默认 `false`）打开后才会输出派单明细（材料账面、配方树）与扫描统计，正常游玩保持关闭即可。
+- `menu.toml` 的背景图上传始终受服务端限制：仅 PNG、最长边 1024 像素、单文件 512 KB、文件名不超过 64 字符、单次上传 30 秒内完成、每人同时一个上传会话；玩家上传的图库最多 64 张 / 16 MB（图库上限按整个 `menu_bg_server` 目录统计，含管理员放入的图；管理员仍可直接往目录里放图）。
 
 配置在服务端权威保存（common），单人 / 多人均持久化，重进游戏不丢失。
 

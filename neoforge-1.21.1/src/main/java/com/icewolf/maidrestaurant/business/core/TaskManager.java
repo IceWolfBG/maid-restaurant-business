@@ -187,7 +187,8 @@ public class TaskManager {
     // 各类检索缓存的重建间隔（tick）
     private static final long MAID_CACHE_INTERVAL = 10L;
     /** 区域扫描间隔：一趟遍历重建脏盘/容器/配送/挂单夹四类缓存。 */
-    private static final long SCAN_INTERVAL = 10L;
+    private static final long SCAN_INTERVAL = 20L;
+    private static final long SCAN_STAGGER_STEP = 10L; // 多台打单机按 0/10 tick 两档错峰
     private static final int CLIP_Y_RANGE = 8; // 挂单夹归属的垂直搜索范围
 
     /**
@@ -206,9 +207,14 @@ public class TaskManager {
         Map<Long, List<BlockPos>> dirtyPlates = new HashMap<>();
         Map<Long, List<BlockPos>> dishwashers = new HashMap<>();
         Map<Long, List<BlockPos>> plateRacks = new HashMap<>();
-        long scanTick = 0L;
+        Set<Long> knownActiveKeys = new HashSet<>();
+        Map<Long, Long> machineNextScanTick = new HashMap<>();
+        long scanStagger = 0L;
+        Map<Long, Set<BlockPos>> clipCandidatesByMachine = new HashMap<>();
         Map<Long, List<BlockPos>> containers = new HashMap<>();
         Map<Long, List<BlockPos>> countersAndFridges = new HashMap<>();
+        Map<Long, List<BlockPos>> platesByMachine = new HashMap<>();
+        Map<Long, List<BlockPos>> bagsByMachine = new HashMap<>();
         Map<Long, List<BlockPos>> emptyClips = new HashMap<>();
         Map<Long, List<BlockPos>> clipsWithOrder = new HashMap<>();
     }
@@ -759,8 +765,6 @@ public class TaskManager {
      */
     private void scanMachineArea(ServerLevel level) {
         DimCache c = cache(level);
-        if (currentTick - c.scanTick < SCAN_INTERVAL) return;
-        c.scanTick = currentTick;
         if (businessManager == null) return;
 
         final int storeRange = PerformanceConfig.searchRange;
@@ -778,26 +782,37 @@ public class TaskManager {
         c.plateRacks.keySet().retainAll(activeKeys);
         c.containers.keySet().retainAll(activeKeys);
         c.countersAndFridges.keySet().retainAll(activeKeys);
-        c.emptyClips.keySet().retainAll(activeKeys);
-        c.clipsWithOrder.keySet().retainAll(activeKeys);
-
-        List<BlockPos> countersWithPlates = new ArrayList<>();
-        List<BlockPos> countersWithBags = new ArrayList<>();
-        Map<Long, List<BlockPos>> emptyClips = new HashMap<>();
-        Map<Long, List<BlockPos>> filledClips = new HashMap<>();
-        for (BlockPos machine : activeMachines) {
-            emptyClips.put(machine.asLong(), new ArrayList<>());
-            filledClips.put(machine.asLong(), new ArrayList<>());
+        c.platesByMachine.keySet().retainAll(activeKeys);
+        c.bagsByMachine.keySet().retainAll(activeKeys);
+        c.clipCandidatesByMachine.keySet().retainAll(activeKeys);
+        c.machineNextScanTick.keySet().retainAll(activeKeys);
+        boolean topologyChanged = !c.knownActiveKeys.equals(activeKeys);
+        if (topologyChanged) {
+            c.knownActiveKeys = new HashSet<>(activeKeys);
         }
-        Set<BlockPos> clipCandidates = new HashSet<>();
 
+        boolean anyDue = false;
         for (BlockPos machinePos : activeMachines) {
             long machineKey = machinePos.asLong();
+            Long next = c.machineNextScanTick.get(machineKey);
+            if (next == null) {
+                // 首次见到：新机器按 0 / 10 tick 两档错开，之后每 20 tick 扫一次
+                long offset = (c.scanStagger++ & 1L) * SCAN_STAGGER_STEP;
+                next = currentTick + offset;
+                c.machineNextScanTick.put(machineKey, next);
+            }
+            if (currentTick < next) continue;
+            anyDue = true;
+            c.machineNextScanTick.put(machineKey, currentTick + SCAN_INTERVAL);
+
             List<BlockPos> dirtyPlates = new ArrayList<>();
             List<BlockPos> dishwashers = new ArrayList<>();
             List<BlockPos> plateRacks = new ArrayList<>();
             List<BlockPos> containers = new ArrayList<>();
             List<BlockPos> countersAndFridges = new ArrayList<>();
+            List<BlockPos> plates = new ArrayList<>();
+            List<BlockPos> bags = new ArrayList<>();
+            Set<BlockPos> clips = new HashSet<>();
 
             // ===== 第一遍：洗碗区 + 挂单夹区（水平 ±flatRange，垂直 ±max(4, CLIP_Y)）=====
             int vRange = Math.max(plateY, clipY);
@@ -810,6 +825,8 @@ public class TaskManager {
                 boolean inDish = dx <= flatRange && dz <= flatRange && dy <= plateY;
                 boolean inClip = dx <= flatRange && dz <= flatRange && dy <= clipY;
                 if (!inDish && !inClip) continue;
+                // 只扫描已加载区块：绝不因为区域扫描触发区块加载/生成
+                if (!level.isLoaded(pos)) continue;
 
                 BlockState state = level.getBlockState(pos);
                 if (state.isAir()) continue;
@@ -831,7 +848,7 @@ public class TaskManager {
                     }
                 }
                 if (inClip && be instanceof OrderClipBlockEntity) {
-                    clipCandidates.add(pos.immutable());
+                    clips.add(pos.immutable());
                 }
             }
 
@@ -839,6 +856,8 @@ public class TaskManager {
             for (BlockPos pos : BlockPos.betweenClosed(
                     machinePos.offset(-storeRange, -storeRange, -storeRange),
                     machinePos.offset(storeRange, storeRange, storeRange))) {
+                // 只扫描已加载区块：searchRange 较大时也能避免跨界加载区块
+                if (!level.isLoaded(pos)) continue;
                 BlockState state = level.getBlockState(pos);
                 // 空气与「没有方块实体」的方块先挡掉：容器 / 操作台 / 冰箱都必然是方块实体。
                 if (state.isAir() || !state.hasBlockEntity()) continue;
@@ -864,20 +883,20 @@ public class TaskManager {
                             ItemStack plateStack = invokeStack(aboveBe, "getPlateStack", PLATE_STACK_METHODS);
                             // 方法不可用（null）时乐观算作「有餐盘」，与历史实现的反射兜底一致
                             if (plateStack == null || !plateStack.isEmpty()) {
-                                countersWithPlates.add(pos.immutable());
+                                plates.add(pos.immutable());
                             }
                         } else if (aboveName.contains("Takeout") || aboveName.contains("Bag")) {
                             ItemStack bagStack = invokeStack(aboveBe, "getTakeoutBagStack", BAG_STACK_METHODS);
                             if (bagStack != null && !bagStack.isEmpty()) {
-                                countersWithBags.add(pos.immutable());
+                                bags.add(pos.immutable());
                             } else if (bagStack == null) {
                                 ItemStack fallback = invokeStack(aboveBe, "getItem", BAG_STACK_METHODS);
                                 if (fallback == null) {
-                                    countersWithBags.add(pos.immutable());
+                                    bags.add(pos.immutable());
                                 } else if (!fallback.isEmpty()) {
                                     String itemId = BuiltInRegistries.ITEM.getKey(fallback.getItem()).toString();
                                     if (itemId.contains("takeout") || itemId.contains("bag")) {
-                                        countersWithBags.add(pos.immutable());
+                                        bags.add(pos.immutable());
                                     }
                                 }
                             }
@@ -891,10 +910,39 @@ public class TaskManager {
             c.plateRacks.put(machineKey, plateRacks);
             c.containers.put(machineKey, containers);
             c.countersAndFridges.put(machineKey, countersAndFridges);
+            c.platesByMachine.put(machineKey, plates);
+            c.bagsByMachine.put(machineKey, bags);
+            c.clipCandidatesByMachine.put(machineKey, clips);
         }
 
-        // 挂单夹：一个夹只归给水平最近的合格打单机（与原「两步分配」口径一致）
+        if (!anyDue && !topologyChanged) return;
+
+        // 汇总所有机器的餐盘 / 外卖袋列表（按错峰扫描结果合并）
+        List<BlockPos> allPlates = new ArrayList<>();
+        List<BlockPos> allBags = new ArrayList<>();
+        for (BlockPos machine : activeMachines) {
+            long key = machine.asLong();
+            List<BlockPos> p = c.platesByMachine.get(key);
+            if (p != null) allPlates.addAll(p);
+            List<BlockPos> b = c.bagsByMachine.get(key);
+            if (b != null) allBags.addAll(b);
+        }
+        c.countersWithPlates = allPlates;
+        c.countersWithTakeoutBags = allBags;
+
+        // 挂单夹：用各机器最近一次扫到的候选并集重算，一个夹只归给水平最近的合格打单机
+        Map<Long, List<BlockPos>> emptyClips = new HashMap<>();
+        Map<Long, List<BlockPos>> filledClips = new HashMap<>();
+        for (BlockPos machine : activeMachines) {
+            emptyClips.put(machine.asLong(), new ArrayList<>());
+            filledClips.put(machine.asLong(), new ArrayList<>());
+        }
+        Set<BlockPos> clipCandidates = new HashSet<>();
+        for (Set<BlockPos> s : c.clipCandidatesByMachine.values()) {
+            clipCandidates.addAll(s);
+        }
         for (BlockPos clipPos : clipCandidates) {
+            if (!level.isLoaded(clipPos)) continue;
             if (!(level.getBlockEntity(clipPos) instanceof OrderClipBlockEntity clip)) continue;
             BlockPos nearest = null;
             double bestDist = Double.MAX_VALUE;
@@ -912,9 +960,6 @@ public class TaskManager {
             if (nearest == null) continue;
             (clip.isEmpty() ? emptyClips : filledClips).get(nearest.asLong()).add(clipPos);
         }
-
-        c.countersWithPlates = countersWithPlates;
-        c.countersWithTakeoutBags = countersWithBags;
         c.emptyClips.clear();
         c.emptyClips.putAll(emptyClips);
         c.clipsWithOrder.clear();
@@ -983,7 +1028,7 @@ public class TaskManager {
      * 供 DishwashingBridge 替代每个女仆各自立方扫描；缓存未就绪时返回null由调用方回退。
      */
     public BlockPos getNearestCachedDirtyPlate(ServerLevel level, com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid maid) {
-        scanMachineArea(level); // 内部自带10tick门控，到点才扫
+        scanMachineArea(level); // 内部按20tick错峰门控，到点才扫
         BlockPos center = SpaceUtil.logicPos(maid);
         BlockPos nearest = null;
         double minDist = Double.MAX_VALUE;
@@ -1025,14 +1070,14 @@ public class TaskManager {
         return result != null ? result : new ArrayList<>();
     }
 
-    /** 获取指定打单机周围缓存的空挂单夹位置（可夹新订单，10tick更新） */
+    /** 获取指定打单机周围缓存的空挂单夹位置（可夹新订单，20tick错峰更新） */
     public List<BlockPos> getCachedEmptyClips(ServerLevel level, BlockPos machinePos) {
         scanMachineArea(level);
         List<BlockPos> r = cache(level).emptyClips.get(machinePos.asLong());
         return r != null ? r : java.util.Collections.emptyList();
     }
 
-    /** 获取指定打单机周围缓存的、已夹订单待取走入台的挂单夹位置（10tick更新） */
+    /** 获取指定打单机周围缓存的、已夹订单待取走入台的挂单夹位置（20tick错峰更新） */
     public List<BlockPos> getCachedClipsWithOrder(ServerLevel level, BlockPos machinePos) {
         scanMachineArea(level);
         List<BlockPos> r = cache(level).clipsWithOrder.get(machinePos.asLong());

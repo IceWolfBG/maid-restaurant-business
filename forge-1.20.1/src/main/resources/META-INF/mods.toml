@@ -5,27 +5,26 @@ license="MIT"
 [[mods]]
 modId="maid_restaurant_business"
 version="${mod_version}"
-displayName="Maid Restaurant: Business"
+displayName="女仆餐厅：营业中（Maid Restaurant: Business）"
 authors="IceWolf"
 logoFile="logo.png"
 description='''
-Maid Restaurant Business
+Maid Restaurant: Business
 
-Touhou Little Maid x Maid Restaurant x Order to Cook integration addon.
+Automation and management addon for Touhou Little Maid, Maid Restaurant and Order to Cook.
 
-Automated restaurant management with maids:
-- Auto order: select orders based on ingredients and value
-- Auto cooking: chef maids cook food according to orders
-- Auto prep: take ready food from containers to countertop
-- Auto packaging: waiter maids pack or plate orders
-- Auto delivery: waiter maids deliver plates to customers
-- Auto dishwashing: waiter maids collect and wash dirty plates
+- Schedule Board: per-restaurant control panel with unlock levels, business hours and dispatch policies
+- Automation: auto ordering, cooking, prep, plating/packing, delivery, bussing, dishwashing and pre-cooking
+- Restaurant Menu: player orders with deadlines, tips, serving points and per-menu pricing/appearance
+- Recipe Management: cooking guides for exact recipes, or automatic expansion up to 6 layers
+- Sake Fox Station: third-party delivery for takeout orders
+- OtcPlus integration (optional): cash register settlement, review-based dispatch and maid upgrades
+- Sable support: shops on ships and physical structures
+- Configurable timeouts, retries and diagnostics
 
-Unlock automation features by order machine level. Configurable.
+Requires Touhou Little Maid 1.5.3+, Maid Restaurant 0.5.6+ and Order to Cook 1.3.6+.
 '''
 
-[[mixins]]
-config="maid_restaurant_business.mixins.json"
 
 [[dependencies.maid_restaurant_business]]
     modId="forge"

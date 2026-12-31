@@ -81,6 +81,7 @@
   "message.business.menu.bg_toobig_dim": "Background image too large (max 1024px per side, got %1$s×%2$s)",
   "message.business.menu.bg_readfail": "Failed to read the selected image",
   "message.business.menu.bg_uploaded": "Background uploaded: %1$s",
+  "message.business.menu.bg_upload_denied": "You do not have permission to upload menu backgrounds (adjust menuBgUploadMode in menu.toml)",
   "message.business.menu.bg_set": "Menu background set to %1$s",
   "message.business.menu.bg_cleared": "Menu background cleared",
   "screen.business.restaurant_order.bg_req_tip_1": "Requirements: PNG format, longest edge ≤1024px, file ≤512KB",

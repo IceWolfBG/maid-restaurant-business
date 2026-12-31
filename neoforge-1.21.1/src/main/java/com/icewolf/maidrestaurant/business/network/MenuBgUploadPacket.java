@@ -1,20 +1,17 @@
 package com.icewolf.maidrestaurant.business.network;
 
-import com.icewolf.maidrestaurant.business.core.MenuBgConstants;
 import com.icewolf.maidrestaurant.business.core.MenuBgManager;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
+import com.icewolf.maidrestaurant.business.core.MenuBgUploadHandler;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.PacketDistributor;
 
-/** 客户端 → 服务端：上传一张背景图（分片）。收齐后写入服务器图库并广播最新列表。 */
+/** 客户端 → 服务端：上传一张背景图（分片）。收齐并通过校验后写入服务器图库并广播最新列表。 */
 public class MenuBgUploadPacket implements CustomPacketPayload {
     public static final Type<MenuBgUploadPacket> TYPE =
             new Type<>(ResourceLocation.tryParse("maid_restaurant_business:menu_bg_upload"));
@@ -49,26 +46,16 @@ public class MenuBgUploadPacket implements CustomPacketPayload {
         return new MenuBgUploadPacket(name, index, isLast, data);
     }
 
-    /** 按 玩家名+文件名 暂存分片，避免多人同时上传同名互相干扰。 */
-    private static final Map<String, ByteArrayOutputStream> BUF = new ConcurrentHashMap<>();
-
     public void handle(ServerPlayer sender) {
         if (sender == null) return;
-        if (!MenuBgConstants.isSafeName(this.name)) return;
-        String key = sender.getName().getString() + "\u0000" + this.name;
-        ByteArrayOutputStream bos = BUF.computeIfAbsent(key, k -> new ByteArrayOutputStream());
-        try {
-            bos.write(this.data);
-        } catch (IOException e) {
-            BUF.remove(key);
+        if (!MenuBgUploadHandler.canUpload(sender)) {
+            if (this.index == 0) {
+                sender.displayClientMessage(
+                        Component.translatable("message.business.menu.bg_upload_denied"), false);
+            }
             return;
         }
-        if (!this.isLast) return;
-
-        byte[] all = bos.toByteArray();
-        BUF.remove(key);
-        if (all.length > MenuBgConstants.MAX_FILE_BYTES) return; // 双保险，超限丢弃
-        if (MenuBgManager.saveBytes(this.name, all)) {
+        if (MenuBgUploadHandler.handle(sender, this.name, this.index, this.isLast, this.data)) {
             List<String> names = MenuBgManager.listNames();
             MenuBgListPacket list = new MenuBgListPacket(names);
             for (ServerPlayer p : sender.getServer().getPlayerList().getPlayers()) {

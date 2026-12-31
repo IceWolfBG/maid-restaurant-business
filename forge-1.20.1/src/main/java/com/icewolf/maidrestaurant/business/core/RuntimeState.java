@@ -28,6 +28,7 @@ public final class RuntimeState {
         OrderFetchBridge.clearRuntimeState();
         OrderBridge.clearRuntimeState();
         PlayerOrderBellBridge.clearRuntimeState();
+        PlayerOrderPackHandler.clearRuntimeState();
         WorldScan.clearRuntimeState();
         RestaurantOwner.clearRuntimeState();
         MaidUtils.clearRuntimeState();

@@ -83,6 +83,7 @@
   "message.business.menu.bg_toobig_dim": "背景图尺寸过大（最长边上限 1024px，当前 %1$s×%2$s）",
   "message.business.menu.bg_readfail": "读取所选图片失败",
   "message.business.menu.bg_uploaded": "背景图已上传：%1$s",
+  "message.business.menu.bg_upload_denied": "没有上传菜单背景的权限（请在 menu.toml 中调整 menuBgUploadMode）",
   "message.business.menu.bg_set": "菜单背景已设为 %1$s",
   "message.business.menu.bg_cleared": "已清除菜单背景",
   "message.business.menu.bg_dialog_fail": "无法打开文件选择框，请手动把 PNG 放到 config/maid_restaurant_business/menu_bg_server/ 目录（单人游戏即游戏目录下）",

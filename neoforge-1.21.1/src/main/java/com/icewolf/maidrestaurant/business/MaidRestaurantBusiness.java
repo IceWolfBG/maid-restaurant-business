@@ -3,6 +3,7 @@ package com.icewolf.maidrestaurant.business;
 import com.icewolf.maidrestaurant.business.block.entity.OrderClipBlockEntity;
 import com.icewolf.maidrestaurant.business.config.AutomationConfig;
 import com.icewolf.maidrestaurant.business.config.GameplayConfig;
+import com.icewolf.maidrestaurant.business.config.MenuConfig;
 import com.icewolf.maidrestaurant.business.config.PerformanceConfig;
 import com.icewolf.maidrestaurant.business.config.TaskSafetyConfig;
 import com.icewolf.maidrestaurant.business.core.ActivationCache;
@@ -62,6 +63,8 @@ public class MaidRestaurantBusiness {
         TaskSafetyConfig.register(modEventBus);
         // 注册酒狐速递站外卖配送配置（单独的配置文件）
         modContainer.registerConfig(ModConfig.Type.COMMON, com.icewolf.maidrestaurant.business.config.TakeoutConfig.SPEC, "maid_restaurant_business/takeout.toml");
+        // 注册菜单背景图上传权限配置
+        modContainer.registerConfig(ModConfig.Type.COMMON, MenuConfig.SPEC, "maid_restaurant_business/menu.toml");
         // 把 OTC 操作台 / 冰箱接入女仆餐厅 0.5.x 的存储体系：
         // 厨师才能把菜直接落进出单操作台，也才能从冰箱取食材。
         com.icewolf.maidrestaurant.business.core.OtcStorages.register();

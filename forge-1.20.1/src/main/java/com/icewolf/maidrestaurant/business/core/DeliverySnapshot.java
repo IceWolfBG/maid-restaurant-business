@@ -24,8 +24,9 @@ import net.minecraft.world.level.block.entity.BlockEntity;
  * 品质（{@code kaleidoscope_cookery:quality}）、酒馆的酿造等级（{@code BrewLevel}）、
  * 烟火的烟火气（{@code HotUntil}）、调味、自定义名、附魔都会没。
  *
- * <p>快照只读、不改冰箱。顺序严格复刻 OTC：半径 24 的 {@code dy -> dx -> dz} 三重循环，
- * 每格命中 OTC 冰箱后先 upper 槽 0..n、再 lower 槽 0..n。这样记下来的就是真正会被扣掉的那几个栈。
+ * <p>快照只读、不改冰箱。顺序严格复刻 OTC：半径 24 内的 OTC 冰箱按 {@code dy -> dx -> dz} 排序，
+ * 每台先 upper 槽 0..n、再 lower 槽 0..n。这样记下来的就是真正会被扣掉的那几个栈。
+ * 扫描按已加载区块的方块实体表进行，避免逐格 5.8 万次查找。
  *
  * <p>烟火气是绝对时间戳（{@code HotUntil}），装进包裹后到玩家拆包之间会自然过期，
  * 所以快照时把它冻结成剩余 tick（{@link #MRB_HEAT_LEFT}），拆包时按「当前时间 + 剩余」还原，
@@ -113,22 +114,58 @@ public final class DeliverySnapshot {
         return out.size() > MAX_STACKS ? new ListTag() : out;
     }
 
-    /** 半径 24 内所有 OTC 冰箱的槽位，顺序与 OTC 的扣料顺序一致。 */
+    /**
+     * 半径 24 内所有 OTC 冰箱的槽位，顺序与 OTC 的扣料顺序一致。
+     *
+     * <p>不再逐格 {@code getBlockEntity}（约 5.8 万次），改为只遍历与半径相交的已加载区块，
+     * 直接读区块的方块实体表筛出冰箱，再按 OTC 的 {@code dy -> dx -> dz} 升序排序；
+     * 坐标平移不改变排序，因此等价于按 y -> x -> z 升序。未加载区块用 {@code getChunkNow}
+     * 跳过，绝不因快照扫描触发区块加载；少数落在未加载区块的库存会在拆包时按物品 id 补齐。</p>
+     */
     private static List<List<ItemStack>> collectFridgeSlots(ServerLevel level, BlockPos origin) {
         List<List<ItemStack>> slots = new ArrayList<>();
         int r2 = RADIUS * RADIUS;
-        for (int dy = -RADIUS; dy <= RADIUS; dy++) {
-            for (int dx = -RADIUS; dx <= RADIUS; dx++) {
-                for (int dz = -RADIUS; dz <= RADIUS; dz++) {
+        int minCX = (origin.getX() - RADIUS) >> 4;
+        int maxCX = (origin.getX() + RADIUS) >> 4;
+        int minCZ = (origin.getZ() - RADIUS) >> 4;
+        int maxCZ = (origin.getZ() + RADIUS) >> 4;
+        List<BlockPos> fridges = new ArrayList<>();
+        for (int cx = minCX; cx <= maxCX; cx++) {
+            for (int cz = minCZ; cz <= maxCZ; cz++) {
+                net.minecraft.world.level.chunk.LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
+                if (chunk == null) {
+                    continue;
+                }
+                for (BlockEntity be : chunk.getBlockEntities().values()) {
+                    if (be == null || be.isRemoved()) {
+                        continue;
+                    }
+                    if (be.getClass().getName().indexOf(FRIDGE_CLASS_NAME) < 0) {
+                        continue;
+                    }
+                    BlockPos pos = be.getBlockPos();
+                    int dx = pos.getX() - origin.getX();
+                    int dy = pos.getY() - origin.getY();
+                    int dz = pos.getZ() - origin.getZ();
                     if (dx * dx + dy * dy + dz * dz > r2) {
                         continue;
                     }
-                    BlockEntity be = level.getBlockEntity(origin.offset(dx, dy, dz));
-                    if (be == null) {
-                        continue;
-                    }
-                    appendFridgeSlots(slots, be);
+                    fridges.add(pos.immutable());
                 }
+            }
+        }
+        // 与 OTC IngredientSourceCompatApi 的 dy -> dx -> dz 三重循环顺序一致
+        fridges.sort((a, b) -> {
+            int c = Integer.compare(a.getY(), b.getY());
+            if (c != 0) return c;
+            c = Integer.compare(a.getX(), b.getX());
+            if (c != 0) return c;
+            return Integer.compare(a.getZ(), b.getZ());
+        });
+        for (BlockPos pos : fridges) {
+            BlockEntity be = level.getBlockEntity(pos);
+            if (be != null) {
+                appendFridgeSlots(slots, be);
             }
         }
         return slots;

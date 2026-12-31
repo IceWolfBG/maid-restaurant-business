@@ -946,9 +946,15 @@ public class RestaurantOrderScreen extends Screen {
     }
 
     private static String sanitizeName(String raw) {
-        String n = raw.replaceAll("[^A-Za-z0-9_\\-\\.]", "_");
-        if (!n.toLowerCase().endsWith(".png")) n += ".png";
-        return n;
+        String n = raw == null ? "" : raw.replaceAll("[^A-Za-z0-9_\\-\\.]", "_").replace("..", "_");
+        if (n.toLowerCase().endsWith(".png")) n = n.substring(0, n.length() - 4);
+        while (n.startsWith(".")) n = n.substring(1);
+        if (n.isEmpty()) n = "menu_bg";
+        int maxBase = Math.max(1, MenuBgConstants.MAX_NAME_LENGTH - 4);
+        if (n.length() > maxBase) n = n.substring(0, maxBase);
+        if (MenuBgConstants.isReservedName(n + ".png")) n = "menu_bg_" + n;
+        if (n.length() > maxBase) n = n.substring(0, maxBase);
+        return n + ".png";
     }
 
     private static void showMsg(net.minecraft.client.player.LocalPlayer player, String key, String... args) {

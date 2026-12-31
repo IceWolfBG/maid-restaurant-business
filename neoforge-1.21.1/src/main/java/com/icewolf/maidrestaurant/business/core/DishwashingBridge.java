@@ -518,7 +518,7 @@ public class DishwashingBridge {
     }
 
     private static BlockPos findNearestDirtyPlate(ServerLevel level, EntityMaid maid) {
-        // 优先走 TaskManager 中心化缓存（10tick更新、按激活打单机隔离），避免每个女仆各自±12/y±4立方扫描
+        // 优先走 TaskManager 中心化缓存（20tick错峰更新、按激活打单机隔离），避免每个女仆各自±12/y±4立方扫描
         try {
             BlockPos cached = TaskManager.getInstance().getNearestCachedDirtyPlate(level, maid);
             if (cached != null) {
@@ -871,7 +871,7 @@ public class DishwashingBridge {
             if (!ProgressionManager.isDishwashingUnlocked(level, machinePos)) continue;
             if (!MaidUtils.isScheduleBoardEnabled(level, machinePos, MaidUtils.SCHED_AUTO_WASH)) continue;
             
-            // 使用TaskManager的中心化缓存（每10tick更新一次），避免重复扫描
+            // 使用TaskManager的中心化缓存（每20tick错峰更新一次），避免重复扫描
             List<BlockPos> dishwashers = TaskManager.getInstance().getCachedDishwashers(level, machinePos);
             if (dishwashers.isEmpty()) {
                 continue; // 这台打单机附近没有洗碗机，跳过

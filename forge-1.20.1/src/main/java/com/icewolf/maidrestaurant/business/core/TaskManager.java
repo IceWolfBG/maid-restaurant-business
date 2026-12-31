@@ -190,8 +190,10 @@ public class TaskManager {
     // 各类检索缓存的重建间隔（tick）
     private static final long MAID_CACHE_INTERVAL = 10L;
     private static final long PLATE_CACHE_INTERVAL = 10L;
-    /** 区域扫描间隔：一趟遍历同时重建脏盘/洗碗机/盘子架与挂单夹缓存。 */
-    private static final long SCAN_INTERVAL = 10L;
+    /** 区域扫描间隔：一趟遍历同时重建脏盘/洗碗机/盘子架与挂单夹缓存（20 tick；多台机器按 10 tick 错峰）。 */
+    private static final long SCAN_INTERVAL = 20L;
+    /** 多台打单机错峰步长：新机器按 0 / 10 tick 两档分批到期，避免同一 tick 全店一起扫。 */
+    private static final long SCAN_STAGGER_STEP = 10L;
     private static final int CLIP_Y_RANGE = 8; // 挂单夹归属的垂直搜索范围
 
     /**
@@ -214,8 +216,14 @@ public class TaskManager {
         Map<Long, List<BlockPos>> dirtyPlates = new HashMap<>();
         Map<Long, List<BlockPos>> dishwashers = new HashMap<>();
         Map<Long, List<BlockPos>> plateRacks = new HashMap<>();
-        /** 区域扫描时间戳：脏盘/洗碗机/盘子架/挂单夹共用一次遍历。 */
-        long scanTick = 0L;
+        /** 上一轮激活打单机集合：用于判断是否需要重算挂单夹归属。 */
+        Set<Long> knownActiveKeys = new HashSet<>();
+        /** 每台机器下一次允许区域扫描的 tick（错峰调度）。 */
+        Map<Long, Long> machineNextScanTick = new HashMap<>();
+        /** 错峰分配计数：新机器交替分到 0 / 10 tick 两档。 */
+        long scanStagger = 0L;
+        /** 每台机器最近一次扫到的挂单夹候选（错峰扫描下按并集重算归属）。 */
+        Map<Long, Set<BlockPos>> clipCandidatesByMachine = new HashMap<>();
         Map<Long, List<BlockPos>> emptyClips = new HashMap<>();
         Map<Long, List<BlockPos>> clipsWithOrder = new HashMap<>();
     }
@@ -789,8 +797,6 @@ public class TaskManager {
      */
     private void scanMachineArea(ServerLevel level) {
         DimCache c = cache(level);
-        if (currentTick - c.scanTick < SCAN_INTERVAL) return;
-        c.scanTick = currentTick;
         try {
             final int flatRange = PerformanceConfig.dishScanRange;
             final int plateY = 4;
@@ -802,34 +808,45 @@ public class TaskManager {
             c.dirtyPlates.keySet().retainAll(activeKeys);
             c.dishwashers.keySet().retainAll(activeKeys);
             c.plateRacks.keySet().retainAll(activeKeys);
-            c.emptyClips.keySet().retainAll(activeKeys);
-            c.clipsWithOrder.keySet().retainAll(activeKeys);
-
-            Map<Long, List<BlockPos>> emptyMap = new HashMap<>();
-            Map<Long, List<BlockPos>> filledMap = new HashMap<>();
-            for (BlockPos m : active) {
-                emptyMap.put(m.asLong(), new ArrayList<>());
-                filledMap.put(m.asLong(), new ArrayList<>());
+            c.clipCandidatesByMachine.keySet().retainAll(activeKeys);
+            c.machineNextScanTick.keySet().retainAll(activeKeys);
+            boolean topologyChanged = !c.knownActiveKeys.equals(activeKeys);
+            if (topologyChanged) {
+                c.knownActiveKeys = new HashSet<>(activeKeys);
             }
-            Set<BlockPos> clipCandidates = new HashSet<>();
 
+            boolean anyDue = false;
             for (BlockPos machinePos : active) {
                 long key = machinePos.asLong();
+                Long next = c.machineNextScanTick.get(key);
+                if (next == null) {
+                    // 首次见到：新机器按 0 / 10 tick 两档错开，之后每 20 tick 扫一次
+                    long offset = (c.scanStagger++ & 1L) * SCAN_STAGGER_STEP;
+                    next = currentTick + offset;
+                    c.machineNextScanTick.put(key, next);
+                }
+                if (currentTick < next) continue;
+                anyDue = true;
+                c.machineNextScanTick.put(key, currentTick + SCAN_INTERVAL);
+
                 List<BlockPos> dirty = new ArrayList<>();
                 List<BlockPos> washers = new ArrayList<>();
                 List<BlockPos> racks = new ArrayList<>();
+                Set<BlockPos> clips = new HashSet<>();
 
                 for (BlockPos pos : BlockPos.betweenClosed(
                         machinePos.offset(-flatRange, -vRange, -flatRange),
                         machinePos.offset(flatRange, vRange, flatRange))) {
                     // 先按偏移判定这格参与哪份缓存：垂直 5~8 层只对挂单夹有意义，
-                    // 超出两份缓存范围的格连 BlockState 都不读。
+                    // 超出两份缓存范围的格连加载判断都不做。
                     int dx = Math.abs(pos.getX() - machinePos.getX());
                     int dy = Math.abs(pos.getY() - machinePos.getY());
                     int dz = Math.abs(pos.getZ() - machinePos.getZ());
                     boolean inDish = dx <= flatRange && dz <= flatRange && dy <= plateY;
                     boolean inClip = dx <= flatRange && dz <= flatRange && dy <= CLIP_Y_RANGE;
                     if (!inDish && !inClip) continue;
+                    // 只扫描已加载区块：绝不因为区域扫描触发区块加载/生成
+                    if (!level.isLoaded(pos)) continue;
 
                     BlockState state = level.getBlockState(pos);
                     // 空气占绝大多数格：直接跳过
@@ -848,17 +865,33 @@ public class TaskManager {
                         if (be instanceof DishwasherBlockEntity) washers.add(pos.immutable());
                     }
                     if (inClip && be instanceof OrderClipBlockEntity) {
-                        clipCandidates.add(pos.immutable());
+                        clips.add(pos.immutable());
                     }
                 }
 
                 c.dirtyPlates.put(key, dirty);
                 c.dishwashers.put(key, washers);
                 c.plateRacks.put(key, racks);
+                c.clipCandidatesByMachine.put(key, clips);
             }
 
-            // 每个夹归给合格范围内水平距离最近的机器（一个夹只归一台，不跨店重复挂单）
-            for (BlockPos clipPos : clipCandidates) {
+            // 只有到点扫过机器或激活机器集合变化时才重算挂单夹归属（每 10t getter 调用不重复分配）
+            if (!anyDue && !topologyChanged) return;
+
+            // 每个夹归给合格范围内水平距离最近的机器（一个夹只归一台，不跨店重复挂单）。
+            // 候选来自各机器最近一次扫描的并集，保证错峰时跨店归属不变。
+            Set<BlockPos> allClips = new HashSet<>();
+            for (Set<BlockPos> s : c.clipCandidatesByMachine.values()) {
+                allClips.addAll(s);
+            }
+            Map<Long, List<BlockPos>> emptyMap = new HashMap<>();
+            Map<Long, List<BlockPos>> filledMap = new HashMap<>();
+            for (BlockPos m : active) {
+                emptyMap.put(m.asLong(), new ArrayList<>());
+                filledMap.put(m.asLong(), new ArrayList<>());
+            }
+            for (BlockPos clipPos : allClips) {
+                if (!level.isLoaded(clipPos)) continue;
                 if (!(level.getBlockEntity(clipPos) instanceof OrderClipBlockEntity clip)) continue;
                 BlockPos nearest = null;
                 double bestDist = Double.MAX_VALUE;
@@ -880,7 +913,6 @@ public class TaskManager {
                     filledMap.get(nearest.asLong()).add(clipPos);
                 }
             }
-
             c.emptyClips.clear();
             c.emptyClips.putAll(emptyMap);
             c.clipsWithOrder.clear();
@@ -890,14 +922,14 @@ public class TaskManager {
         }
     }
 
-    /** 获取指定打单机周围缓存的脏盘位置（中心化检索，10tick更新） */
+    /** 获取指定打单机周围缓存的脏盘位置（中心化检索，20tick错峰更新） */
     public List<BlockPos> getCachedDirtyPlates(ServerLevel level, BlockPos machinePos) {
         scanMachineArea(level);
         List<BlockPos> r = cache(level).dirtyPlates.get(machinePos.asLong());
         return r != null ? r : java.util.Collections.emptyList();
     }
 
-    /** 获取指定打单机周围缓存的洗碗机位置（中心化检索，10tick更新） */
+    /** 获取指定打单机周围缓存的洗碗机位置（中心化检索，20tick错峰更新） */
     public List<BlockPos> getCachedDishwashers(ServerLevel level, BlockPos machinePos) {
         scanMachineArea(level);
         List<BlockPos> r = cache(level).dishwashers.get(machinePos.asLong());
@@ -967,14 +999,14 @@ public class TaskManager {
         return nearest;
     }
 
-    /** 获取指定打单机周围缓存的空挂单夹位置（可夹新订单，10tick更新） */
+    /** 获取指定打单机周围缓存的空挂单夹位置（可夹新订单，20tick错峰更新） */
     public List<BlockPos> getCachedEmptyClips(ServerLevel level, BlockPos machinePos) {
         scanMachineArea(level);
         List<BlockPos> r = cache(level).emptyClips.get(machinePos.asLong());
         return r != null ? r : java.util.Collections.emptyList();
     }
 
-    /** 获取指定打单机周围缓存的、已夹订单待取走入台的挂单夹位置（10tick更新） */
+    /** 获取指定打单机周围缓存的、已夹订单待取走入台的挂单夹位置（20tick错峰更新） */
     public List<BlockPos> getCachedClipsWithOrder(ServerLevel level, BlockPos machinePos) {
         scanMachineArea(level);
         List<BlockPos> r = cache(level).clipsWithOrder.get(machinePos.asLong());

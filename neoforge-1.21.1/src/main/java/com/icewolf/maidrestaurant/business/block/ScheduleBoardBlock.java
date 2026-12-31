@@ -143,6 +143,27 @@ public class ScheduleBoardBlock extends BaseEntityBlock {
     }
     
     @Override
+    public BlockState playerWillDestroy(Level level, BlockPos pos, BlockState state, Player player) {
+        // 仅玩家挖掘在这里掉落：配方书（生存/创造都掉）+ 排班表本体（创造模式不掉）。
+        // 搬运模组、活塞/结构移动、爆炸等非玩家移除不掉落，避免复制排班表与配方书；
+        // 搬运时内容随方块实体 NBT 一起走，由 setRemoved 之外的 markMovedSilently 处理。
+        if (!level.isClientSide && level.getBlockEntity(pos) instanceof ScheduleBoardBlockEntity board) {
+            for (int i = 0; i < ScheduleBoardBlockEntity.RECIPE_SLOTS; i++) {
+                ItemStack book = board.getRecipeBook(i);
+                if (!book.isEmpty()) {
+                    popResource(level, pos, book.copy());
+                    board.setRecipeBook(i, ItemStack.EMPTY);
+                }
+            }
+            if (!player.isCreative()) {
+                popResource(level, pos, new ItemStack(ModItems.SCHEDULE_BOARD.get()));
+            }
+            board.setChanged();
+        }
+        return super.playerWillDestroy(level, pos, state, player);
+    }
+
+    @Override
     public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean moved) {
         if (!state.is(newState.getBlock())) {
             if (!level.isClientSide) {
@@ -152,16 +173,6 @@ public class ScheduleBoardBlock extends BaseEntityBlock {
                     // 也不能让 setRemoved 把自动化当成「拆除」停掉。
                     if (level.getBlockEntity(pos) instanceof ScheduleBoardBlockEntity board) {
                         board.markMovedSilently(level);
-                    }
-                } else {
-                    popResource(level, pos, new ItemStack(ModItems.SCHEDULE_BOARD.get()));
-                    BlockEntity be = level.getBlockEntity(pos);
-                    if (be instanceof ScheduleBoardBlockEntity board) {
-                        for (net.minecraft.world.item.ItemStack book : board.getRecipeBooks()) {
-                            if (!book.isEmpty()) {
-                                popResource(level, pos, book.copy());
-                            }
-                        }
                     }
                 }
             }
