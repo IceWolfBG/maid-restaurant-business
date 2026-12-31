@@ -77,6 +77,13 @@ public class DeliveryBridge {
         // 使用TaskManager的中心化检索缓存，避免重复获取所有女仆
         List<EntityMaid> allMaids = TaskManager.getInstance().getCachedMaids(level);
 
+        // 清理已不在配送任务里的残留端盘状态（任务被外部重置/清理时兜底）
+        for (EntityMaid maid : allMaids) {
+            if (MaidCarryState.isCarrying(maid) && !maid.getPersistentData().contains(TAG_COUNTER_POS)) {
+                MaidCarryState.clear(maid);
+            }
+        }
+
         // 1. 处理正在送餐的女仆
         for (EntityMaid maid : allMaids) {
             if (!isWaiterMaid(maid)) continue;
@@ -211,6 +218,7 @@ public class DeliveryBridge {
      * 校验不通过或任务认领失败时不发寻路、并回滚忙碌标记，返回 false。
      */
     private static boolean startDeliveryTo(ServerLevel level, EntityMaid maid, BlockPos counterPos, BusinessManager manager, boolean isTakeout) {
+        MaidCarryState.clear(maid);
         // 直接复用操作台归属的打单机（counterToMachine 按水平24/垂直±8建立，与打包同源），
         // 不再用三维8格独立扫描，避免操作台落在8~24格时打包正常、配送却被误拦。
         // 无归属或归属机器未激活时本轮不派，下周期(20tick≈1s)归属重建后自动重试。
@@ -293,6 +301,8 @@ public class DeliveryBridge {
                 SpaceUtil.setLookTarget(maid, counterPos);
                 ItemStack plate = pickUpPlate(level, counterPos, maid);
                 if (!plate.isEmpty()) {
+                    // 取到餐盘：通知客户端播放端盘/顶盘动画（交付/失败/取消时清除）
+                    MaidCarryState.setCarryingPlate(maid);
                     // 成功拿到餐盘，重置重试计数
                     data.remove(TAG_PLATE_PICKUP_RETRY);
                     String orderId = "";
@@ -648,7 +658,7 @@ public class DeliveryBridge {
     }
 
     private static void finishDelivery(EntityMaid maid, boolean success) {
-        
+        MaidCarryState.clear(maid);
         // TaskManager：完成或失败任务
         if (success) {
             TaskManager.getInstance().completeTask(maid.getUUID());
@@ -673,6 +683,7 @@ public class DeliveryBridge {
 
     // This also runs when the task watchdog resets the maid before finishDelivery.
     static void cancelPending(ServerLevel level, EntityMaid maid, CompoundTag data) {
+        MaidCarryState.clear(maid);
         String id = data.getString(TAG_CARGO);
         int stage = data.getInt(TAG_STAGE);
         clearDeliveryTags(data);

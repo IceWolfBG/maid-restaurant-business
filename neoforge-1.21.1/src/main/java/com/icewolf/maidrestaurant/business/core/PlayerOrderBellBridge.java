@@ -104,6 +104,10 @@ public final class PlayerOrderBellBridge {
     private static final int STAGE_TO_BELL = 0;
     private static final int STAGE_WAIT = 1;
     static final int STAGE_PLACE = 2;
+    /** 交单后原地播记单 + 收尾动画（播完才走向操作台）。 */
+    static final int STAGE_GIVE_ANIM = 3;
+    /** 等单超时后原地播收尾动画（播完再离开）。 */
+    static final int STAGE_TIMEOUT_ANIM = 4;
 
     // 落单阶段的返回值：与 WalkInGreetBridge 同口径，不能把「改走另一台」当成失败。
     private static final int PLACE_DONE = 0;
@@ -257,7 +261,8 @@ public final class PlayerOrderBellBridge {
 
         // 与接 NPC 到店顾客的单一致：交单后不直接操作 BlockEntity，
         // 而是进入落单阶段走到操作台；即使最终夹进挂单夹，寻路目标也仍是操作台。
-        data.putInt(TAG_STAGE, STAGE_PLACE);
+        // 交单后先原地播完「记单 + 收尾」动画（约 1.85s），播完再进入落单阶段走向操作台
+        data.putInt(TAG_STAGE, STAGE_GIVE_ANIM);
         data.putLong(TAG_TARGET, landing.counter.asLong());
         if (landing.clip != null) {
             data.putLong(TAG_CLIP, landing.clip.asLong());
@@ -266,9 +271,11 @@ public final class PlayerOrderBellBridge {
         }
         data.putString(TAG_ORDER_ID, orderTag.getString(ModConstants.NBT_ORDER_ID));
         data.remove(TAG_WAIT_SINCE);
+        MaidTakeOrderState.beginWrite(maid);
+        clearMovement(maid);
         // 玩家可能站在这里等了几十秒才交单：交单后重新给落单阶段计满 90 秒，
         // 否则「全程 1800tick」会在她走向操作台的路上到期，订单被当成 abandoned 掉回铃边。
-        data.putLong(TAG_START, serverLevel.getGameTime());
+        data.putLong(TAG_START, maid.tickCount);
         if (PerformanceConfig.debugPerformance) {
             Diag.flow("bell.submit", "[点单铃] 玩家交单成功 侍者={} 订单={} 寻路操作台={} 兜底挂单夹={}",
                     maid.getName().getString(), data.getString(TAG_ORDER_ID), landing.counter, landing.clip);
@@ -358,7 +365,9 @@ public final class PlayerOrderBellBridge {
         // 日志里出现「最后心跳=-409382tick前」，超时判定完全失准。
         long tick = TaskManager.getInstance().getCurrentTick();
         TaskManager.getInstance().heartbeat(maid.getUUID(), tick);
-        return level.getGameTime();
+        // 用女仆自身实体 tick 作为流程时钟：时间停止/冻结实体时 maid.tickCount 不增长，
+        // 等单 5 秒、落单等待与全程超时都会随之冻结，不会在停止期间误超时
+        return maid.tickCount;
     }
 
     private static void process(long now, EntityMaid maid, ServerLevel level, BusinessManager manager) {
@@ -367,6 +376,9 @@ public final class PlayerOrderBellBridge {
         if (!TaskManager.getInstance().hasMaidTask(maid.getUUID())) {
             abandon(level, maid);
             return;
+        }
+        if (data.contains(TAG_START) && data.getLong(TAG_START) > now) {
+            data.putLong(TAG_START, now); // 实体重载导致 tickCount 回绕时重置基准
         }
         if (data.contains(TAG_START) && now - data.getLong(TAG_START) > TOTAL_TIMEOUT_TICKS) {
             Diag.flow("bell.timeout", "[点单铃] 侍者 {} 全程超时，结束任务", maid.getName().getString());
@@ -387,6 +399,8 @@ public final class PlayerOrderBellBridge {
                 // 不摆臂：走到铃边只是「站好等单」，挥手没有对应动作，看起来像在乱比划。
                 clearMovement(maid);
                 SpaceUtil.setLookTarget(maid, bell);
+                // 到达铃边进入等单：掏出板、笔并循环等单动画（等玩家交单或 5 秒超时）
+                MaidTakeOrderState.startBellWait(maid);
             } else {
                 // 每 tick 续约 WALK_TARGET（限制/归家开关不动，严格只从附近走过来）
                 MaidUtils.moveTo(maid, stand, MOVEMENT_SPEED);
@@ -397,12 +411,35 @@ public final class PlayerOrderBellBridge {
         if (stage == STAGE_WAIT) {
             clearMovement(maid);
             long since = data.contains(TAG_WAIT_SINCE) ? data.getLong(TAG_WAIT_SINCE) : now;
+            if (since > now) {
+                since = now;
+                data.putLong(TAG_WAIT_SINCE, now);
+            }
             if (now - since > WAIT_TICKS) {
-                // 玩家没交互：正常收尾，订单仍在玩家手里
+                // 玩家没交互：先原地播 0.45s 收尾动画，播完再离开，订单仍在玩家手里
                 if (PerformanceConfig.debugPerformance) {
-                    Diag.flow("bell.waiter_idle", "[点单铃] 侍者 {} 等单 5 秒无交互，正常结束",
+                    Diag.flow("bell.waiter_idle", "[点单铃] 侍者 {} 等单 5 秒无交互，播收尾后离开",
                             maid.getName().getString());
                 }
+                data.putInt(TAG_STAGE, STAGE_TIMEOUT_ANIM);
+                MaidTakeOrderState.beginOutro(maid);
+                clearMovement(maid);
+            }
+            return;
+        }
+
+        if (stage == STAGE_GIVE_ANIM) {
+            clearMovement(maid);
+            if (!MaidTakeOrderState.isActive(maid)) {
+                // 记单 + 收尾播完 → 进入现有落单流程走向操作台
+                data.putInt(TAG_STAGE, STAGE_PLACE);
+            }
+            return;
+        }
+
+        if (stage == STAGE_TIMEOUT_ANIM) {
+            clearMovement(maid);
+            if (!MaidTakeOrderState.isActive(maid)) {
                 finish(level, maid, false);
             }
             return;
@@ -548,7 +585,7 @@ public final class PlayerOrderBellBridge {
     private static void waitOrDrop(ServerLevel level, EntityMaid maid,
                                    CompoundTag data, long now, String what) {
         maid.getNavigation().stop();
-        if (!data.contains(TAG_WAIT_SINCE)) {
+        if (!data.contains(TAG_WAIT_SINCE) || data.getLong(TAG_WAIT_SINCE) > now) {
             data.putLong(TAG_WAIT_SINCE, now);
             return;
         }
@@ -628,7 +665,7 @@ public final class PlayerOrderBellBridge {
             data.remove(TAG_CLIP);
         }
         data.putInt(TAG_STAGE, STAGE_TO_BELL);
-        data.putLong(TAG_START, level.getGameTime());
+        data.putLong(TAG_START, maid.tickCount);
         data.remove(TAG_WAIT_SINCE);
         data.remove(TAG_ORDER_ID);
 
@@ -765,8 +802,9 @@ public final class PlayerOrderBellBridge {
         long key = bell.asLong();
         for (EntityMaid maid : MaidUtils.getLoadedMaids(level)) {
             CompoundTag data = maid.getPersistentData();
-            if (data.contains(TAG_BELL) && data.getInt(TAG_STAGE) == STAGE_WAIT
-                    && data.getLong(TAG_BELL) == key) {
+            int stage = data.getInt(TAG_STAGE);
+            if (data.contains(TAG_BELL) && (stage == STAGE_WAIT || stage == STAGE_GIVE_ANIM
+                    || stage == STAGE_TIMEOUT_ANIM) && data.getLong(TAG_BELL) == key) {
                 return true;
             }
         }
@@ -786,7 +824,8 @@ public final class PlayerOrderBellBridge {
 
     static void cancelPending(ServerLevel level, EntityMaid maid, CompoundTag data) {
         ACTIVE.remove(maid.getUUID());
-        if (data.getInt(TAG_STAGE) != STAGE_PLACE) return;
+        int cancelStage = data.getInt(TAG_STAGE);
+        if (cancelStage != STAGE_PLACE && cancelStage != STAGE_GIVE_ANIM) return;
         ItemStack order = extractPlayerOrder(MaidUtils.getInventory(maid), data.getString(TAG_ORDER_ID));
         if (order.isEmpty()) return;
         BlockPos bell = BlockPos.of(data.getLong(TAG_BELL));
@@ -822,6 +861,7 @@ public final class PlayerOrderBellBridge {
     }
 
     private static void clearState(EntityMaid maid) {
+        MaidTakeOrderState.stop(maid);
         ACTIVE.remove(maid.getUUID());
         CompoundTag data = maid.getPersistentData();
         data.remove(TAG_MACHINE);

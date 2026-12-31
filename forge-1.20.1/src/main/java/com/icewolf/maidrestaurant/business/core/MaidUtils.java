@@ -89,6 +89,8 @@ public class MaidUtils {
     
     public static class MaidTaskInfo {
         public long startTime;
+        /** 上一次位移/延长检测时的女仆实体 tickCount（卡住判定只累计实体真实 tick，暂停/时停冻结）。 */
+        public long stuckTick;
         public double startX, startY, startZ;
         public BlockPos machinePos; // 所属打单机
         public String taskType; // "delivery", "cooking", "packaging", "dishwashing"
@@ -254,6 +256,8 @@ public class MaidUtils {
      */
     public static void resetMaidState(ServerLevel level, EntityMaid maid) {
         if (maid == null) return;
+        // 强制重置/任务结束时立即收起接单动画，不留幽灵道具与姿态
+        MaidTakeOrderState.stop(maid);
         // 她是否还认领着「不是营业中账本里的」请求（本体/别的模组自己发的）：
         // 是的话说明本体的厨师/侍者行为正在驱动她，这里只能收掉我们自己的东西，
         // 不能照拆除那套停导航、擦 TARGET_POS、放占块——那会把本体的任务也打断。
@@ -424,14 +428,16 @@ public class MaidUtils {
      * 标记女仆开始执行任务（记录任务信息用于卡住检测和人数统计）
      */
     public static void startTask(EntityMaid maid, BlockPos machinePos, String taskType, long currentTick) {
-        taskTracker.put(maid.getUUID(), new MaidTaskInfo(
+        MaidTaskInfo info = new MaidTaskInfo(
             currentTick,
             MaidUtils.getX((Entity)maid),
             MaidUtils.getY((Entity)maid),
             MaidUtils.getZ((Entity)maid),
             machinePos,
             taskType
-        ));
+        );
+        info.stuckTick = maid.tickCount;
+        taskTracker.put(maid.getUUID(), info);
     }
     
     /**
@@ -449,9 +455,6 @@ public class MaidUtils {
             UUID maidUUID = entry.getKey();
             MaidTaskInfo info = entry.getValue();
             
-            // 检查任务是否超时
-            if (currentTick - info.startTime < stuckTimeoutTicks) continue;
-
             // 铃流程侍者走到铃边后必须原地等玩家点单（WAIT_TICKS=100，全程上限 1800tick）。
             // 「不移动」是等单的正常状态，不是卡住：通用自愈只看位移，会把等单侍者
             // resetMaidState 清掉标记 → 玩家敲铃后订单交不出去、还被告知没有空闲侍者。
@@ -466,7 +469,18 @@ public class MaidUtils {
                 continue;
             }
 
-            
+            // 卡住计时按女仆实体自身 tick 累计：时间停止/实体冻结时 maid.tickCount 不走，不会误判卡住
+            long entityTick = maid.tickCount;
+            if (info.stuckTick == 0L && entityTick > 0L) {
+                info.stuckTick = entityTick;
+            }
+            long stuckElapsed = entityTick - info.stuckTick;
+            if (stuckElapsed < 0L) {
+                info.stuckTick = entityTick;
+                continue;
+            }
+            if (stuckElapsed < stuckTimeoutTicks) continue;
+
             // 检查女仆是否移动了
             double currentX = MaidUtils.getX((Entity)maid);
             double currentY = MaidUtils.getY((Entity)maid);
@@ -496,12 +510,13 @@ public class MaidUtils {
                     info.startY = currentY;
                     info.startZ = currentZ;
                     info.startTime = currentTick;
+                    info.stuckTick = entityTick;
                 } else {
                     // 女仆确实卡住了，重置（日志节流，10秒一条，动作每次执行）
                     // 自愈说明「本该结束的流程没结束」，保留 WARN 让玩家/我们看得见；按女仆 60 秒节流
                     Diag.warnEvery("selfheal.stuck:" + maid.getUUID(), 1200L,
                             "女仆卡住自愈: 女仆 {} 任务类型={} 超时{}tick 仅移动{}方块，正在重置",
-                            maid.getName().getString(), info.taskType, currentTick - info.startTime, moveDist);
+                            maid.getName().getString(), info.taskType, stuckElapsed, moveDist);
                     MaidUtils.resetMaidState(level, maid);
                     resetCount++;
                 }
@@ -511,6 +526,7 @@ public class MaidUtils {
                 info.startY = currentY;
                 info.startZ = currentZ;
                 info.startTime = currentTick;
+                info.stuckTick = entityTick;
             }
         }
         
@@ -531,11 +547,12 @@ public class MaidUtils {
         try {
             // 当前维度全部已加载女仆快照：不能用 getCachedMaids（没激活打单机时为空、范围外漏人）
             List<EntityMaid> allMaids = getLoadedMaids(level);
-            long now = level.getGameTime();
 
             for (EntityMaid maid : allMaids) {
                 if (maid == null || !maid.isAlive()) continue;
                 UUID maidUUID = maid.getUUID();
+                // 空闲/幽灵卡住宽限也按女仆实体 tick 累计：时间停止/冻结时不计时
+                long now = maid.tickCount;
 
                 // 检测1：被标记为不忙碌，但大脑残留行走/路径记忆
                 if (!isOccupied(maid)) {
@@ -543,8 +560,8 @@ public class MaidUtils {
                     ghostSuspectSince.remove(maidUUID);
                     if (isMaidBusy(maid) && !isMaidActuallyWorking(maid, level)) {
                         Long first = idleSuspectSince.get(maidUUID);
-                        if (first == null) {
-                            // 首次疑似，进入宽限，不立即重置
+                        if (first == null || first > now) {
+                            // 首次疑似（或实体 tickCount 回绕），进入宽限，不立即重置
                             idleSuspectSince.put(maidUUID, now);
                         } else if (now - first >= SELF_HEAL_GRACE_TICKS) {
                             Diag.warnEvery("selfheal.idle:" + maidUUID, 1200L,
@@ -566,8 +583,8 @@ public class MaidUtils {
                 idleSuspectSince.remove(maidUUID);
                 if (!isMaidActuallyWorking(maid, level)) {
                     Long first = ghostSuspectSince.get(maidUUID);
-                    if (first == null) {
-                        // 首次疑似，进入宽限（烹饪阶段切换/请求间隙是合法瞬时状态）
+                    if (first == null || first > now) {
+                        // 首次疑似（或实体 tickCount 回绕），进入宽限（烹饪阶段切换/请求间隙是合法瞬时状态）
                         ghostSuspectSince.put(maidUUID, now);
                     } else if (now - first >= SELF_HEAL_GRACE_TICKS) {
                         Diag.warnEvery("selfheal.ghost:" + maidUUID, 1200L,

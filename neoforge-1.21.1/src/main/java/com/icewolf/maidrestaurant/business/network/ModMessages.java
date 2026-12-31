@@ -111,5 +111,15 @@ public class ModMessages {
                 if (context.player() instanceof net.minecraft.server.level.ServerPlayer sp) payload.handle(sp);
             })
         );
+        registrar.playToClient(
+            MaidCarrySyncPacket.TYPE,
+            MaidCarrySyncPacket.STREAM_CODEC,
+            (payload, context) -> context.enqueueWork(payload::handleClient)
+        );
+        registrar.playToClient(
+            MaidTakeOrderSyncPacket.TYPE,
+            MaidTakeOrderSyncPacket.STREAM_CODEC,
+            (payload, context) -> context.enqueueWork(payload::handleClient)
+        );
     }
 }

@@ -63,6 +63,7 @@ public class WalkInGreetBridge {
 
     private static final int STAGE_GO_TO_NPC = 0;
     private static final int STAGE_GO_TO_COUNTER = 1;
+    private static final int STAGE_TAKING_ORDER = 2;
 
     private static final float MOVEMENT_SPEED = 0.4f;
     private static final double CLOSE_ENOUGH_DIST = 2.0;
@@ -242,7 +243,8 @@ public class WalkInGreetBridge {
         data.putInt(TAG_STAGE, STAGE_GO_TO_NPC);
         data.remove(TAG_ORDER_ID);
         data.remove(TAG_WAIT_SINCE);
-        data.putLong(TAG_START, level.getGameTime());
+        // 流程计时按女仆实体 tick：时间停止/冻结实体时 maid.tickCount 不变，超时也随之冻结
+        data.putLong(TAG_START, maid.tickCount);
 
         MaidUtils.setOccupied(maid, true);
         MaidUtils.startTask(maid, best.machine, "greet", manager.getTickCounter());
@@ -276,7 +278,10 @@ public class WalkInGreetBridge {
         CompoundTag data = maid.getPersistentData();
         TaskManager.getInstance().heartbeat(maid.getUUID(), manager.getTickCounter());
 
-        long now = level.getGameTime();
+        long now = maid.tickCount;
+        if (data.contains(TAG_START) && data.getLong(TAG_START) > now) {
+            data.putLong(TAG_START, now); // 实体重载导致 tickCount 回绕时重置基准
+        }
         // 总时长保底超时：回收当前订单并解除认领
         if (data.contains(TAG_START) && now - data.getLong(TAG_START) > TOTAL_TIMEOUT_TICKS) {
             Diag.flow("greet.timeout", "到店接待: 女仆 {} 接待总时长超限，放弃任务", maid.getName().getString());
@@ -315,19 +320,45 @@ public class WalkInGreetBridge {
                     finishGreet(level, maid, false);
                     return;
                 }
-                boolean greeted = doGreet(level, maid, npc, machine, data);
-                if (!greeted) {
-                    npc.removeTag(CLAIMED_TAG);
-                    finishGreet(level, maid, false);
-                    return;
-                }
-                npc.removeTag(CLAIMED_TAG);
-                data.putInt(TAG_STAGE, STAGE_GO_TO_COUNTER);
-                data.remove(TAG_WAIT_SINCE);
-                SpaceUtil.setWalkTarget(maid, counterPos, MOVEMENT_SPEED, 1);
+                // 到达顾客身旁：停下导航，播放接单动画（掏出 → 记单 → 收尾，约 2.35 秒），
+                // 播完后在 STAGE_TAKING_ORDER 阶段再执行 doGreet 生成订单
+                MaidUtils.stopNavigation(maid);
+                data.putInt(TAG_STAGE, STAGE_TAKING_ORDER);
+                MaidTakeOrderState.startGreet(maid);
             } else {
                 SpaceUtil.setWalkTarget(maid, standPos, MOVEMENT_SPEED, 1);
             }
+            return;
+        }
+
+        // STAGE_TAKING_ORDER：站在顾客身旁播放接单动画，播完后生成订单并转去操作台
+        if (stage == STAGE_TAKING_ORDER) {
+            LivingEntity npc = ne instanceof LivingEntity le ? le : null;
+            if (npc == null || !npc.isAlive()
+                    || !npc.getTags().contains(OrderNpcManager.TAG_WALKIN)
+                    || npc.getTags().contains(WALKIN_INTERACTED_TAG)
+                    || npc.getTags().contains(OTC_NPC_TAG)) {
+                if (npc != null) npc.removeTag(CLAIMED_TAG);
+                finishGreet(level, maid, false);
+                return;
+            }
+            SpaceUtil.setLookTarget(maid, SpaceUtil.logicPos(npc));
+            MaidUtils.stopNavigation(maid);
+            // 等接单动画按实体 tick 自然播完（时间停止/暂停冻结时同步冻结），不再按世界时间直接跳过
+            if (MaidTakeOrderState.isActive(maid)) {
+                return;
+            }
+            boolean greeted = doGreet(level, maid, npc, machine, data);
+            MaidTakeOrderState.stop(maid);
+            if (!greeted) {
+                npc.removeTag(CLAIMED_TAG);
+                finishGreet(level, maid, false);
+                return;
+            }
+            npc.removeTag(CLAIMED_TAG);
+            data.putInt(TAG_STAGE, STAGE_GO_TO_COUNTER);
+            data.remove(TAG_WAIT_SINCE);
+            SpaceUtil.setWalkTarget(maid, counterPos, MOVEMENT_SPEED, 1);
             return;
         }
 
@@ -374,8 +405,8 @@ public class WalkInGreetBridge {
 
     /** 等待重试；返回 true 表示已结束任务（超时放弃）。 */
     private static boolean waitOrGiveUp(ServerLevel level, EntityMaid maid, CompoundTag data, String what) {
-        long now = level.getGameTime();
-        if (!data.contains(TAG_WAIT_SINCE)) {
+        long now = maid.tickCount;
+        if (!data.contains(TAG_WAIT_SINCE) || data.getLong(TAG_WAIT_SINCE) > now) {
             data.putLong(TAG_WAIT_SINCE, now);
             return false;
         }
@@ -627,6 +658,7 @@ public class WalkInGreetBridge {
 
     private static void finishGreet(ServerLevel level, EntityMaid maid, boolean success) {
         CompoundTag data = maid.getPersistentData();
+        MaidTakeOrderState.stop(maid);
         if (success) releaseClaimed(level, data);
         else cancelPending(level, maid, data);
         if (success) {

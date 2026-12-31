@@ -37,7 +37,8 @@ final class OrderSlots {
                     ? WalkInGreetBridge.TAG_CLIP : WalkInGreetBridge.TAG_COUNTER);
         }
         if (task.contains(PlayerOrderBellBridge.TAG_MACHINE)
-                && task.getInt(PlayerOrderBellBridge.TAG_STAGE) == PlayerOrderBellBridge.STAGE_PLACE) {
+                && (task.getInt(PlayerOrderBellBridge.TAG_STAGE) == PlayerOrderBellBridge.STAGE_PLACE
+                    || task.getInt(PlayerOrderBellBridge.TAG_STAGE) == PlayerOrderBellBridge.STAGE_GIVE_ANIM)) {
             reserve(task, task.contains(PlayerOrderBellBridge.TAG_CLIP)
                     ? PlayerOrderBellBridge.TAG_CLIP : PlayerOrderBellBridge.TAG_TARGET);
         }

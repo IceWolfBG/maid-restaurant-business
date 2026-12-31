@@ -72,6 +72,7 @@ public class BusinessManager {
         forEachLevel(server, "每tick", level -> {
             TaskManager.getInstance().tick(t, level);
             PlayerOrderBellBridge.tickActive(level);
+            MaidTakeOrderState.tick(level);
         });
 
         // 每 5 秒：女仆卡住自愈（检测到就清，返回值只用于统计，不再留空 if）

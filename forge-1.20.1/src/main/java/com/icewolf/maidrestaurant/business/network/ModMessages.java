@@ -69,5 +69,13 @@ public class ModMessages {
             MenuPriceSetPacket::encode,
             MenuPriceSetPacket::decode,
             MenuPriceSetPacket::handle);
+        INSTANCE.registerMessage(id++, MaidCarrySyncPacket.class,
+            MaidCarrySyncPacket::encode,
+            MaidCarrySyncPacket::decode,
+            MaidCarrySyncPacket::handle);
+        INSTANCE.registerMessage(id++, MaidTakeOrderSyncPacket.class,
+            MaidTakeOrderSyncPacket::encode,
+            MaidTakeOrderSyncPacket::decode,
+            MaidTakeOrderSyncPacket::handle);
     }
 }
