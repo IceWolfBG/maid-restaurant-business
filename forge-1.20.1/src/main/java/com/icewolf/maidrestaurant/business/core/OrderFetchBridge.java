@@ -293,6 +293,8 @@ public class OrderFetchBridge {
                 return;
             }
             TaskManager.getInstance().assignTask(cook.getUUID(), TaskManager.TYPE_FETCH_ORDER, level);
+            // 立刻标 IN_PROGRESS：否则取单走路 + 等台可能超过 ASSIGNED 超时（600t）被 TaskManager 抢先作废
+            TaskManager.getInstance().startInteraction(cook.getUUID());
             MaidUtils.moveToSide(cook, sourcePos, MOVEMENT_SPEED);
 
             return; // 每机器每轮一单
@@ -476,7 +478,7 @@ public class OrderFetchBridge {
         OrderSlots slots = OrderSlots.snapshot(level, data);
         if (!slots.available(counter) || !OrderBridge.isCounterFree(level, counter, manager)) {
             BlockPos alt = OrderBridge.findNearestFreeCounter(
-                    level, machine, OrderBridge.scanCountersAround(level, machine), slots);
+                    level, machine, OrderBridge.scanCountersAround(level, machine), slots, maid);
             if (alt != null) {
                 counter = alt.immutable();
                 data.putLong(F_COUNTER, counter.asLong());
@@ -485,8 +487,9 @@ public class OrderFetchBridge {
                 return;
             }
             if (!fromClip) {
-                BlockPos clip = slots.nearestClip(level, machine, machine);
-                if (clip != null && MaidUtils.isWithinMaidRange(maid, clip)) {
+                // 只挑落在女仆工作半径内的空夹：范围外的目标车万女仆不会走，等于原地站到超时
+                BlockPos clip = slots.nearestClip(level, machine, machine, maid);
+                if (clip != null) {
                     data.putBoolean(F_TO_CLIP, true);
                     data.putLong(F_CLIP, clip.asLong());
                     data.putInt(F_STAGE, STAGE_TO_CLIP);
@@ -769,7 +772,7 @@ public class OrderFetchBridge {
         BlockPos clipPos = BlockPos.of(data.getLong(F_CLIP));
         OrderSlots slots = OrderSlots.snapshot(level, data);
         if (!slots.available(clipPos) || !(level.getBlockEntity(clipPos) instanceof OrderClipBlockEntity clipBe) || !clipBe.isEmpty()) {
-            BlockPos alt = slots.nearestClip(level, machine, machine);
+            BlockPos alt = slots.nearestClip(level, machine, machine, maid);
             if (alt != null) {
                 data.putLong(F_CLIP, alt.asLong());
                 data.remove(F_WAIT_SINCE);

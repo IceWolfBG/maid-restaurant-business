@@ -1023,20 +1023,30 @@ public class TaskManager {
         return true;
     }
 
+    /** 女仆重找脏盘/盘子架时的垂直检索半高：留两层余量，避免女仆在夹层/二楼时找不到同店盘子。 */
+    private static final int DISH_SEARCH_Y = 8;
+
     /**
-     * 在所有激活打单机的脏盘缓存里，求离女仆最近、且落在女仆原始扫描半径（水平12、垂直4）内的脏盘。
+     * 在所有激活打单机的脏盘缓存里，求离女仆最近、且落在派单半径内的脏盘。
+     * 检索窗口必须覆盖派单半径：垂直 {@code DISH_SEARCH_Y=8}，水平取 {@code dishScanRange}（默认24）。
+     * 旧版写死水平 12，和 {@code scanAndStartCollectTasks} 的 24 格派单半径不一致：女仆在 12~24 格
+     * 外接到收盘任务后自己重找目标必然返回 null，任务当场结束——表现就是「冒了收盘气泡却原地不动」。
      * 供 DishwashingBridge 替代每个女仆各自立方扫描；缓存未就绪时返回null由调用方回退。
      */
     public BlockPos getNearestCachedDirtyPlate(ServerLevel level, com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid maid) {
         scanMachineArea(level); // 内部按20tick错峰门控，到点才扫
         BlockPos center = SpaceUtil.logicPos(maid);
+        int h = PerformanceConfig.dishScanRange;
+        int v = DISH_SEARCH_Y;
         BlockPos nearest = null;
         double minDist = Double.MAX_VALUE;
         for (List<BlockPos> list : cache(level).dirtyPlates.values()) {
             for (BlockPos pos : list) {
-                if (pos.getX() < center.getX() - 12 || pos.getX() > center.getX() + 12) continue;
-                if (pos.getY() < center.getY() - 4 || pos.getY() > center.getY() + 4) continue;
-                if (pos.getZ() < center.getZ() - 12 || pos.getZ() > center.getZ() + 12) continue;
+                // 范围外目标车万女仆不会执行：不做这一步会派到走不到的盘子，原地站到超时
+                if (!MaidUtils.isWithinMaidRange(maid, pos)) continue;
+                if (pos.getX() < center.getX() - h || pos.getX() > center.getX() + h) continue;
+                if (pos.getY() < center.getY() - v || pos.getY() > center.getY() + v) continue;
+                if (pos.getZ() < center.getZ() - h || pos.getZ() > center.getZ() + h) continue;
                 double d = SpaceUtil.distSqr(maid, pos);
                 if (d < minDist) { minDist = d; nearest = pos.immutable(); }
             }
@@ -1044,17 +1054,20 @@ public class TaskManager {
         return nearest;
     }
 
-    /** 同 getNearestCachedDirtyPlate，但求最近的可放盘子架。 */
+    /** 同 getNearestCachedDirtyPlate，但求最近的可放盘子架（同一检索窗口）。 */
     public BlockPos getNearestCachedPlateRack(ServerLevel level, com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid maid) {
         scanMachineArea(level);
         BlockPos center = SpaceUtil.logicPos(maid);
+        int h = PerformanceConfig.dishScanRange;
+        int v = DISH_SEARCH_Y;
         BlockPos nearest = null;
         double minDist = Double.MAX_VALUE;
         for (List<BlockPos> list : cache(level).plateRacks.values()) {
             for (BlockPos pos : list) {
-                if (pos.getX() < center.getX() - 12 || pos.getX() > center.getX() + 12) continue;
-                if (pos.getY() < center.getY() - 4 || pos.getY() > center.getY() + 4) continue;
-                if (pos.getZ() < center.getZ() - 12 || pos.getZ() > center.getZ() + 12) continue;
+                if (!MaidUtils.isWithinMaidRange(maid, pos)) continue;
+                if (pos.getX() < center.getX() - h || pos.getX() > center.getX() + h) continue;
+                if (pos.getY() < center.getY() - v || pos.getY() > center.getY() + v) continue;
+                if (pos.getZ() < center.getZ() - h || pos.getZ() > center.getZ() + h) continue;
                 double d = SpaceUtil.distSqr(maid, pos);
                 if (d < minDist) { minDist = d; nearest = pos.immutable(); }
             }

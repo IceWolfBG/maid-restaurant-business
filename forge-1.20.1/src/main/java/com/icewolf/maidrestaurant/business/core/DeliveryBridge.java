@@ -44,6 +44,7 @@ public class DeliveryBridge {
     private static final String TAG_STATION_POS = "BusinessDeliverStationPos";
     private static final String TAG_CARGO = "BusinessDeliverOrderId";
     private static final String TAG_PLAYER_POS = "BusinessDeliverPlayerPos";
+    private static final String TAG_STAND = "BusinessDeliverStand";
     private static final int STAGE_GO_TO_COUNTER = 0;
     private static final int STAGE_GO_TO_CUSTOMER = 1;
     private static final int STAGE_GO_TO_STATION = 2;
@@ -111,7 +112,8 @@ public class DeliveryBridge {
                                   data.contains("BusinessPackCounter") ||
                                   data.contains("BusinessWashCounter") ||
                                   data.contains("BusinessCookCounter");
-                if (!hasTask && !MaidUtils.hasTaskTracker(maid.getUUID())) {
+                if (!hasTask && !MaidUtils.hasTaskTracker(maid.getUUID())
+                        && !MaidUtils.hasActualWorkSignal(maid, level, false)) {
                     Diag.flow("deliver.ghost:" + maid.getUUID(),
                             "送餐: 女仆 {} 被标记为忙碌但没有实际任务，立即清理忙碌标记", maid.getName().getString());
                     MaidUtils.setOccupied(maid, false);
@@ -277,6 +279,8 @@ public class DeliveryBridge {
             MaidUtils.setOccupied(maid, false);
             return false;
         }
+        // 立刻标 IN_PROGRESS：长距离走位 / 玩家送餐点可能超过 ASSIGNED 超时（600t），避免被 TaskManager 抢先作废
+        TaskManager.getInstance().startInteraction(maid.getUUID());
 
         MaidUtils.setWalkTarget(maid, counterPos, (float) MOVEMENT_SPEED, WORK_WALK_STOP);
         return true;
@@ -336,7 +340,16 @@ public class DeliveryBridge {
                     // 旧存档里可能还是 OTC 的 customer.id，findCustomerById 两种都认。
                     data.putString(TAG_CUSTOMER_ID, customer.getUUID().toString());
                     data.putInt(TAG_STAGE, STAGE_GO_TO_CUSTOMER);
-                    BlockPos targetPos = findSafeDeliveryPos(level, customer);
+                    // 送餐站位：可站 + 女仆寻路可达（候选点由近到远回退），挑不到就放弃本单，
+                    // 不硬塞一个走不到的目标让女仆原地站到卡住自愈
+                    BlockPos targetPos = findSafeDeliveryPos(level, maid, customer);
+                    if (targetPos == null) {
+                        Diag.flow("deliver.unreachable_customer", "送餐: 顾客 {} 周围没有可站且可达的送餐站位，放弃本单",
+                                customer.getUUID());
+                        finishDelivery(maid, false);
+                        return;
+                    }
+                    data.putLong(TAG_STAND, targetPos.asLong());
                     // 走位落点是顾客旁边的空气格，但视线要盯着顾客（不然会盯旁格）
                     MaidUtils.setWalkAndLookTarget(maid, targetPos, customer.blockPosition(), (float) MOVEMENT_SPEED, 1);
                 } else {
@@ -399,7 +412,24 @@ public class DeliveryBridge {
                 finishDelivery(maid, false);
                 return;
             }
-            BlockPos targetPos = findSafeDeliveryPos(level, customer);
+            // 送餐站位在转阶段时已按「可站 + 可达」选好并存下，这里不每轮重算寻路；
+            // 只有缺字段（旧档）或站位被方块占了才重挑，仍挑不到就结束任务（失败退避 200t 防复现）
+            BlockPos targetPos = data.contains(TAG_STAND) ? BlockPos.of(data.getLong(TAG_STAND)) : null;
+            BlockPos customerPos = customer.blockPosition();
+            boolean stale = targetPos == null || !MaidUtils.isStandable(level, targetPos)
+                    || Math.abs(targetPos.getX() - customerPos.getX()) > 2
+                    || Math.abs(targetPos.getY() - customerPos.getY()) > 2
+                    || Math.abs(targetPos.getZ() - customerPos.getZ()) > 2;
+            if (stale) {
+                targetPos = findSafeDeliveryPos(level, maid, customer);
+                if (targetPos == null) {
+                    Diag.flow("deliver.unreachable_customer", "送餐: 顾客 {} 周围没有可站且可达的送餐站位，放弃本单",
+                            customer.getUUID());
+                    finishDelivery(maid, false);
+                    return;
+                }
+                data.putLong(TAG_STAND, targetPos.asLong());
+            }
             double dist = maid.distanceToSqr(targetPos.getX() + 0.5, targetPos.getY(), targetPos.getZ() + 0.5);
             if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST * 2.25) {
                 MaidUtils.setLookTarget(maid, customer.blockPosition());
@@ -685,6 +715,7 @@ public class DeliveryBridge {
         data.remove(TAG_IS_TAKEOUT);
         data.remove(TAG_STATION_POS);
         data.remove(TAG_PLAYER_POS);
+        data.remove(TAG_STAND);
     }
 
     // This also runs when the task watchdog resets the maid before finishDelivery.
@@ -947,24 +978,37 @@ public class DeliveryBridge {
      * 楼梯/沙发/高脚凳登记成 OTC 座位），方块 ID 既不含 {@code chair} 也不是 {@code ordertocook:chair}，
      * 但顾客一样会骑上 SeatEntity。所以优先看坐骑，方块 ID 只作兜底。
      */
-    private static BlockPos findSafeDeliveryPos(ServerLevel level, LivingEntity customer) {
+    /**
+     * 送餐站位：顾客落座时优先取旁边一圈（不做椅子方块），没落座先试顾客所在格；
+     * 候选由近到远回退（1 格圈 → 2 格圈），每个候选必须「可站 + 女仆寻路可达」。
+     * 找不到时返回 null，由调用方放弃本单（失败退避避免反复接同一单）。
+     */
+    private static BlockPos findSafeDeliveryPos(ServerLevel level, EntityMaid maid, LivingEntity customer) {
         if (customer == null) {
             return null;
         }
         BlockPos customerPos = customer.blockPosition();
         boolean seated = CustomerCompat.isChairCustomer(customer) || isChairBlock(level, customerPos);
-        if (seated) {
-            for (int dx = -1; dx <= 1; ++dx) {
-                for (int dz = -1; dz <= 1; ++dz) {
-                    if (dx == 0 && dz == 0) continue;
+        java.util.List<BlockPos> candidates = new java.util.ArrayList<>();
+        if (!seated) {
+            candidates.add(customerPos);
+        }
+        for (int r = 1; r <= 2; r++) {
+            for (int dx = -r; dx <= r; dx++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dz)) != r) continue;
                     BlockPos checkPos = customerPos.offset(dx, 0, dz);
                     if (isChairBlock(level, checkPos)) continue;
-                    if (!level.getBlockState(checkPos).isAir()) continue;
-                    return checkPos;
+                    candidates.add(checkPos);
                 }
             }
         }
-        return customerPos;
+        for (BlockPos p : candidates) {
+            if (!MaidUtils.isWithinMaidRange(maid, p)) continue;
+            if (!MaidUtils.isStandable(level, p)) continue;
+            if (MaidUtils.canPathTo(level, maid, p)) return p.immutable();
+        }
+        return null;
     }
 
     private static boolean isChairBlock(ServerLevel level, BlockPos pos) {

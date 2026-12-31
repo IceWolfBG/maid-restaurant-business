@@ -12,7 +12,10 @@ import com.icewolf.maidrestaurant.business.util.Diag;
 import com.icewolf.maidrestaurant.business.util.ItemStackUtils;
 import com.icewolf.maidrestaurant.business.util.MaidChatBubbleHelper;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
@@ -60,6 +63,12 @@ public class WalkInGreetBridge {
     private static final String TAG_ORDER_ID = "BusinessGreetOrderId";
     private static final String TAG_WAIT_SINCE = "BusinessGreetWaitSince";
     private static final String TAG_START = "BusinessGreetStart";
+    private static final String TAG_STAND = "BusinessGreetStand";
+
+    // 顾客「没有可站且可达的互动站位」的冷却（按顾客 UUID，gameTime 计）：
+    // 没站位/走不到的顾客先晾 10 秒，别每轮调度都重算寻路、也别自愈后立刻又接到同一位
+    private static final long NPC_UNREACHABLE_COOLDOWN = 200L;
+    private static final Map<UUID, Long> UNREACHABLE_NPC_UNTIL = new HashMap<>();
 
     private static final int STAGE_GO_TO_NPC = 0;
     private static final int STAGE_GO_TO_COUNTER = 1;
@@ -148,9 +157,11 @@ public class WalkInGreetBridge {
 
     private static void assignGreetTask(ServerLevel level, EntityMaid maid, BusinessManager manager,
                                         OrderSlots slots) {
-        // 幽灵忙碌检测：被标记忙碌但没有任何实际任务时立即清理，否则跳过本轮
+        // 幽灵忙碌检测：被标记忙碌但没有任何实际任务时立即清理，否则跳过本轮。
+        // 还要排除「真在干活但没登记 taskTracker」的洗碗/收盘/补货女仆（有导航/持久标记/本体任务信号），
+        // 否则会把她的占用位清掉、把接待任务叠到同一位女仆身上，两边抢 WALK_TARGET 原地不动
         if (MaidUtils.isOccupied(maid)) {
-            if (!MaidUtils.hasTaskTracker(maid.getUUID())) {
+            if (!MaidUtils.hasTaskTracker(maid.getUUID()) && !MaidUtils.hasActualWorkSignal(maid, level, false)) {
                 Diag.flow("greet.ghost:" + maid.getUUID(),
                         "到店接待: 女仆 {} 被标记忙碌但无实际任务，清理忙碌标记", maid.getName().getString());
                 MaidUtils.setOccupied(maid, false);
@@ -166,6 +177,7 @@ public class WalkInGreetBridge {
 
         GreetCandidate best = null;
         double bestDist = Double.MAX_VALUE;
+        long nowGameTime = level.getGameTime();
 
         // 打单机在船上时是 plot 坐标，女仆位置必须换算成同一空间的逻辑坐标再比范围
         BlockPos maidPos = SpaceUtil.logicPos(maid);
@@ -191,10 +203,11 @@ public class WalkInGreetBridge {
             if (countersAll.isEmpty()) {
                 continue; // 连操作台都没有，订单无处可落
             }
-            BlockPos free = OrderBridge.findNearestFreeCounter(level, machine, countersAll, slots);
-            BlockPos counter = free != null ? free : nearestCounter(countersAll, machine);
+            // 空台 / 空夹 / 兜底操作台都必须落在该女仆工作半径内：范围外目标车万女仆不会走
+            BlockPos free = OrderBridge.findNearestFreeCounter(level, machine, countersAll, slots, maid);
+            BlockPos counter = free != null ? free : nearestCounterInRange(countersAll, machine, maid);
             if (counter == null) continue;
-            BlockPos clip = free == null ? slots.nearestClip(level, machine, counter) : null;
+            BlockPos clip = free == null ? slots.nearestClip(level, machine, counter, maid) : null;
             if (free == null && clip == null) continue;
             // 该机器待接待的 walk-in 顾客
             List<LivingEntity> npcs = findWalkInNpcs(level, machine);
@@ -208,6 +221,10 @@ public class WalkInGreetBridge {
             for (LivingEntity npc : npcs) {
                 // 半径同源：顾客、落单操作台、兜底挂单夹都必须在该女仆工作半径内，避免中途卡住
                 if (!MaidUtils.isWithinMaidRange(maid, npc.blockPosition(), counter, clip)) {
+                    continue;
+                }
+                // 最近判定为「无站位/走不到」的顾客先冷却，跳过不重算
+                if (isNpcCoolingDown(npc, nowGameTime)) {
                     continue;
                 }
                 double d = maid.distanceToSqr(npc);
@@ -228,6 +245,17 @@ public class WalkInGreetBridge {
             return;
         }
 
+        // 可达性检测：互动站位必须可站、且女仆自己的寻路器能走到（候选点回退见 greetStandPos）。
+        // 走不到时不给这位顾客派单并冷却 10 秒，避免「设个走不到的目标 → 原地站 5 秒 → 自愈 → 再派同一单」死循环
+        BlockPos greetPos = greetStandPos(level, maid, SpaceUtil.logicPos(best.npc));
+        if (greetPos == null) {
+            coolDownNpc(best.npc, level.getGameTime());
+            Diag.flow("greet.unreachable:" + best.npc.getUUID(),
+                    "到店接待: 顾客 {} 周围没有可站且可达的互动站位，冷却{}tick后再试",
+                    best.npc.getUUID(), NPC_UNREACHABLE_COOLDOWN);
+            return;
+        }
+
         // 认领占位，防止其他侍者 / 下一轮重复接待
         best.npc.addTag(CLAIMED_TAG);
 
@@ -240,6 +268,7 @@ public class WalkInGreetBridge {
             data.remove(TAG_CLIP);
         }
         data.putLong(TAG_COUNTER, best.counter.asLong());
+        data.putLong(TAG_STAND, greetPos.asLong());
         data.putInt(TAG_STAGE, STAGE_GO_TO_NPC);
         data.remove(TAG_ORDER_ID);
         data.remove(TAG_WAIT_SINCE);
@@ -260,13 +289,15 @@ public class WalkInGreetBridge {
             data.remove(TAG_COUNTER);
             data.remove(TAG_STAGE);
             data.remove(TAG_START);
+            data.remove(TAG_STAND);
             MaidUtils.setOccupied(maid, false);
             return;
         }
         TaskManager.getInstance().assignTask(maid.getUUID(), TaskManager.TYPE_GREET, level);
+        // 立刻标 IN_PROGRESS：接待走路 + 动画 + 等空台/空夹可能超过 ASSIGNED 超时（600t）
+        TaskManager.getInstance().startInteraction(maid.getUUID());
         slots.include(data);
 
-        BlockPos greetPos = greetStandPos(level, SpaceUtil.logicPos(best.npc));
         SpaceUtil.setWalkTarget(maid, greetPos, MOVEMENT_SPEED, 1);
 
         // 新接待开始：清除同类去重后打个招呼（受全局 10 秒冷却约束）
@@ -308,7 +339,24 @@ public class WalkInGreetBridge {
                 finishGreet(level, maid, false);
                 return;
             }
-            BlockPos standPos = greetStandPos(level, SpaceUtil.logicPos(npc));
+            BlockPos npcPos = SpaceUtil.logicPos(npc);
+            BlockPos standPos = data.contains(TAG_STAND) ? BlockPos.of(data.getLong(TAG_STAND)) : null;
+            boolean stale = standPos == null
+                    || Math.abs(standPos.getX() - npcPos.getX()) > 2
+                    || Math.abs(standPos.getY() - npcPos.getY()) > 2
+                    || Math.abs(standPos.getZ() - npcPos.getZ()) > 2;
+            if (stale) {
+                // 旧存档缺字段 / 顾客走开了：按「可站 + 可达」重挑一次（不每轮重算寻路）；
+                // 挑不到就结束，不再硬塞一个走不到的目标
+                standPos = greetStandPos(level, maid, npcPos);
+                if (standPos == null) {
+                    Diag.flow("greet.unreachable_runtime", "到店接待: 女仆 {} 的顾客已没有可站且可达的互动站位，结束接待任务",
+                            maid.getName().getString());
+                    finishGreet(level, maid, false);
+                    return;
+                }
+                data.putLong(TAG_STAND, standPos.asLong());
+            }
             double dist = SpaceUtil.distSqr(maid, standPos);
             if (dist <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST * 2.25) {
                 SpaceUtil.setLookTarget(maid, SpaceUtil.logicPos(npc));
@@ -365,7 +413,8 @@ public class WalkInGreetBridge {
         // STAGE_GO_TO_COUNTER：此阶段不再依赖顾客实体（订单已在女仆背包）
         // 操作台消失则重新寻找，找不到进入等待
         if (!(level.getBlockEntity(counterPos) instanceof TakeoutBoxBlockEntity)) {
-            BlockPos alt = nearestCounter(OrderBridge.scanCountersAround(level, machine), machine);
+            // 换台也必须落在女仆工作半径内（范围外目标车万女仆不会走）
+            BlockPos alt = nearestCounterInRange(OrderBridge.scanCountersAround(level, machine), machine, maid);
             if (alt != null) {
                 counterPos = alt.immutable();
                 data.putLong(TAG_COUNTER, counterPos.asLong());
@@ -401,6 +450,27 @@ public class WalkInGreetBridge {
             // 暂时既没有空操作台、也没有空挂单夹，原地等待重试；超时则放弃
             waitOrGiveUp(level, maid, data, "空操作台或空挂单夹");
         }
+    }
+
+    /**
+     * 女仆此刻是否处于「合法原地等待」：接单动画播放中，或已到操作台旁等空操作台/空挂单夹。
+     * 这些阶段不移动是设计行为，且各有按实体 tick 的独立上限（动画、{@link #WAIT_TIMEOUT_TICKS}、
+     * {@link #TOTAL_TIMEOUT_TICKS}），通用卡住自愈要放行，否则会在 300t 抢先 reset 掉正常接单。
+     */
+    public static boolean isInStationaryWait(EntityMaid maid) {
+        if (maid == null) {
+            return false;
+        }
+        CompoundTag data = maid.getPersistentData();
+        if (!data.contains(TAG_NPC)) {
+            return false;
+        }
+        int stage = data.getInt(TAG_STAGE);
+        if (stage == STAGE_TAKING_ORDER) {
+            return true;
+        }
+        // 只有 waitOrGiveUp 会写 TAG_WAIT_SINCE：到操作台旁等空台/空夹（≤WAIT_TIMEOUT_TICKS）
+        return stage == STAGE_GO_TO_COUNTER && data.contains(TAG_WAIT_SINCE);
     }
 
     /** 等待重试；返回 true 表示已结束任务（超时放弃）。 */
@@ -570,9 +640,9 @@ public class WalkInGreetBridge {
             return PLACE_ON_COUNTER;
         }
 
-        // 3) 当前台被占，找该机器另一台空台
+        // 3) 当前台被占，找该机器另一台空台（只取落在女仆工作半径内的，避免换到走不到的空台原地站死）
         BlockPos free = OrderBridge.findNearestFreeCounter(
-                level, machine, OrderBridge.scanCountersAround(level, machine), slots);
+                level, machine, OrderBridge.scanCountersAround(level, machine), slots, maid);
         if (free != null) {
             double d = SpaceUtil.distSqr(maid, free);
             if (d <= CLOSE_ENOUGH_DIST * CLOSE_ENOUGH_DIST) {
@@ -643,6 +713,8 @@ public class WalkInGreetBridge {
     }
 
     static void cancelPending(ServerLevel level, EntityMaid maid, CompoundTag data) {
+        // 流程是被自愈/强制清理掉的（不是正常落单）：把顾客也冷却 10 秒，避免立刻又派给同一个走不到的人
+        coolDownClaimedNpc(level, data);
         releaseClaimed(level, data);
         String id = data.getString(TAG_ORDER_ID);
         if (id.isEmpty()) return;
@@ -674,7 +746,40 @@ public class WalkInGreetBridge {
         data.remove(TAG_ORDER_ID);
         data.remove(TAG_WAIT_SINCE);
         data.remove(TAG_START);
+        data.remove(TAG_STAND);
         MaidUtils.resetMaidState(maid);
+    }
+
+    private static boolean isNpcCoolingDown(LivingEntity npc, long gameTime) {
+        Long until = UNREACHABLE_NPC_UNTIL.get(npc.getUUID());
+        if (until == null) {
+            return false;
+        }
+        if (gameTime >= until) {
+            UNREACHABLE_NPC_UNTIL.remove(npc.getUUID());
+            return false;
+        }
+        return true;
+    }
+
+    private static void coolDownNpc(LivingEntity npc, long gameTime) {
+        if (npc == null) {
+            return;
+        }
+        if (UNREACHABLE_NPC_UNTIL.size() > 256) {
+            UNREACHABLE_NPC_UNTIL.entrySet().removeIf(e -> gameTime >= e.getValue());
+        }
+        UNREACHABLE_NPC_UNTIL.put(npc.getUUID(), gameTime + NPC_UNREACHABLE_COOLDOWN);
+    }
+
+    private static void coolDownClaimedNpc(ServerLevel level, CompoundTag data) {
+        if (level == null || data == null || !data.hasUUID(TAG_NPC)) {
+            return;
+        }
+        Entity npc = level.getEntity(data.getUUID(TAG_NPC));
+        if (npc instanceof LivingEntity living) {
+            coolDownNpc(living, level.getGameTime());
+        }
     }
 
     /** 摘掉顾客身上的「已被侍者认领」标记；顾客已不存在时什么也不做（幂等）。 */
@@ -759,15 +864,43 @@ public class WalkInGreetBridge {
         return best == null ? null : best.immutable();
     }
 
-
-    /** 侍者站立点：顾客坐在椅子上时优先取相邻空气格，否则用顾客所在格。 */
-    private static BlockPos greetStandPos(ServerLevel level, BlockPos npcPos) {
-        int[][] around = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        for (int[] d : around) {
-            BlockPos p = npcPos.offset(d[0], 0, d[1]);
-            if (level.getBlockState(p).isAir() && level.getBlockState(p.above()).isAir()) {
-                return p;
+    /** 从操作台位置列表里取离 center 最近、且落在女仆工作半径内的操作台。 */
+    private static BlockPos nearestCounterInRange(List<BlockPos> list, BlockPos center, EntityMaid maid) {
+        if (list == null || list.isEmpty()) {
+            return null;
+        }
+        BlockPos best = null;
+        double bestDist = Double.MAX_VALUE;
+        for (BlockPos p : list) {
+            if (!MaidUtils.isWithinMaidRange(maid, p)) {
+                continue;
+            }
+            double d = center.distSqr(p);
+            if (d < bestDist) {
+                bestDist = d;
+                best = p;
             }
         }
-        return npcPos;
-    }}
+        return best == null ? null : best.immutable();
+    }
+
+
+    /**
+     * 侍者互动站位（逻辑坐标）：优先顾客（坐椅子时）四向相邻格，其次四角，最后顾客所在格。
+     * 每个候选必须「可站（脚下有支撑、脚与头两格无碰撞）+ 女仆寻路可达」；
+     * 全部走不到时返回 null，由调用方冷却/放弃，而不是硬塞一个走不到的目标。
+     */
+    private static BlockPos greetStandPos(ServerLevel level, EntityMaid maid, BlockPos npcPos) {
+        int[][] around = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}, {0, 0}};
+        for (int[] d : around) {
+            BlockPos p = npcPos.offset(d[0], 0, d[1]);
+            if (!MaidUtils.isWithinMaidRange(maid, p) || !MaidUtils.isStandable(level, p)) {
+                continue;
+            }
+            if (MaidUtils.canPathTo(level, maid, p)) {
+                return p.immutable();
+            }
+        }
+        return null;
+    }
+}

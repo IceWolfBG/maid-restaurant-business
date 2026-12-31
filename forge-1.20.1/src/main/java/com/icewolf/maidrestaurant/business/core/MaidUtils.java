@@ -190,6 +190,125 @@ public class MaidUtils {
         return dx * dx + (dy = MaidUtils.getY((Entity)maid) - (double)target.getY()) * dy + (dz = MaidUtils.getZ((Entity)maid) - ((double)target.getZ() + 0.5)) * dz < range * range;
     }
 
+    /**
+     * 该格能否让女仆站住：脚下有坚实支撑面、脚与头顶两格无碰撞且不是液体。
+     * 供接待/配送挑选互动站位时过滤「是空气但悬空 / 在桌子底下 / 被方块堵住」的格子。
+     */
+    public static boolean isStandable(ServerLevel level, BlockPos pos) {
+        if (level == null || pos == null) return false;
+        try {
+            BlockPos wp = worldCheckPos(level, pos);
+            net.minecraft.world.level.block.state.BlockState feet = level.getBlockState(wp);
+            if (!feet.getFluidState().isEmpty() || !feet.getCollisionShape(level, wp).isEmpty()) return false;
+            BlockPos headPos = wp.above();
+            net.minecraft.world.level.block.state.BlockState head = level.getBlockState(headPos);
+            if (!head.getFluidState().isEmpty() || !head.getCollisionShape(level, headPos).isEmpty()) return false;
+            BlockPos belowPos = wp.below();
+            // 支撑判定用碰撞箱非空而不是 isFaceSturdy：土径/耕地的顶面不是完整方块面但女仆照常能站；
+            // 地毯/雪片在脚下格里没有碰撞，下面的真实地板仍会命中
+            return !level.getBlockState(belowPos).getCollisionShape(level, belowPos).isEmpty();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 女仆能不能走到该格：用她自己的寻路器试算一次路径，不改动当前导航/路径记忆。
+     * 用来在派单前筛掉走不到的互动站位，避免女仆原地干站到卡住自愈。
+     * 寻路器本身异常时返回 true（不拦截，避免版本/模组差异把派单整个卡死）。
+     */
+    public static boolean canPathTo(ServerLevel level, EntityMaid maid, BlockPos target) {
+        if (level == null || maid == null || target == null) return false;
+        try {
+            BlockPos wp = worldCheckPos(level, target);
+            net.minecraft.world.entity.ai.navigation.PathNavigation nav = maid.getNavigation();
+            if (nav == null) return true;
+            net.minecraft.world.level.pathfinder.Path path = nav.createPath(wp, 1);
+            return path != null && path.canReach();
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    /** 逻辑坐标 → 检查方块/寻路用的世界坐标（forge 无物理结构，恒等；neo 覆写换算）。 */
+    private static BlockPos worldCheckPos(ServerLevel level, BlockPos pos) {
+        return pos;
+    }
+
+    /**
+     * 自愈日志的现场明细（位置 / 步行目标 / 流程阶段 / hasPath）。
+     * 只在 debugPerformance 打开时由调用点调用：关闭时不拼字符串、不读额外状态，日志格式保持原样。
+     */
+    public static String stuckDebugDetail(ServerLevel level, EntityMaid maid, MaidTaskInfo info) {
+        StringBuilder sb = new StringBuilder("[");
+        try {
+            BlockPos pos = maid.blockPosition();
+            sb.append("pos=").append(pos.getX()).append(',').append(pos.getY()).append(',').append(pos.getZ());
+            sb.append(" walkTarget=");
+            try {
+                java.util.Optional<WalkTarget> target = maid.getBrain().getMemory(MemoryModuleType.WALK_TARGET);
+                if (target != null && target.isPresent()) {
+                    BlockPos tp = target.get().getTarget().currentBlockPosition();
+                    sb.append(tp.getX()).append(',').append(tp.getY()).append(',').append(tp.getZ());
+                } else {
+                    sb.append("none");
+                }
+            } catch (Throwable t) {
+                sb.append("err");
+            }
+            if (info != null) {
+                String type = info.taskType == null ? "" : info.taskType;
+                CompoundTag data = maid.getPersistentData();
+                switch (type) {
+                    case "greet":
+                        sb.append(" stage=greet:").append(data.getInt("BusinessGreetStage"))
+                                .append(" stand=").append(posTag(data, "BusinessGreetStand"))
+                                .append(" counter=").append(posTag(data, "BusinessGreetCounter"))
+                                .append(" waiting=").append(data.contains("BusinessGreetWaitSince"));
+                        break;
+                    case "delivery":
+                        sb.append(" stage=delivery:").append(data.getInt("BusinessDeliverStage"))
+                                .append(" counter=").append(posTag(data, "BusinessDeliverCounter"))
+                                .append(" stand=").append(posTag(data, "BusinessDeliverStand"));
+                        break;
+                    case "fetch_order":
+                        sb.append(" stage=fetch:").append(data.getInt("BusinessFetchStage"))
+                                .append(" counter=").append(posTag(data, "BusinessFetchCounter"))
+                                .append(" waiting=").append(data.contains("BusinessFetchWaitSince"));
+                        break;
+                    case "packaging":
+                        sb.append(" stage=pack:").append(data.getInt("BusinessPackStage"))
+                                .append(" counter=").append(posTag(data, "BusinessPackCounter"));
+                        break;
+                    default:
+                        sb.append(" stage=").append(type);
+                        break;
+                }
+                if (info.machinePos != null) {
+                    sb.append(" machine=").append(info.machinePos.getX()).append(',')
+                            .append(info.machinePos.getY()).append(',').append(info.machinePos.getZ());
+                }
+            }
+            boolean hasPath = false;
+            boolean navActive = false;
+            try {
+                hasPath = maid.getNavigation().getPath() != null;
+                navActive = maid.getNavigation().isInProgress();
+            } catch (Throwable ignored) {
+            }
+            sb.append(" hasPath=").append(hasPath).append(" navActive=").append(navActive);
+        } catch (Throwable t) {
+            sb.append("err=").append(t.getClass().getSimpleName());
+        }
+        return sb.append(']').toString();
+    }
+
+    private static String posTag(CompoundTag data, String key) {
+        if (data == null || !data.contains(key)) return "none";
+        BlockPos p = BlockPos.of(data.getLong(key));
+        return p.getX() + "," + p.getY() + "," + p.getZ();
+    }
+
     public static boolean moveTo(EntityMaid maid, BlockPos target, double speed) {
         try {
             // 使用 Brain Memory 系统寻路，与女仆餐厅保持一致
@@ -377,6 +496,7 @@ public class MaidUtils {
             data.remove("BusinessGreetOrderId");
             data.remove("BusinessGreetWaitSince");
             data.remove("BusinessGreetStart");
+            data.remove("BusinessGreetStand");
             data.remove("BusinessFetchMachine");
             data.remove("BusinessFetchCounter");
             data.remove("BusinessFetchSource");
@@ -397,6 +517,7 @@ public class MaidUtils {
             data.remove("BusinessBellOrderId");
             data.remove("BusinessBellTarget");
             data.remove("BusinessBellClip");
+            data.remove("BusinessBellStand");
             data.remove("BusinessBellTargetIsCounter");
         } catch (Throwable t) {
             Diag.warn("maid.reset.clearflag", "resetMaidState: 清除女仆任务标记失败 {}", t.toString());
@@ -469,6 +590,18 @@ public class MaidUtils {
                 continue;
             }
 
+            // 到店接待（greet）的合法原地等待：接单动画播放中 / 已到操作台旁等空操作台或空挂单夹。
+            // 这些阶段不移动是设计行为，且各有按实体 tick 的独立上限（动画、等夹 WAIT_TIMEOUT_TICKS=300、总时长 1200），
+            // 通用自愈若参与会在 300t 处抢先 reset 掉正常接单；放行时刷新基线，等完后重新给满 300t 预算
+            if ("greet".equals(info.taskType) && WalkInGreetBridge.isInStationaryWait(maid)) {
+                info.startX = MaidUtils.getX((Entity) maid);
+                info.startY = MaidUtils.getY((Entity) maid);
+                info.startZ = MaidUtils.getZ((Entity) maid);
+                info.startTime = currentTick;
+                info.stuckTick = maid.tickCount;
+                continue;
+            }
+
             // 卡住计时按女仆实体自身 tick 累计：时间停止/实体冻结时 maid.tickCount 不走，不会误判卡住
             long entityTick = maid.tickCount;
             if (info.stuckTick == 0L && entityTick > 0L) {
@@ -514,9 +647,17 @@ public class MaidUtils {
                 } else {
                     // 女仆确实卡住了，重置（日志节流，10秒一条，动作每次执行）
                     // 自愈说明「本该结束的流程没结束」，保留 WARN 让玩家/我们看得见；按女仆 60 秒节流
-                    Diag.warnEvery("selfheal.stuck:" + maid.getUUID(), 1200L,
-                            "女仆卡住自愈: 女仆 {} 任务类型={} 超时{}tick 仅移动{}方块，正在重置",
-                            maid.getName().getString(), info.taskType, stuckElapsed, moveDist);
+                    // 现场明细（位置/目标/阶段/hasPath）只在 debugPerformance 打开时附加，关闭时日志与原来一致
+                    if (com.icewolf.maidrestaurant.business.config.PerformanceConfig.debugPerformance) {
+                        Diag.warnEvery("selfheal.stuck:" + maid.getUUID(), 1200L,
+                                "女仆卡住自愈: 女仆 {} 任务类型={} 超时{}tick 仅移动{}方块，正在重置 {}",
+                                maid.getName().getString(), info.taskType, stuckElapsed, moveDist,
+                                stuckDebugDetail(level, maid, info));
+                    } else {
+                        Diag.warnEvery("selfheal.stuck:" + maid.getUUID(), 1200L,
+                                "女仆卡住自愈: 女仆 {} 任务类型={} 超时{}tick 仅移动{}方块，正在重置",
+                                maid.getName().getString(), info.taskType, stuckElapsed, moveDist);
+                    }
                     MaidUtils.resetMaidState(level, maid);
                     resetCount++;
                 }
@@ -564,9 +705,15 @@ public class MaidUtils {
                             // 首次疑似（或实体 tickCount 回绕），进入宽限，不立即重置
                             idleSuspectSince.put(maidUUID, now);
                         } else if (now - first >= SELF_HEAL_GRACE_TICKS) {
-                            Diag.warnEvery("selfheal.idle:" + maidUUID, 1200L,
-                                    "女仆空闲卡住自愈: 女仆 {} 被标记为不忙碌但AI状态卡住（持续{}tick），正在重置",
-                                    maid.getName().getString(), now - first);
+                            if (com.icewolf.maidrestaurant.business.config.PerformanceConfig.debugPerformance) {
+                                Diag.warnEvery("selfheal.idle:" + maidUUID, 1200L,
+                                        "女仆空闲卡住自愈: 女仆 {} 被标记为不忙碌但AI状态卡住（持续{}tick），正在重置 {}",
+                                        maid.getName().getString(), now - first, stuckDebugDetail(level, maid, null));
+                            } else {
+                                Diag.warnEvery("selfheal.idle:" + maidUUID, 1200L,
+                                        "女仆空闲卡住自愈: 女仆 {} 被标记为不忙碌但AI状态卡住（持续{}tick），正在重置",
+                                        maid.getName().getString(), now - first);
+                            }
                             resetMaidState(level, maid);
                             idleSuspectSince.remove(maidUUID);
                             ghostSuspectSince.remove(maidUUID);
@@ -587,9 +734,15 @@ public class MaidUtils {
                         // 首次疑似（或实体 tickCount 回绕），进入宽限（烹饪阶段切换/请求间隙是合法瞬时状态）
                         ghostSuspectSince.put(maidUUID, now);
                     } else if (now - first >= SELF_HEAL_GRACE_TICKS) {
-                        Diag.warnEvery("selfheal.ghost:" + maidUUID, 1200L,
-                                "女仆幽灵忙碌自愈: 女仆 {} 被标记为忙碌但持续{}tick无任何任务/烹饪/导航信号，清理忙碌标记",
-                                maid.getName().getString(), now - first);
+                        if (com.icewolf.maidrestaurant.business.config.PerformanceConfig.debugPerformance) {
+                            Diag.warnEvery("selfheal.ghost:" + maidUUID, 1200L,
+                                    "女仆幽灵忙碌自愈: 女仆 {} 被标记为忙碌但持续{}tick无任何任务/烹饪/导航信号，清理忙碌标记 {}",
+                                    maid.getName().getString(), now - first, stuckDebugDetail(level, maid, null));
+                        } else {
+                            Diag.warnEvery("selfheal.ghost:" + maidUUID, 1200L,
+                                    "女仆幽灵忙碌自愈: 女仆 {} 被标记为忙碌但持续{}tick无任何任务/烹饪/导航信号，清理忙碌标记",
+                                    maid.getName().getString(), now - first);
+                        }
                         setOccupied(maid, false);
                         // 彻底重置女仆状态（含清流程标记）。同类内的重载直接调用，不再反射自己工程的类。
                         try {
@@ -643,15 +796,19 @@ public class MaidUtils {
             // 2. 旧任务跟踪记录
             if (taskTracker.containsKey(uuid)) return true;
         }
-        // 3. 持久化的营业任务标记（送餐/打包/洗碗/收盘/取单/接待/烹饪）
+        // 3. 持久化的营业任务标记（送餐/打包/洗碗/取单/接待/烹饪）
         try {
             net.minecraft.nbt.CompoundTag data = maid.getPersistentData();
             if (data.contains("BusinessDeliverCounter") || data.contains("BusinessPackCounter")
                 || data.contains("BusinessWashCounter") || data.contains("BusinessCookCounter")
-                || data.contains("BusinessCollectPlate") || data.contains("BusinessFetchMachine")
+                || data.contains("MRB_DishTask") || data.contains("BusinessFetchMachine")
                 || data.contains("BusinessGreetNpc")) {
                 return true;
             }
+        } catch (Throwable t) {}
+        // 3b. 收盘子任务表在制（内存判定：任务本身不持久化，不写存档标记，退出重进不会留脏状态）
+        try {
+            if (DishwashingBridge.isCollecting(maid)) return true;
         } catch (Throwable t) {}
         // 4. 本体目标记忆：投料烹饪相位
         try {

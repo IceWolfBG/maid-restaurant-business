@@ -267,6 +267,21 @@ public class DishwashingBridge {
         }
     }
 
+    /** 该女仆当前是否有一个进行中的收盘子任务（以内存任务表为准，不写持久化标记，退出重进不会留脏状态）。 */
+    static boolean isCollecting(EntityMaid maid) {
+        if (maid == null) {
+            return false;
+        }
+        UUID id = maid.getUUID();
+        for (CollectPlateTask task : collectTasks.values()) {
+            EntityMaid owner = task.maidRef.get();
+            if (owner != null && id.equals(owner.getUUID())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static void tickCollectTasks(ServerLevel level) {
         String prefix = level.dimension().location() + "@";
         Iterator<Map.Entry<String, CollectPlateTask>> it = collectTasks.entrySet().iterator();
@@ -296,27 +311,32 @@ public class DishwashingBridge {
             
             switch (task.state) {
                 case 0: { // 前往脏盘子
-                    if (task.currentPlatePos == null) {
+                    // 只有目标缺失 / 已被收走 / 已不是脏盘才换目标。原逻辑每 5 秒无条件把目标清空重找，
+                    // 而重找窗口是女仆周围 ±12 格，小于派单允许的 24 格：女仆在 12 格外的餐厅角落接到
+                    // 收盘任务后，重找直接返回 null → 任务当场结束、气泡已弹出、女仆原地不动。
+                    if (task.currentPlatePos == null || !DishwashingBridge.isDirtyPlateAt(level, task.currentPlatePos)) {
                         task.currentPlatePos = DishwashingBridge.findNearestDirtyPlate(level, maid);
                         task.lastChange = now;
                         if (task.currentPlatePos == null) {
+                            Diag.flow("dish.collect_no_plate", "收盘子: 女仆 {} 附近找不到脏盘，任务结束", maid.getName().getString());
                             TaskManager.getInstance().completeTask(maid.getUUID());
                             task.cleanup();
                             it.remove();
                             break;
                         }
                     }
-                    // 移动超时保护
-                    if (now - task.lastChange > 100L && !MaidUtils.isNear(maid, task.currentPlatePos, 3.0)) {
-                        task.currentPlatePos = null;
-                        break;
-                    }
                     if (MaidUtils.isNear(maid, task.currentPlatePos, 3.0)) {
                         MaidUtils.setLookTarget(maid, task.currentPlatePos);
                         task.state = 1;
                         break;
                     }
-                    MaidUtils.moveToSide(maid, task.currentPlatePos, 0.3);
+                    // 100 tick 没接近只刷新计时、不丢目标；真走不到由 300 tick 总超时兜底（失败后退避 200t）
+                    if (now - task.lastChange > 100L) {
+                        task.lastChange = now;
+                    }
+                    // 目标多为餐桌上的餐盘（方块本身不可站）：到达距离给 2，由本方 isNear(3.0) 判定到位，
+                    // 与打包/送餐的走位口径一致，避免目标方块不可达时导航原地不动
+                    MaidUtils.setWalkTarget(maid, task.currentPlatePos, 0.3f, 2);
                     break;
                 }
                 case 1: { // 收取脏盘子
@@ -412,7 +432,8 @@ public class DishwashingBridge {
                             it.remove();
                             break;
                         }
-                        task.lastChange = now;
+                        // 不在这里刷新 lastChange：上一条 if 存在就重置计时会让下面 200t 移动超时永远不触发，
+                        // 走不到洗碗机时只能干等到 1200t 总超时才结束
                     }
                     if (MaidUtils.isNear(maid, task.dishwasherPos, 2.5)) {
                         // 到达即停：state4 要在机器旁等 10 秒，残留的
@@ -432,7 +453,7 @@ public class DishwashingBridge {
                         it.remove();
                         break;
                     }
-                    MaidUtils.moveToSide(maid, task.dishwasherPos, 0.3);
+                    MaidUtils.setWalkTarget(maid, task.dishwasherPos, 0.3f, 2);
                     break;
                 }
                 case 3: {
@@ -496,7 +517,7 @@ public class DishwashingBridge {
                         it.remove();
                         break;
                     }
-                    MaidUtils.moveToSide(maid, rackPos, 0.3);
+                    MaidUtils.setWalkTarget(maid, rackPos, 0.3f, 2);
                     break;
                 }
                 case 7: {
@@ -532,14 +553,26 @@ public class DishwashingBridge {
         return scanNearestDirtyPlate(level, maid);
     }
 
+    /** 该位置是否还是脏盘子（盘还在、且处于脏盘阶段）。 */
+    private static boolean isDirtyPlateAt(ServerLevel level, BlockPos pos) {
+        if (pos == null) return false;
+        BlockState state = level.getBlockState(pos);
+        return WorldScan.kind(state.getBlock()) == WorldScan.KIND_FOOD_PLATE && DishwashingBridge.isDirtyStage(state);
+    }
+
     private static BlockPos scanNearestDirtyPlate(ServerLevel level, EntityMaid maid) {
         double mx = MaidUtils.getX((Entity)maid);
         double my = MaidUtils.getY((Entity)maid);
         double mz = MaidUtils.getZ((Entity)maid);
         BlockPos center = BlockPos.containing((double)mx, (double)my, (double)mz);
+        // 搜索窗口与派单半径同源（水平 dishScanRange、垂直 8），别再写死 ±12 小于派单半径
+        int h = PerformanceConfig.dishScanRange;
+        int v = 8;
         BlockPos nearest = null;
         double minDist = Double.MAX_VALUE;
-        for (BlockPos pos : BlockPos.betweenClosed((BlockPos)center.offset(-12, -4, -12), (BlockPos)center.offset(12, 4, 12))) {
+        for (BlockPos pos : BlockPos.betweenClosed((BlockPos)center.offset(-h, -v, -h), (BlockPos)center.offset(h, v, h))) {
+            // 只取落在女仆工作半径内的：范围外目标车万女仆不会执行 → 原地站到超时
+            if (!MaidUtils.isWithinMaidRange(maid, pos)) continue;
             double dz;
             double dy;
             double dx;
@@ -572,9 +605,14 @@ public class DishwashingBridge {
         double my = MaidUtils.getY((Entity)maid);
         double mz = MaidUtils.getZ((Entity)maid);
         BlockPos center = BlockPos.containing((double)mx, (double)my, (double)mz);
+        // 与脏盘/派单同源窗口（水平 dishScanRange、垂直 8）
+        int h = PerformanceConfig.dishScanRange;
+        int v = 8;
         BlockPos nearest = null;
         double minDist = Double.MAX_VALUE;
-        for (BlockPos pos : BlockPos.betweenClosed((BlockPos)center.offset(-12, -4, -12), (BlockPos)center.offset(12, 4, 12))) {
+        for (BlockPos pos : BlockPos.betweenClosed((BlockPos)center.offset(-h, -v, -h), (BlockPos)center.offset(h, v, h))) {
+            // 只取落在女仆工作半径内的：范围外目标车万女仆不会执行 → 原地站到超时
+            if (!MaidUtils.isWithinMaidRange(maid, pos)) continue;
             double dz;
             double dy;
             double dx;
@@ -846,6 +884,9 @@ public class DishwashingBridge {
             if (taskId != null) {
                 collectTasks.put(taskKey(level, platePos), new CollectPlateTask(platePos, maid, nearestMachine));
                 TaskManager.getInstance().assignTask(maid.getUUID(), TaskManager.TYPE_COLLECT_PLATE, level);
+                // 标记已开始执行：否则任务停在 ASSIGNED，600t 后会被 cleanupAssignedTimeoutTasks 判超时
+                TaskManager.getInstance().startInteraction(maid.getUUID());
+                Diag.flow("dish.collect_start", "收盘子: 女仆 {} 前往脏盘 {}", maid.getName().getString(), platePos);
             }
             break; // 每次只分配一个收盘子任务，避免多个女仆抢
         }
@@ -896,10 +937,11 @@ public class DishwashingBridge {
                 int minPlates = DishwashingBridge.getMinPlatesToWash(level, machinePos);
                 
                 if (dirtyCount >= minPlates) {
-                    // 找到最近的洗碗机
+                    // 找到最近的洗碗机（必须落在该女仆工作半径内，否则车万女仆不会执行目标）
                     BlockPos nearestDw = null;
                     double minDist = Double.MAX_VALUE;
                     for (BlockPos dwPos : dishwashers) {
+                        if (!MaidUtils.isWithinMaidRange(maid, dwPos)) continue;
                         double dist = dwPos.distSqr(maid.blockPosition());
                         if (dist < minDist) {
                             minDist = dist;
@@ -914,6 +956,8 @@ public class DishwashingBridge {
                         if (taskId != null) {
                             dishTasks.put(taskKey(level, nearestDw), new DishTask(nearestDw, maid, machinePos));
                             TaskManager.getInstance().assignTask(maid.getUUID(), TaskManager.TYPE_DISHWASHING, level);
+                            // 新任务也要立刻标 IN_PROGRESS，否则洗碗流程超过 600t 会被 ASSIGNED 超时误作废
+                            TaskManager.getInstance().startInteraction(maid.getUUID());
                         }
                     }
                 }
@@ -951,8 +995,9 @@ public class DishwashingBridge {
         CollectPlateTask(BlockPos platePos, EntityMaid maid, BlockPos machinePos) {
             this.machinePos = machinePos;
             this.state = 0;
-            this.lastChange = 0L;
             this.startTime = maid.level().getGameTime();
+            // 从创建时刻起算移动计时：旧版写 0，任务创建后的第一轮就满足「now-lastChange>100」把目标清空
+            this.lastChange = this.startTime;
             this.maidRef = new WeakReference<EntityMaid>(maid);
             this.currentPlatePos = platePos;
             MaidUtils.setOccupied(maid, true);

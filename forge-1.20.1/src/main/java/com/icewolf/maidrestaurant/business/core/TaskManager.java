@@ -922,6 +922,9 @@ public class TaskManager {
         }
     }
 
+    /** 女仆重找脏盘/盘子架时的垂直检索半高：留两层余量，避免女仆在夹层/二楼时找不到同店盘子。 */
+    private static final int DISH_SEARCH_Y = 8;
+
     /** 获取指定打单机周围缓存的脏盘位置（中心化检索，20tick错峰更新） */
     public List<BlockPos> getCachedDirtyPlates(ServerLevel level, BlockPos machinePos) {
         scanMachineArea(level);
@@ -950,20 +953,26 @@ public class TaskManager {
     }
 
     /**
-     * 从中心化洗碗缓存求离女仆最近的脏盘，替代每个女仆各自±12/y±4立方扫描。
-     * 范围与原 DishwashingBridge.findNearestDirtyPlate 完全一致；缓存未覆盖返回null，由调用方回退原扫描兜底。
+     * 从中心化洗碗缓存求离女仆最近的脏盘，替代每个女仆各自立方扫描。
+     * 检索窗口必须覆盖派单半径：{@code DISH_SEARCH_Y=8}，水平取 {@code dishScanRange}（默认24）。
+     * 旧版写死水平 12，和 {@code scanAndStartCollectTasks} 的 24 格派单半径不一致：女仆在 12~24 格
+     * 外接到收盘任务后自己重找目标必然返回 null，任务当场结束——表现就是「冒了收盘气泡却原地不动」。
      */
     public BlockPos getNearestCachedDirtyPlate(ServerLevel level, EntityMaid maid) {
         scanMachineArea(level);
         BlockPos center = maid.blockPosition();
         double mx = maid.getX(), my = maid.getY(), mz = maid.getZ();
+        int h = PerformanceConfig.dishScanRange;
+        int v = DISH_SEARCH_Y;
         BlockPos nearest = null;
         double minDist = Double.MAX_VALUE;
         for (List<BlockPos> list : cache(level).dirtyPlates.values()) {
             for (BlockPos pos : list) {
-                if (pos.getX() < center.getX() - 12 || pos.getX() > center.getX() + 12) continue;
-                if (pos.getY() < center.getY() - 4 || pos.getY() > center.getY() + 4) continue;
-                if (pos.getZ() < center.getZ() - 12 || pos.getZ() > center.getZ() + 12) continue;
+                // 范围外目标车万女仆不会执行：不做这一步会派到走不到的盘子，原地站到超时
+                if (!MaidUtils.isWithinMaidRange(maid, pos)) continue;
+                if (pos.getX() < center.getX() - h || pos.getX() > center.getX() + h) continue;
+                if (pos.getY() < center.getY() - v || pos.getY() > center.getY() + v) continue;
+                if (pos.getZ() < center.getZ() - h || pos.getZ() > center.getZ() + h) continue;
                 double dx = pos.getX() + 0.5 - mx;
                 double dy = pos.getY() + 0.5 - my;
                 double dz = pos.getZ() + 0.5 - mz;
@@ -975,20 +984,24 @@ public class TaskManager {
     }
 
     /**
-     * 从中心化缓存求离女仆最近、仍可放盘子的架子，替代每个女仆各自±12/y±4立方扫描。
-     * 范围与原 DishwashingBridge.findNearestPlateRack 一致；缓存未覆盖返回null，由调用方回退原扫描兜底。
+     * 从中心化缓存求离女仆最近、仍可放盘子的架子，替代每个女仆各自立方扫描。
+     * 检索窗口与脏盘同源（水平 dishScanRange、垂直 DISH_SEARCH_Y），避免洗完盘后盘子架离女仆
+     * 稍远就「找不到盘子架」把干净盘留在背包里。
      */
     public BlockPos getNearestCachedPlateRack(ServerLevel level, EntityMaid maid) {
         scanMachineArea(level);
         BlockPos center = maid.blockPosition();
         double mx = maid.getX(), my = maid.getY(), mz = maid.getZ();
+        int h = PerformanceConfig.dishScanRange;
+        int v = DISH_SEARCH_Y;
         BlockPos nearest = null;
         double minDist = Double.MAX_VALUE;
         for (List<BlockPos> list : cache(level).plateRacks.values()) {
             for (BlockPos pos : list) {
-                if (pos.getX() < center.getX() - 12 || pos.getX() > center.getX() + 12) continue;
-                if (pos.getY() < center.getY() - 4 || pos.getY() > center.getY() + 4) continue;
-                if (pos.getZ() < center.getZ() - 12 || pos.getZ() > center.getZ() + 12) continue;
+                if (!MaidUtils.isWithinMaidRange(maid, pos)) continue;
+                if (pos.getX() < center.getX() - h || pos.getX() > center.getX() + h) continue;
+                if (pos.getY() < center.getY() - v || pos.getY() > center.getY() + v) continue;
+                if (pos.getZ() < center.getZ() - h || pos.getZ() > center.getZ() + h) continue;
                 double dx = pos.getX() + 0.5 - mx;
                 double dy = pos.getY() + 0.5 - my;
                 double dz = pos.getZ() + 0.5 - mz;

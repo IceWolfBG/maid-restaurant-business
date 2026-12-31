@@ -57,9 +57,19 @@ final class OrderSlots {
     }
 
     BlockPos nearestClip(ServerLevel level, BlockPos machine, BlockPos near) {
+        return nearestClip(level, machine, near, null);
+    }
+
+    /**
+     * 同 {@link #nearestClip(ServerLevel, BlockPos, BlockPos)}，但只取落在女仆工作半径内的空挂单夹。
+     * 车万女仆不会执行工作范围之外的 WALK_TARGET，换夹目标出范围会原地不动。
+     */
+    BlockPos nearestClip(ServerLevel level, BlockPos machine, BlockPos near,
+                         com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid maid) {
         BlockPos best = null;
         double distance = Double.MAX_VALUE;
         for (BlockPos pos : TaskManager.getInstance().getCachedEmptyClips(level, machine)) {
+            if (maid != null && !MaidUtils.isWithinMaidRange(maid, pos)) continue;
             double d = pos.distSqr(near);
             if (d < distance && freeClip(level, pos)) {
                 best = pos.immutable();

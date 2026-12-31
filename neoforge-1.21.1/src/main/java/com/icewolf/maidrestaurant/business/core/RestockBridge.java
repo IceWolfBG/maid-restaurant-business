@@ -159,6 +159,8 @@ public class RestockBridge {
             if (!RestaurantOwner.canServe(level, candidate, machinePos)) continue;
             if (TaskManager.getInstance().hasMaidTask(candidate.getUUID())) continue;
             if (!MaidUtils.isFreeForBusiness(level, candidate)) continue;
+            // 货架必须在女仆工作半径内：范围外 WALK_TARGET 车万女仆不会执行 → 原地站到超时
+            if (!MaidUtils.isWithinMaidRange(candidate, targetShelf)) continue;
             candidates.add(candidate);
         }
         candidates.sort((a, b) -> Double.compare(SpaceUtil.distSqr(a, sortCenter),

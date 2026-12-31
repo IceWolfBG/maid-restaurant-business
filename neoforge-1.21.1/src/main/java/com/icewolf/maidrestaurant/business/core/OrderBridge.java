@@ -607,11 +607,17 @@ public class OrderBridge {
         return found;
     }
 
+    /**
+     * 同 {@link #findNearestFreeCounter(ServerLevel, BlockPos, List, OrderSlots)}，但只取落在女仆工作半径内的空操作台。
+     * 换台/兜底落点如果选到女仆工作范围之外，车万女仆不会执行该目标 → 女仆原地不动直到超时自愈。
+     */
     static BlockPos findNearestFreeCounter(ServerLevel level, BlockPos machinePos,
-                                           List<BlockPos> counters, OrderSlots slots) {
+                                           List<BlockPos> counters, OrderSlots slots,
+                                           com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid maid) {
         BlockPos nearest = null;
         double nearestDist = Double.MAX_VALUE;
         for (BlockPos pos : counters) {
+            if (maid != null && !MaidUtils.isWithinMaidRange(maid, pos)) continue;
             double dist = pos.distSqr(machinePos);
             if (dist < nearestDist && slots.available(pos) && isCounterFree(level, pos)) {
                 nearest = pos.immutable();
@@ -619,6 +625,11 @@ public class OrderBridge {
             }
         }
         return nearest;
+    }
+
+    static BlockPos findNearestFreeCounter(ServerLevel level, BlockPos machinePos,
+                                           List<BlockPos> counters, OrderSlots slots) {
+        return findNearestFreeCounter(level, machinePos, counters, slots, null);
     }
 
     /**

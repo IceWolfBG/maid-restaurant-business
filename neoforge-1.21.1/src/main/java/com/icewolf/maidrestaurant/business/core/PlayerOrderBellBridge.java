@@ -97,6 +97,7 @@ public final class PlayerOrderBellBridge {
     private static final String TAG_START = "BusinessBellStart";
     private static final String TAG_WAIT_SINCE = "BusinessBellWaitSince";
     private static final String TAG_ORDER_ID = "BusinessBellOrderId";
+    private static final String TAG_STAND = "BusinessBellStand";
     static final String TAG_TARGET = "BusinessBellTarget";
     /** 没有空操作台时锁定的空挂单夹；有空台时为 null。 */
     static final String TAG_CLIP = "BusinessBellClip";
@@ -390,7 +391,11 @@ public final class PlayerOrderBellBridge {
         BlockPos bell = BlockPos.of(data.getLong(TAG_BELL));
 
         if (stage == STAGE_TO_BELL) {
-            BlockPos stand = bellStandPos(level, bell);
+            // 站位在召唤时算一次并缓存：bellStandPos 带可达性试算（A*），不能每 tick 重算
+            BlockPos stand = data.contains(TAG_STAND) ? BlockPos.of(data.getLong(TAG_STAND)) : bellStandPos(level, maid, bell);
+            if (!data.contains(TAG_STAND)) {
+                data.putLong(TAG_STAND, stand.asLong());
+            }
             if (SpaceUtil.distSqr(maid, stand)
                     <= ARRIVE_DIST * ARRIVE_DIST) {
                 data.putInt(TAG_STAGE, STAGE_WAIT);
@@ -450,7 +455,8 @@ public final class PlayerOrderBellBridge {
             BlockPos counter = BlockPos.of(data.getLong(TAG_TARGET));
             // 寻路目标必须是操作台；目标消失就重新找一台，绝不因为曾是挂单夹而原地落单。
             if (!(level.getBlockEntity(counter) instanceof TakeoutBoxBlockEntity)) {
-                BlockPos alt = nearestCounter(OrderBridge.scanCountersAround(level, machine), machine);
+                // 换台也必须落在女仆工作半径内（范围外目标车万女仆不会走）
+                BlockPos alt = nearestCounterInRange(OrderBridge.scanCountersAround(level, machine), machine, maid);
                 if (alt != null) {
                     counter = alt.immutable();
                     data.putLong(TAG_TARGET, counter.asLong());
@@ -513,8 +519,9 @@ public final class PlayerOrderBellBridge {
             return PLACE_DONE;
         }
         // 2) 当前台被占：找另一台空台；够近直接放，较远则改走过去下轮再放
+        // 2) 当前台被占：找另一台空台（只取落在女仆工作半径内的，避免换到走不到的空台原地站死）
         BlockPos free = OrderBridge.findNearestFreeCounter(
-                level, machine, OrderBridge.scanCountersAround(level, machine), slots);
+                level, machine, OrderBridge.scanCountersAround(level, machine), slots, maid);
         if (free != null) {
             double d = SpaceUtil.distSqr(maid, free);
             if (d <= ARRIVE_DIST * ARRIVE_DIST
@@ -668,6 +675,9 @@ public final class PlayerOrderBellBridge {
         data.putLong(TAG_START, maid.tickCount);
         data.remove(TAG_WAIT_SINCE);
         data.remove(TAG_ORDER_ID);
+        // 站位只算一次（含可达性试算），站到铃边前不重复寻路
+        BlockPos bellStand = bellStandPos(level, maid, bell);
+        data.putLong(TAG_STAND, bellStand.asLong());
 
         ACTIVE.put(maid.getUUID(), level.dimension());
         MaidUtils.setOccupied(maid, true);
@@ -675,7 +685,7 @@ public final class PlayerOrderBellBridge {
         // 立刻标成 IN_PROGRESS：走路 + 5s 等待期间由每 tick 心跳续命，
         // 否则 ASSIGNED 超时（默认 30s）会在女仆慢慢走过来时把任务抢先作废。
         TaskManager.getInstance().startInteraction(maid.getUUID());
-        MaidUtils.moveTo(maid, bellStandPos(level, bell), MOVEMENT_SPEED);
+        MaidUtils.moveTo(maid, bellStand, MOVEMENT_SPEED);
         MaidChatBubbleHelper.onStateChanged(maid);
         return true;
     }
@@ -872,6 +882,27 @@ public final class PlayerOrderBellBridge {
         data.remove(TAG_ORDER_ID);
         data.remove(TAG_TARGET);
         data.remove(TAG_CLIP);
+        data.remove(TAG_STAND);
+    }
+
+    /** 从操作台列表里取离 center 最近、且落在女仆工作半径内的操作台。 */
+    private static BlockPos nearestCounterInRange(List<BlockPos> list, BlockPos center, EntityMaid maid) {
+        if (list == null || list.isEmpty()) {
+            return null;
+        }
+        BlockPos best = null;
+        double bestDist = Double.MAX_VALUE;
+        for (BlockPos p : list) {
+            if (!MaidUtils.isWithinMaidRange(maid, p)) {
+                continue;
+            }
+            double d = center.distSqr(p);
+            if (d < bestDist) {
+                bestDist = d;
+                best = p;
+            }
+        }
+        return best == null ? null : best.immutable();
     }
 
     // ===== 6. 小工具 =====
@@ -915,12 +946,19 @@ public final class PlayerOrderBellBridge {
     }
 
     /** 铃边站位：优先四个相邻空气格；都不可用就用铃本身（由导航自行找可达相邻格）。 */
-    private static BlockPos bellStandPos(Level level, BlockPos bell) {
-        int[][] around = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    /**
+     * 铃边站位：候选四向相邻 → 四角，要求「可站（脚下有支撑、脚与头两格无碰撞）+ 女仆寻路可达」；
+     * 全都不行就退回铃本身（原行为，由导航自行找相邻可达格）。
+     */
+    private static BlockPos bellStandPos(ServerLevel level, EntityMaid maid, BlockPos bell) {
+        int[][] around = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
         for (int[] d : around) {
             BlockPos p = bell.offset(d[0], 0, d[1]);
-            if (level.getBlockState(p).isAir() && level.getBlockState(p.above()).isAir()) {
-                return p;
+            if (!MaidUtils.isWithinMaidRange(maid, p) || !MaidUtils.isStandable(level, p)) {
+                continue;
+            }
+            if (MaidUtils.canPathTo(level, maid, p)) {
+                return p.immutable();
             }
         }
         return bell;
